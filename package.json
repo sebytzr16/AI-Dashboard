@@ -22,7 +22,8 @@
     "build": "npm run build -w @aidash/contracts && npm run build -w @aidash/dashboard && npm run build -w @aidash/host",
     "start": "npm run build && npm run start -w @aidash/host",
     "test": "npm test --workspaces",
-    "typecheck": "npm run typecheck --workspaces"
+    "typecheck": "npm run typecheck --workspaces",
+    "soak": "node --import tsx scripts/soak/run.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"
