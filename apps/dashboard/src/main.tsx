@@ -4,7 +4,7 @@ import { AppShell } from './app/AppShell';
 import { ErrorBoundary } from './components/ui';
 import { installUnhandledRejectionHandler } from './lib/diagnostics';
 import { bootPairingPath, startStream, shouldOpenStreamForCurrentPage } from './net/stream';
-import { readDeviceToken } from './net/api';
+import { readDeviceToken, rotateOwnTokenIfDue } from './net/api';
 import { hasPendingTabletHandoff, hasTabletRecoveryState, tabletRecovery } from './net/tabletLink';
 import { isTabletOrigin } from './net/tabletDiscovery';
 import { readPath, shouldStartStream } from './app/router';
@@ -15,7 +15,7 @@ import './styles/components.css';
 import './styles/charts.css';
 import './styles/overview.css';
 
-function boot(): void {
+async function boot(): Promise<void> {
   const root = document.getElementById('root');
   if (!root) throw new Error('Missing dashboard mount point');
   if (!shouldStartStream(readPath()) && hasPendingTabletHandoff()) window.history.replaceState(null, '', '/');
@@ -32,6 +32,8 @@ function boot(): void {
   if (import.meta.env.PROD && isTabletOrigin(window.location.origin) && 'serviceWorker' in navigator) {
     void navigator.serviceWorker.register('/tablet-sw.js').catch(() => undefined);
   }
+  // Rotate this tablet's own credential before a stream can open with a stale one.
+  if (!restoring) await rotateOwnTokenIfDue().catch(() => 'failed');
   const stopStream = restoring || shouldOpenStreamForCurrentPage(readPath()) ? startStream(tabletRecovery()) : () => {};
   if (import.meta.hot) import.meta.hot.dispose(() => { stopStream(); stopRejectionLog(); });
 }

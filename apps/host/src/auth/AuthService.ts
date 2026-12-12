@@ -22,6 +22,8 @@ export interface AuthContext {
   role: 'local' | 'device';
   transport: 'loopback' | 'lan-http' | 'lan-tls';
   deviceId?: string;
+  /** Digest of the credential this context was admitted with, for liveness re-checks. */
+  tokenDigest?: string;
 }
 
 export interface AuthServiceOptions {
@@ -64,8 +66,12 @@ interface Invitation {
 
 const admittedContexts = new WeakMap<FastifyRequest, AuthContext>();
 
+export function admittedContext(request: FastifyRequest): AuthContext | undefined {
+  return admittedContexts.get(request);
+}
+
 export function admittedTransport(request: FastifyRequest): AuthContext['transport'] | undefined {
-  return admittedContexts.get(request)?.transport;
+  return admittedContext(request)?.transport;
 }
 
 interface StoredDevice {
@@ -73,6 +79,8 @@ interface StoredDevice {
   name: string;
   tokenDigest: string;
   createdAt: Timestamp;
+  /** When the current token was issued; read from disk for legacy files. */
+  tokenIssuedAt: Timestamp;
   lastSeen: Timestamp | null;
   model: string | null;
   lastAddress: string | null;
@@ -288,6 +296,7 @@ export class AuthService {
       name: deviceName,
       tokenDigest: sha256Hex(deviceToken),
       createdAt: new Date(now).toISOString(),
+      tokenIssuedAt: new Date(now).toISOString(),
       lastSeen: new Date(now).toISOString(),
       model: deviceModel(userAgent, modelHint),
       lastAddress: observedAddress(remoteAddress),
@@ -470,22 +479,32 @@ export class AuthService {
   private async replaceToken(device: StoredDevice, lastAddress: string | null,
     deviceToken = randomBytes(32).toString('base64url')): Promise<RotateDeviceResponse> {
     const { deviceId } = device;
+    const issuedAt = new Date(this.now()).toISOString();
     const next = new Map(this.devices);
     next.set(deviceId, {
       ...device, tokenDigest: sha256Hex(deviceToken),
-      lastSeen: new Date(this.now()).toISOString(), lastAddress,
+      tokenIssuedAt: issuedAt, lastSeen: issuedAt, lastAddress,
     });
+    // Commit the new digest before the in-memory swap and the response, so a
+    // reload can never accept the previous token once this call returns.
     await this.writeDevices(next);
     this.devices = next;
     this.handoffs.delete(deviceId);
-    this.options.onDeviceInvalidated?.(deviceId);
+    try {
+      this.options.onDeviceInvalidated?.(deviceId);
+    } catch (error) {
+      // The credential change is already durable; losing the one-time token
+      // because a live-stream close failed would strand the device. The stream
+      // layer separately re-checks this digest per send, so access is cut anyway.
+      console.error('AI Dashboard could not close invalidated device streams:', error instanceof Error ? error.message : 'unknown error');
+    }
     return { deviceId, deviceToken };
   }
 
   /** Device summaries for the local operator; token digests are never returned. */
   listDevices(): PairedDeviceSummary[] {
-    return [...this.devices.values()].map(({ deviceId, name, createdAt, lastSeen, model, lastAddress }) => ({
-      deviceId, name, createdAt, lastSeen, model, lastAddress,
+    return [...this.devices.values()].map(({ deviceId, name, createdAt, tokenIssuedAt, lastSeen, model, lastAddress }) => ({
+      deviceId, name, createdAt, tokenIssuedAt, lastSeen, model, lastAddress,
     }));
   }
 
@@ -517,7 +536,7 @@ export class AuthService {
     matched.lastSeen = new Date(this.now()).toISOString();
     if (address !== undefined) matched.lastAddress = observedAddress(address);
     this.scheduleLastSeenPersist();
-    return { role: 'device', transport: 'lan-http', deviceId: matched.deviceId };
+    return { role: 'device', transport: 'lan-http', deviceId: matched.deviceId, tokenDigest: matched.tokenDigest };
   }
 
   private findDeviceForToken(token: string): StoredDevice | undefined {
@@ -542,6 +561,18 @@ export class AuthService {
     if (!host || isIP(host.hostname) !== 4 || host.port !== port ||
         !this.hostAllowed(host, false)) return null;
     return host;
+  }
+
+  /**
+   * True while the credential an admitted context carries still matches the stored
+   * device digest. Live streams re-check this per send, so a rotation or revocation
+   * cuts access even if closing the old socket failed.
+   */
+  isContextCurrent(context: AuthContext): boolean {
+    if (context.role !== 'device') return true;
+    if (context.deviceId === undefined || context.tokenDigest === undefined) return false;
+    const device = this.devices.get(context.deviceId);
+    return device !== undefined && device.tokenDigest === context.tokenDigest;
   }
 
   /**
@@ -685,11 +716,13 @@ export class AuthService {
       for (const entry of raw.devices) {
         if (loaded.size >= this.maxDevices) break;
         if (!isRecord(entry)) continue;
-        const { deviceId, name, tokenDigest, createdAt, lastSeen, model, lastAddress } = entry;
+        const { deviceId, name, tokenDigest, createdAt, tokenIssuedAt, lastSeen, model, lastAddress } = entry;
         if (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId)) continue;
         if (!validText(name, 64)) continue;
         if (typeof tokenDigest !== 'string' || !DIGEST_HEX_PATTERN.test(tokenDigest)) continue;
         if (typeof createdAt !== 'string' || Number.isNaN(Date.parse(createdAt))) continue;
+        if (tokenIssuedAt !== undefined &&
+            (typeof tokenIssuedAt !== 'string' || Number.isNaN(Date.parse(tokenIssuedAt)))) continue;
         if (lastSeen !== null && (typeof lastSeen !== 'string' || Number.isNaN(Date.parse(lastSeen)))) continue;
         if (loaded.has(deviceId)) continue;
         loaded.set(deviceId, {
@@ -697,6 +730,8 @@ export class AuthService {
           name,
           tokenDigest,
           createdAt,
+          // Older device files predate rotation tracking; pairing time is the best evidence.
+          tokenIssuedAt: tokenIssuedAt ?? createdAt,
           lastSeen: lastSeen ?? null,
           model: typeof model === 'string' && validText(model, 64) ? model : null,
           lastAddress: typeof lastAddress === 'string' ? observedAddress(lastAddress) : null,

@@ -209,6 +209,8 @@ export interface PairedDeviceSummary {
   deviceId: Id;
   name: string;
   createdAt: Timestamp;
+  /** When the current device token was issued; absent on older host files. */
+  tokenIssuedAt?: Timestamp;
   lastSeen: Timestamp | null;
   model?: string | null;
   lastAddress?: string | null;

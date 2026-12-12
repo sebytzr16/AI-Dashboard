@@ -19,7 +19,8 @@ import { Workflow } from '../screens/workflow';
 import { useDashboard } from '../store';
 import { connectionPill, projectDisplayName } from '../store/selectors';
 import type { ConnectionPillStatus } from '../store/selectors';
-import { postJson, getJson } from '../net/api';
+import { postJson, getJson, rotateOwnTokenIfDue } from '../net/api';
+import { requestReconnect } from '../net/stream';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
 import { ConfirmDialog, EmptyState, ErrorBoundary, IconButton, formatRelativeAge } from '../components/ui';
 import { NoProjectsNote } from '../components/states/EmptyStates';
@@ -38,6 +39,9 @@ const tabs = [
   { path: '/workflow', label: 'Workflow', Icon: GitFork },
   { path: '/timeline', label: 'Timeline', Icon: Clock3 },
 ] as const;
+
+/** How often a long-running tablet re-checks its own credential for the 30-day rotation. */
+const TOKEN_ROTATION_CHECK_MS = 60 * 60 * 1000;
 
 function ConnectionIcon({ status }: { status: ConnectionPillStatus }) {
   if (status === 'demo') return <Circle size={8} fill="currentColor" aria-hidden="true" />;
@@ -163,6 +167,22 @@ export function AppShell() {
     };
     window.addEventListener('resize', updateOrientation);
     return () => window.removeEventListener('resize', updateOrientation);
+  }, []);
+
+  // A tablet that stays open past 30 days rotates its own token, then reconnects with it.
+  useEffect(() => {
+    let cancelled = false;
+    const check = (): void => {
+      void rotateOwnTokenIfDue().then((outcome) => {
+        if (!cancelled && outcome === 'rotated') requestReconnect();
+      });
+    };
+    check();
+    const timer = window.setInterval(check, TOKEN_ROTATION_CHECK_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
   const workSessionId = snapshot?.workSession?.id ?? null;

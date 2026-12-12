@@ -5,7 +5,7 @@ import type {
 } from '@aidash/contracts';
 import QRCode from 'qrcode';
 import { AGENT_ROLE_VALUES } from '@aidash/contracts';
-import { ApiRequestError, readDeviceToken } from '../../net/api';
+import { ApiRequestError, TOKEN_ROTATION_INTERVAL_MS, readDeviceToken } from '../../net/api';
 
 /** Only the browser-side setup flag is stored locally; nothing else is persisted by this screen. */
 export const SETUP_DONE_KEY = 'aidash.setupDone';
@@ -370,6 +370,43 @@ export function validateDeviceLabel(label: string): string | null {
   return null;
 }
 
+/** Device tokens are rotated on this cadence; the dashboard rotates its own credential automatically. */
+export { TOKEN_ROTATION_INTERVAL_MS };
+
+/**
+ * True when a device's current token has reached the 30-day rotation limit.
+ * Older host files have no tokenIssuedAt, so pairing time is the best evidence.
+ */
+export function tokenRotationDue(device: PairedDeviceSummary, now = Date.now()): boolean {
+  const issuedAt = device.tokenIssuedAt ?? device.createdAt;
+  const parsed = Date.parse(issuedAt);
+  return Number.isFinite(parsed) && now - parsed >= TOKEN_ROTATION_INTERVAL_MS;
+}
+
+export function devicesDueForRotation(
+  devices: readonly PairedDeviceSummary[],
+  now = Date.now(),
+): PairedDeviceSummary[] {
+  return devices.filter((device) => tokenRotationDue(device, now));
+}
+
+/**
+ * Operator-facing explanation for the host's paired-devices list. A paired device
+ * rotates its own credential automatically; the host cannot deliver a one-time
+ * replacement to another device, so a due remote token stays operator-driven.
+ */
+export function rotationDueNotice(
+  devices: readonly PairedDeviceSummary[],
+  now = Date.now(),
+): string | null {
+  const due = devicesDueForRotation(devices, now);
+  if (due.length === 0) return null;
+  const names = due.map((device) => device.name || 'A device').join(', ');
+  return due.length === 1
+    ? `${names} reached the 30-day token rotation limit. Rotate it explicitly and configure the device with the new token.`
+    : `${due.length} devices (${names}) reached the 30-day token rotation limit. Rotate each one explicitly and configure the device with its new token.`;
+}
+
 /** Revocation always runs from the confirmation dialog, never from the row button itself. */
 export async function confirmRevoke(
   target: PairedDeviceSummary | null,
@@ -424,6 +461,51 @@ export function reduceRevokeFlow(state: RevokeFlowState, action: RevokeFlowActio
       return { ...state, revoking: false, error: action.message };
     case 'close':
       return state.revoking ? state : { ...state, target: null, error: null };
+  }
+}
+
+export interface RotateFlowState {
+  target: PairedDeviceSummary | null;
+  rotating: boolean;
+  error: string | null;
+  /** One-time replacement returned by the host; shown once and never persisted here. */
+  token: string | null;
+}
+
+export type RotateFlowAction =
+  | { type: 'request'; device: PairedDeviceSummary }
+  | { type: 'confirm' }
+  | { type: 'success'; deviceToken: string }
+  | { type: 'failure'; message: string }
+  | { type: 'close' };
+
+export const IDLE_ROTATE_FLOW: RotateFlowState = { target: null, rotating: false, error: null, token: null };
+
+/** Opens the confirmation dialog; rotation never starts from the row button itself. */
+export function requestRotate(
+  dispatch: (action: RotateFlowAction) => void,
+  device: PairedDeviceSummary,
+): void {
+  dispatch({ type: 'request', device });
+}
+
+/**
+ * The token stays attached to the dialog so the operator sees the one-time
+ * replacement. Closing after success discards it, because it cannot be recovered.
+ */
+export function reduceRotateFlow(state: RotateFlowState, action: RotateFlowAction): RotateFlowState {
+  switch (action.type) {
+    case 'request':
+      return { target: action.device, rotating: false, error: null, token: null };
+    case 'confirm':
+      if (state.target === null || state.rotating) return state;
+      return { ...state, rotating: true, error: null };
+    case 'success':
+      return { ...state, rotating: false, error: null, token: action.deviceToken };
+    case 'failure':
+      return { ...state, rotating: false, error: action.message };
+    case 'close':
+      return state.rotating ? state : IDLE_ROTATE_FLOW;
   }
 }
 

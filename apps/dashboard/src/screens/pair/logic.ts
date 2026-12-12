@@ -1,5 +1,5 @@
 import type { PairCompleteRequest, PairCompleteResponse } from '@aidash/contracts';
-import { ApiRequestError, TOKEN_STORAGE_KEY, completePairing } from '../../net/api';
+import { ApiRequestError, TOKEN_STORAGE_KEY, completePairing, saveDeviceCredential } from '../../net/api';
 import { confirmUsbPairing, hasPendingTabletHandoff, rememberTabletHost } from '../../net/tabletLink';
 
 export const PAIR_INVALID_MESSAGE =
@@ -180,8 +180,8 @@ export function validatePairingForm({ deviceName, confirmationCode }: PairingFor
   return null;
 }
 
-function saveDeviceToken(token: string): void {
-  window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+function saveDeviceToken(result: PairCompleteResponse): void {
+  saveDeviceCredential(result.deviceId, result.deviceToken);
 }
 
 const STORAGE_PROBE_KEY = `${TOKEN_STORAGE_KEY}.probe`;
@@ -250,8 +250,8 @@ export async function submitPairing(
       await confirmUsbPairing(result.deviceToken, result.discovery);
     } else {
       rememberTabletHost(result.discovery);
-      saveDeviceToken(result.deviceToken);
     }
+    saveDeviceToken(result);
   } catch {
     if (result.confirmationRequired && hasPendingTabletHandoff()) window.location.replace('/');
     throw new PairingRestartError(TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE);

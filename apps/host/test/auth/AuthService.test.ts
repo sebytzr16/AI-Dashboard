@@ -259,6 +259,25 @@ describe('device tokens', () => {
     expect(auth.listDevices()).toHaveLength(0);
   });
 
+  it('records the token issuance time so rotation age can be judged', async () => {
+    const auth = makeAuth();
+    const { deviceId } = await pair(auth);
+    const rotated = await auth.rotate(deviceId);
+    const [summary] = auth.listDevices();
+    expect(summary).toMatchObject({ deviceId, tokenIssuedAt: expect.any(String) });
+    expect(Date.parse(summary?.tokenIssuedAt ?? '')).not.toBeNaN();
+    expect(auth.verifyToken(rotated.deviceToken)).toMatchObject({ deviceId });
+  });
+
+  it('serializes two concurrent rotations so only the last token stays valid', async () => {
+    const auth = makeAuth();
+    const { deviceId, deviceToken } = await pair(auth);
+    const [first, second] = await Promise.all([auth.rotate(deviceId), auth.rotate(deviceId)]);
+    expect(auth.verifyToken(deviceToken)).toBeNull();
+    expect(auth.verifyToken(first.deviceToken)).toBeNull();
+    expect(auth.verifyToken(second.deviceToken)).toMatchObject({ deviceId });
+  });
+
   it('reloads devices from disk with the same token', async () => {
     const dataDir = tempDir();
     const auth = new AuthService([], { dataDir, lanAddress: () => FAKE_LAN });
@@ -267,6 +286,43 @@ describe('device tokens', () => {
     const reloaded = new AuthService([], { dataDir });
     services.push(reloaded);
     expect(reloaded.verifyToken(deviceToken)).not.toBeNull();
+  });
+
+  it('durably persists the last of two concurrent rotations before returning it', async () => {
+    const dataDir = tempDir();
+    const auth = new AuthService([], { dataDir, lanAddress: () => FAKE_LAN });
+    services.push(auth);
+    const { deviceId, deviceToken } = await pair(auth);
+    const [first, second] = await Promise.all([auth.rotate(deviceId), auth.rotate(deviceId)]);
+
+    // The file holds the final digest as soon as the last rotation returns.
+    const file = JSON.parse(readFileSync(auth.filePath, 'utf8')) as {
+      devices: Array<{ deviceId: string; tokenDigest: string; tokenIssuedAt: string }>;
+    };
+    expect(file.devices).toHaveLength(1);
+    expect(file.devices[0]?.tokenDigest).toBe(createHash('sha256').update(second.deviceToken).digest('hex'));
+    expect(file.devices[0]?.tokenDigest).not.toBe(createHash('sha256').update(first.deviceToken).digest('hex'));
+    expect(file.devices[0]?.tokenIssuedAt).toBe(auth.listDevices()[0]?.tokenIssuedAt);
+
+    // A restart sees only the last token; both earlier credentials are rejected.
+    const reloaded = new AuthService([], { dataDir });
+    services.push(reloaded);
+    expect(reloaded.verifyToken(deviceToken)).toBeNull();
+    expect(reloaded.verifyToken(first.deviceToken)).toBeNull();
+    expect(reloaded.verifyToken(second.deviceToken)).toMatchObject({ deviceId });
+  });
+
+  it('returns the committed token even when closing invalidated streams fails', async () => {
+    const auth = makeAuth({
+      onDeviceInvalidated: () => {
+        throw new Error('stream close failed');
+      },
+    });
+    const { deviceId, deviceToken } = await pair(auth);
+    const rotated = await auth.rotate(deviceId);
+    expect(rotated).toMatchObject({ deviceId, deviceToken: expect.any(String) });
+    expect(auth.verifyToken(deviceToken)).toBeNull();
+    expect(auth.verifyToken(rotated.deviceToken)).toMatchObject({ deviceId });
   });
 });
 
