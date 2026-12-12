@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { RefCallback } from 'react';
+import { DEFAULT_OVERVIEW_PANEL_COUNT } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
 import { resolvePanelsState, selectLiveOverflow } from '../../store/selectors';
@@ -10,6 +11,7 @@ import { HostUnreachableState, NoAgentsState } from '../../components/states/Emp
 import { AgentPanel } from './AgentPanel';
 import { GroupPanel } from './GroupPanel';
 import { ProjectsOverview } from './ProjectsOverview';
+import { RecentlyFinished } from './RecentlyFinished';
 import { scopeSnapshotToProject } from './projects';
 import { StatRow } from './StatRow';
 import { TimelineStrip } from './TimelineStrip';
@@ -37,6 +39,7 @@ export function Overview() {
   const snapshot = useDashboard((state) => state.snapshot);
   const connection = useDashboard((state) => state.connection);
   const configuredPanels = useDashboard((state) => state.configuredPanels);
+  const overviewPanelCount = useDashboard((state) => state.overviewPanelCount) ?? DEFAULT_OVERVIEW_PANEL_COUNT;
   const agentRoles = useDashboard((state) => state.agentRoles);
   const panelSelection = useDashboard((state) => state.panelSelection);
   const projectId = useDashboard((state) => state.projectId);
@@ -65,8 +68,15 @@ export function Overview() {
   const resolved = useMemo(
     // Before settings load, `agentRoles` is null; an empty map gives neutral ordering
     // instead of applying the built-in defaults and reordering once saved roles arrive.
-    () => resolvePanelsState(scopedSnapshot, configuredPanels, agentRoles ?? {}, panelSelection, Date.now()),
-    [scopedSnapshot, configuredPanels, agentRoles, panelSelection, selectionTick],
+    () => resolvePanelsState(
+      scopedSnapshot,
+      configuredPanels,
+      agentRoles ?? {},
+      panelSelection,
+      Date.now(),
+      overviewPanelCount,
+    ),
+    [scopedSnapshot, configuredPanels, agentRoles, panelSelection, selectionTick, overviewPanelCount],
   );
   const panels = resolved.panels;
   useEffect(() => {
@@ -124,7 +134,12 @@ export function Overview() {
     <div className="page overview-fit" ref={rootRef}>
       <StatRow compact />
       <ProjectsOverview />
-      <div className="overview-panels" aria-label="Monitoring panels" data-filled={filledPanels.length}>
+      <div
+        className="overview-panels"
+        aria-label="Monitoring panels"
+        data-filled={filledPanels.length}
+        data-count={overviewPanelCount}
+      >
         {filledPanels.map((panel) => {
           const placement = { slot: panel.slot, pinned: panel.pinned };
           if (panel.target?.kind === 'agent') {
@@ -137,6 +152,7 @@ export function Overview() {
         })}
         {freeSlot ? <AddPanelTile key="add-panel" slot={freeSlot} /> : null}
       </div>
+      <RecentlyFinished snapshot={scopedSnapshot} privacyMode={privacyMode} />
       {overflow.count > 0 ? (
         <p className="overview-overflow xs muted" role="note">
           {`${overflow.count} more active agent${overflow.count === 1 ? '' : 's'}`}
@@ -152,7 +168,9 @@ export function Overview() {
         <p className="overview-overflow xs muted" role="note">
           No agents observed in this project. Choose All projects to see every agent.
         </p>
-      ) : null}
+      ) : (
+        <p className="overview-overflow xs muted" role="note">No other live agents</p>
+      )}
       <TimelineStrip maxRows={landscape ? 6 : 4} />
     </div>
   );

@@ -101,7 +101,7 @@ type _AdapterHealthStatusesComplete = Assert<
 const SNAPSHOT_MODES = ['demo', 'live'] as const satisfies readonly DashboardSnapshot['mode'][];
 type _SnapshotModesComplete = Assert<Equal<(typeof SNAPSHOT_MODES)[number], DashboardSnapshot['mode']>>;
 
-const PANEL_SLOTS = [1, 2, 3, 4] as const satisfies readonly DashboardPanel['slot'][];
+const PANEL_SLOTS = [1, 2, 3, 4, 5, 6, 7, 8] as const satisfies readonly DashboardPanel['slot'][];
 type _PanelSlotsComplete = Assert<Equal<(typeof PANEL_SLOTS)[number], DashboardPanel['slot']>>;
 
 const LISTENER_KINDS = ['loopback', 'lan'] as const satisfies readonly ListenerStatus['kind'][];

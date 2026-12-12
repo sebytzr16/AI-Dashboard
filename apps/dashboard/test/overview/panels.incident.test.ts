@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type {
-  AgentGroup, AgentInstance, AgentRole, DashboardSnapshot, Measured, MetricRollup, PanelTarget, Quality,
+  AgentGroup, AgentInstance, AgentRole, DashboardPanel, DashboardSnapshot, Measured, MetricRollup, PanelTarget, Quality,
 } from '@aidash/contracts';
 import {
-  applyPanelHysteresis, autoPanelCandidates, isLiveStatus, resolvePanels, selectLiveOverflow,
+  applyPanelHysteresis, autoPanelCandidates, isLiveStatus, resolvePanels, selectLiveOverflow, selectRecentlyFinished,
 } from '../../src/store/selectors';
 import type { PanelSelectionState } from '../../src/store/selectors';
 
@@ -194,16 +194,38 @@ describe('Overview panel selection during the incident', () => {
     expect(targetsOf(resolvePanels(snapshot, null, ROLES)).some((target) => target.id === failedGroup.id)).toBe(false);
   });
 
-  it('keeps a pinned failed group in its slot and flags it as pinned', () => {
+  it('keeps a freshly finished pinned group through the 30 s grace, then releases it', () => {
     const { snapshot, failedGroup } = incidentFixture();
-    const panels = resolvePanels(snapshot, [
-      { id: 'pin-1', slot: 1, target: { kind: 'group', id: failedGroup.id } },
-    ], ROLES);
-    expect(panels[0]).toMatchObject({
+    const configured: DashboardPanel[] = [{ id: 'pin-1', slot: 1, target: { kind: 'group', id: failedGroup.id } }];
+
+    // The failed members were last observed 20 s before this clock.
+    const duringGrace = resolvePanels(snapshot, configured, ROLES, null, Date.parse(NOW) - 10_000);
+    expect(duringGrace[0]).toMatchObject({
       slot: 1,
       target: { kind: 'group', id: failedGroup.id },
       pinned: true,
     });
+
+    // Exactly 30 s after the finish the slot is released to live work.
+    const afterGrace = resolvePanels(snapshot, configured, ROLES, null, Date.parse(NOW));
+    expect(afterGrace[0]?.pinned).toBe(false);
+    expect(afterGrace.some((panel) => (
+      panel.target?.kind === 'group' && panel.target.id === failedGroup.id
+    ))).toBe(false);
+  });
+
+  it('never auto-places completed, failed, cancelled or stale agents in a panel', () => {
+    const snapshot = makeSnapshot([
+      agent('live', 'active'),
+      agent('done', 'completed', { lastObservedAt: '2026-11-28T09:59:40.000Z' }),
+      agent('failed', 'failed', { lastObservedAt: '2026-11-28T09:59:40.000Z' }),
+      agent('cancelled', 'cancelled', { lastObservedAt: '2026-11-28T09:59:40.000Z' }),
+      agent('stale', 'stale', { lastObservedAt: '2026-11-28T09:59:40.000Z' }),
+    ]);
+    const candidateIds = autoPanelCandidates(snapshot, ROLES).map((candidate) => candidate.target.id);
+    expect(candidateIds).toEqual(['live']);
+    const shown = targetsOf(resolvePanels(snapshot, null, ROLES));
+    expect(shown).toEqual([{ kind: 'agent', id: 'live' }]);
   });
 });
 
@@ -242,11 +264,8 @@ describe('orchestrator reservation only applies to live orchestrators', () => {
     const worker = agent('codex:worker:1', 'active', { name: 'Live worker' });
     const snapshot = makeSnapshot([orchestrator, worker]);
 
-    const candidate = autoPanelCandidates(snapshot, ROLES)
-      .find((entry) => entry.target.id === orchestrator.id);
-    expect(candidate?.reserved).toBe(false);
-    // A historical orchestrator scores zero, so it cannot outrank uncovered live work.
-    expect(candidate?.effectiveScore).toBe(0);
+    // Idle work is historical, so it is not even an automatic candidate.
+    expect(autoPanelCandidates(snapshot, ROLES).some((entry) => entry.target.id === orchestrator.id)).toBe(false);
     expect(resolvePanels(snapshot, null, ROLES)[0]?.target).toEqual({ kind: 'agent', id: worker.id });
   });
 
@@ -348,5 +367,66 @@ describe('equal-score ranking', () => {
       .filter((candidate) => candidate.live)
       .map((candidate) => candidate.target.id);
     expect(order.slice(0, 2)).toEqual([newer.id, older.id]);
+  });
+});
+
+describe('configurable overview card count', () => {
+  it('resolves 6 and 8 slots while keeping old 4-slot data valid', () => {
+    const agents = Array.from({ length: 10 }, (_, index) => agent(`a${index + 1}`, 'active'));
+    const snapshot = makeSnapshot(agents);
+    expect(resolvePanels(snapshot, null, ROLES)).toHaveLength(4);
+    expect(resolvePanels(snapshot, null, ROLES, null, undefined, 6)).toHaveLength(6);
+    expect(resolvePanels(snapshot, null, ROLES, null, undefined, 8)).toHaveLength(8);
+    // The 6-card layout shows six live agents and leaves no null target.
+    const six = resolvePanels(snapshot, null, ROLES, null, undefined, 6);
+    expect(six.every((panel) => panel.target !== null)).toBe(true);
+  });
+
+  it('keeps a 1-4 pin valid when the count grows and accepts slots 5-8', () => {
+    const agents = Array.from({ length: 8 }, (_, index) => agent(`a${index + 1}`, 'active'));
+    const snapshot = makeSnapshot(agents);
+    const panels = resolvePanels(snapshot, [{ id: 'p8', slot: 8, target: { kind: 'agent', id: 'a8' } }], ROLES, null, undefined, 8);
+    expect(panels).toHaveLength(8);
+    expect(panels[7]).toMatchObject({ slot: 8, target: { kind: 'agent', id: 'a8' }, pinned: true });
+  });
+});
+
+describe('group live rule', () => {
+  it('keeps a group with at least one live member and drops an all-finished group', () => {
+    const live = agent('w1', 'active');
+    const done = agent('w2', 'completed', { lastObservedAt: '2026-11-28T09:59:00.000Z' });
+    const dead1 = agent('d1', 'failed', { lastObservedAt: '2026-11-28T09:59:00.000Z' });
+    const dead2 = agent('d2', 'completed', { lastObservedAt: '2026-11-28T09:59:00.000Z' });
+    const groups: AgentGroup[] = [
+      { id: 'group:mixed', name: 'Mixed team', agentIds: [live.id, done.id], runtimeSessionIds: [] },
+      { id: 'group:dead', name: 'Finished team', agentIds: [dead1.id, dead2.id], runtimeSessionIds: [] },
+    ];
+    const snapshot = makeSnapshot([live, done, dead1, dead2], groups);
+    const candidateIds = autoPanelCandidates(snapshot, ROLES).map((candidate) => candidate.target.id);
+    expect(candidateIds).toContain('group:mixed');
+    expect(candidateIds).not.toContain('group:dead');
+  });
+});
+
+describe('recently finished list', () => {
+  it('lists the last 24 hours of finished work newest first', () => {
+    const snapshot = makeSnapshot([
+      agent('done', 'completed', { lastObservedAt: '2026-11-28T09:30:00.000Z' }),
+      agent('failed', 'failed', { lastObservedAt: '2026-11-28T09:45:00.000Z' }),
+      agent('old', 'completed', { lastObservedAt: '2026-11-26T09:00:00.000Z' }),
+      agent('live', 'active', { lastObservedAt: '2026-11-28T09:59:50.000Z' }),
+    ]);
+    const finished = selectRecentlyFinished(snapshot, Date.parse(NOW));
+    expect(finished.map((entry) => entry.agent.id)).toEqual(['failed', 'done']);
+  });
+
+  it('caps the list at ten entries', () => {
+    const agents = Array.from({ length: 14 }, (_, index) => agent(
+      `done${index}`,
+      'completed',
+      { lastObservedAt: `2026-11-28T09:${String(index).padStart(2, '0')}:00.000Z` },
+    ));
+    const finished = selectRecentlyFinished(makeSnapshot(agents), Date.parse(NOW));
+    expect(finished).toHaveLength(10);
   });
 });

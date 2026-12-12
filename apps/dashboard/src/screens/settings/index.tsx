@@ -10,6 +10,7 @@ import { DeviceSettingsCard } from './cards/DeviceSettingsCard';
 import { GlanceCard } from './cards/GlanceCard';
 import { IntegrationsCard } from './cards/IntegrationsCard';
 import { NotificationsCard } from './cards/NotificationsCard';
+import { OverviewCard } from './cards/OverviewCard';
 import { PrivacyCard } from './cards/PrivacyCard';
 import { SessionCard } from './cards/SessionCard';
 import { WifiCard } from './cards/WifiCard';
@@ -182,6 +183,7 @@ export function DashboardSettingsScreen() {
         />
         <WifiCard settings={settings} hostname={hostname} onSaved={applySavedSettings} />
         <PrivacyCard settings={settings} onSaved={applySavedSettings} />
+        <OverviewCard settings={settings} onSaved={applySavedSettings} />
         <NotificationsCard settings={settings} hostname={hostname} onSaved={applySavedSettings} />
         <DeviceAlertsCard />
         <ConversationsCard settings={settings} onSaved={applySavedSettings} />

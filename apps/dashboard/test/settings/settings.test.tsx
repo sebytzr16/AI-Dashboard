@@ -6,6 +6,7 @@ import type {
 import { ApiRequestError } from '../../src/net/api';
 import { IntegrationsCard } from '../../src/screens/settings/cards/IntegrationsCard';
 import { NotificationsCard } from '../../src/screens/settings/cards/NotificationsCard';
+import { OverviewCard } from '../../src/screens/settings/cards/OverviewCard';
 import { PairedDeviceRow, WifiCard } from '../../src/screens/settings/cards/WifiCard';
 import type { AttentionPermission } from '../../src/lib/attention';
 import {
@@ -382,6 +383,24 @@ describe('host alert settings', () => {
       notifications: { ...settingsFixture.notifications, attentionRequests: true },
     });
     expect(useDashboard.getState().attentionNotifications).toBe(true);
+  });
+
+  it('offers a segmented 4 / 6 / 8 overview card choice and marks the saved value', () => {
+    const html = renderToStaticMarkup(
+      <OverviewCard settings={{ ...settingsFixture, overviewPanelCount: 6 }} onSaved={noop} />,
+    );
+    expect(html).toContain('Overview cards');
+    expect(html).toContain('aria-label="Overview cards"');
+    expect(html).toContain('>4<');
+    expect(html).toContain('>8<');
+    expect(html).toMatch(/aria-pressed="true"[^>]*>6</);
+    expect(html.match(/aria-pressed="true"/g) ?? []).toHaveLength(1);
+  });
+
+  it('applies a saved overview card count to the live store', () => {
+    useDashboard.setState({ overviewPanelCount: 4 });
+    applySavedSettingsToStore({ ...settingsFixture, overviewPanelCount: 8 });
+    expect(useDashboard.getState().overviewPanelCount).toBe(8);
   });
 
   it('shows the stored threshold and disables alert controls on paired devices', () => {

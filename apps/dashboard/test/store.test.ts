@@ -534,16 +534,16 @@ describe('panel resolution', () => {
   });
 
   it('keeps an orchestrator that parents a team as its own tile', () => {
-    const orchestrator = agent('claude:conn:s1', 'idle', null, { lastObservedAt: '2026-11-28T09:55:00.000Z' });
+    const orchestrator = agent('claude:conn:s1', 'active', null, { lastObservedAt: '2026-11-28T09:55:00.000Z' });
     const w1 = agent('w1', 'active', 'claude:conn:s1');
     const w2 = agent('w2', 'active', 'claude:conn:s1');
     const groups: AgentGroup[] = [
       { id: 'group:claude', name: 'Claude Code team', agentIds: ['w1', 'w2'], runtimeSessionIds: [] },
     ];
     const targets = targetsOf(resolvePanels(makeSnapshot({ agents: [orchestrator, w1, w2], groups }), null));
-    expect(targets[0]).toEqual({ kind: 'group', id: 'group:claude' });
-    // The team panel does not swallow the orchestrator's own Orchestrator tile.
-    expect(targets[1]).toEqual({ kind: 'agent', id: 'claude:conn:s1' });
+    // A live orchestrator owns the first slot; its team follows without swallowing it.
+    expect(targets[0]).toEqual({ kind: 'agent', id: 'claude:conn:s1' });
+    expect(targets[1]).toEqual({ kind: 'group', id: 'group:claude' });
   });
 
   it('does not rank an orchestrator whose last observation is in the future', () => {
@@ -637,7 +637,8 @@ describe('panel resolution', () => {
     expect(panels.map((panel) => panel.target)).toEqual([
       { kind: 'group', id: 'group:wrapper' },
       { kind: 'agent', id: 'orchestrator' },
-      { kind: 'agent', id: 'reviewer' },
+      // Idle work is finished and no longer fills a panel.
+      null,
       null,
     ]);
   });
@@ -659,14 +660,14 @@ describe('panel resolution', () => {
     expect(targets[0]).toEqual({ kind: 'group', id: 'group:lead' });
   });
 
-  it('keeps single agents when no hierarchy is reported, live work before idle', () => {
+  it('keeps single live agents and skips idle work', () => {
     const agents = [agent('solo-a', 'active'), agent('solo-b', 'idle'), agent('solo-c', 'blocked')];
     const panels = resolvePanels(makeSnapshot({ agents }), null);
     expect(panels.map((panel) => panel.target)).toEqual([
       { kind: 'agent', id: 'solo-a' },
-      // Blocked is still live work; idle is historical and only fills the rest.
+      // Blocked is still live work; idle is finished and does not fill a panel.
       { kind: 'agent', id: 'solo-c' },
-      { kind: 'agent', id: 'solo-b' },
+      null,
       null,
     ]);
   });
@@ -680,8 +681,8 @@ describe('panel resolution', () => {
     expect(panels[0]?.panelId).toBe('auto-1');
   });
 
-  it('keeps a configured target that still exists in the snapshot', () => {
-    const snapshot = makeSnapshot({ agents: [agent('a1', 'active'), agent('a2', 'idle')] });
+  it('keeps a configured live target that still exists in the snapshot', () => {
+    const snapshot = makeSnapshot({ agents: [agent('a1', 'active'), agent('a2', 'active')] });
     const panels = resolvePanels(snapshot, [
       { id: 'panel:2', slot: 2, target: { kind: 'agent', id: 'a2' } },
     ]);
@@ -692,7 +693,7 @@ describe('panel resolution', () => {
   });
 
   it('auto-fills only the slots whose configured target was invalidated', () => {
-    const snapshot = makeSnapshot({ agents: [agent('live', 'active'), agent('other', 'idle')] });
+    const snapshot = makeSnapshot({ agents: [agent('live', 'active'), agent('other', 'active')] });
     const panels = resolvePanels(snapshot, [
       { id: 'panel:1', slot: 1, target: { kind: 'agent', id: 'live' } },
       { id: 'panel:2', slot: 2, target: { kind: 'agent', id: 'gone' } },
@@ -739,7 +740,7 @@ describe('panel pinning', () => {
   });
 
   it('resolves a pin to its slot and auto-fills the rest', () => {
-    const snapshot = makeSnapshot({ agents: [agent('a', 'active'), agent('b', 'idle')] });
+    const snapshot = makeSnapshot({ agents: [agent('a', 'active'), agent('b', 'active')] });
     const panels = resolvePanels(snapshot, pinPanelTarget(null, 2, a));
     expect(panels.map((panel) => [panel.target?.id ?? null, panel.pinned])).toEqual([
       ['b', false], ['a', true], [null, false], [null, false],

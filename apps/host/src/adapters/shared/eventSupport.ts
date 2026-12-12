@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { SCHEMA_VERSION } from '@aidash/contracts';
 import type {
   AdapterEvent, ConversationMessage, ConversationPage, EventPayloads, EventSource, EventType, Id, Provenance,
@@ -109,22 +110,127 @@ export function makeEvent<K extends EventType>(
 
 /**
  * Stable, non-reversible project identity derived from the source working directory
- * only, so every adapter observing the same folder shares one project.
+ * only, so every adapter observing the same folder shares one project. Worktrees and
+ * subfolders resolve to their repository root, so one repo stays one project.
  */
 export function projectIdFor(cwd: string | null): Id | undefined {
   if (!cwd) return undefined;
-  let normalized = resolve(cwd).replace(/\\/g, '/').replace(/\/+$/, '');
+  const root = projectRootFor(cwd) ?? cwd;
+  let normalized = resolve(root).replace(/\\/g, '/').replace(/\/+$/, '');
   if (process.platform === 'win32') normalized = normalized.toLowerCase();
   const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
   return `project:${digest}`;
 }
 
-/** Display-only project label: the working directory's final segment, never the full path. */
+/** Display-only project label: the repository root's final segment, never the full path. */
 export function projectNameFor(cwd: string | null): string | undefined {
   if (!cwd) return undefined;
-  const normalized = cwd.replace(/\\/g, '/').replace(/\/+$/, '');
+  const root = projectRootFor(cwd) ?? cwd;
+  const normalized = root.replace(/\\/g, '/').replace(/\/+$/, '');
+  // A filesystem root has no project name of its own.
+  if (normalized === '' || /^[A-Za-z]:$/.test(normalized)) return undefined;
   const name = normalized.slice(normalized.lastIndexOf('/') + 1);
   return name.length > 0 ? name : undefined;
+}
+
+/** Removes trailing separators but keeps a POSIX root or a Windows drive root. */
+function trimTrailingSlashes(path: string): string {
+  const trimmed = path.replace(/\/+$/, '');
+  return trimmed === '' || /^[A-Za-z]:$/.test(trimmed) ? `${trimmed}/` : trimmed;
+}
+
+const PROJECT_ROOT_CACHE_LIMIT = 512;
+const projectRootCache = new Map<string, string>();
+const CLAUDE_WORKTREE_SEGMENT = '/.claude/worktrees/';
+const GIT_WORKTREE_SEGMENT = '/.git/worktrees/';
+
+function toForwardSlashes(path: string): string {
+  return path.replace(/\\/g, '/');
+}
+
+function normalizedPathKey(path: string): string {
+  let normalized = toForwardSlashes(resolve(path)).replace(/\/+$/, '');
+  if (process.platform === 'win32') normalized = normalized.toLowerCase();
+  return normalized;
+}
+
+function statOrNull(path: string): { isDirectory(): boolean; isFile(): boolean } | null {
+  try {
+    return statSync(path, { throwIfNoEntry: false }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the small `.git` file's `gitdir:` line; anything else yields null. */
+function readGitdir(gitFilePath: string): string | null {
+  try {
+    const text = readFileSync(gitFilePath, 'utf8');
+    const match = /^\s*gitdir:\s*(.+?)\s*$/m.exec(text);
+    return match?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** `<main>/.git/worktrees/<name>` -> `<main>`; other gitdir targets yield null. */
+function mainRootFromGitdir(gitdir: string, baseDir: string): string | null {
+  const resolved = toForwardSlashes(resolve(baseDir, gitdir)).replace(/\/+$/, '');
+  const index = resolved.toLowerCase().indexOf(GIT_WORKTREE_SEGMENT);
+  if (index <= 0) return null;
+  return resolved.slice(0, index);
+}
+
+/** String fallback for Claude worktrees that have no readable `.git` marker. */
+function collapseClaudeWorktreePath(path: string): string | null {
+  const normalized = toForwardSlashes(path).replace(/\/+$/, '');
+  const index = normalized.toLowerCase().indexOf(CLAUDE_WORKTREE_SEGMENT);
+  if (index <= 0) return null;
+  return normalized.slice(0, index);
+}
+
+function findProjectRoot(cwd: string): string {
+  const start = resolve(cwd);
+  let current = start;
+  for (;;) {
+    const gitPath = join(current, '.git');
+    const info = statOrNull(gitPath);
+    if (info?.isDirectory()) return current;
+    if (info?.isFile()) {
+      // A linked worktree keeps a `.git` file; its main repo is the worktrees parent.
+      const gitdir = readGitdir(gitPath);
+      const mainRoot = gitdir ? mainRootFromGitdir(gitdir, current) : null;
+      return mainRoot ?? current;
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return collapseClaudeWorktreePath(start) ?? start;
+}
+
+/**
+ * Repository root for a working directory: walk up to the folder owning `.git`,
+ * map a linked worktree back to its main repository, and otherwise keep the cwd.
+ * Read-only, synchronous and cached per normalized cwd (bounded to 512 entries).
+ */
+export function projectRootFor(cwd: string | null): string | undefined {
+  if (!cwd) return undefined;
+  const key = normalizedPathKey(cwd);
+  const cached = projectRootCache.get(key);
+  if (cached !== undefined) return cached;
+  let root: string;
+  try {
+    root = trimTrailingSlashes(toForwardSlashes(findProjectRoot(cwd)));
+  } catch {
+    root = collapseClaudeWorktreePath(cwd) ?? trimTrailingSlashes(toForwardSlashes(resolve(cwd)));
+  }
+  if (projectRootCache.size >= PROJECT_ROOT_CACHE_LIMIT) {
+    const oldest = projectRootCache.keys().next().value;
+    if (oldest !== undefined) projectRootCache.delete(oldest);
+  }
+  projectRootCache.set(key, root);
+  return root;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

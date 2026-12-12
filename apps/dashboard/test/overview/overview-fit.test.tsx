@@ -199,7 +199,9 @@ describe('landscape body row', () => {
   });
 
   it('keeps the portrait default stacking the strip under the panels', () => {
-    expect(overviewCss).toMatch(/\.page\.overview-fit \{[^}]*grid-template-areas:\s*"stats"\s*"projects"\s*"panels"\s*"timeline"/);
+    expect(overviewCss).toMatch(
+      /\.page\.overview-fit \{[^}]*grid-template-areas:\s*"stats"\s*"projects"\s*"panels"\s*"finished"\s*"timeline"/,
+    );
   });
 });
 

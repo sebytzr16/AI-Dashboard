@@ -5,7 +5,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { EndWorkSessionRequest, EndWorkSessionResponse, SettingsResponse } from '@aidash/contracts';
-import { DEFAULT_AGENT_ROLES } from '@aidash/contracts';
+import { DEFAULT_AGENT_ROLES, DEFAULT_OVERVIEW_PANEL_COUNT } from '@aidash/contracts';
 import { Agent } from '../screens/agent';
 import { Doctor } from '../screens/doctor';
 import { Glance } from '../screens/glance';
@@ -246,6 +246,7 @@ export function AppShell() {
         if (cancelled) return;
         const state = useDashboard.getState();
         state.applySettingsPanels(settings.panels);
+        state.applyOverviewPanelCount(settings.overviewPanelCount ?? DEFAULT_OVERVIEW_PANEL_COUNT);
         state.applyAgentRoles(settings.agentRoles ?? null);
         state.applyAttentionNotifications(settings.notifications.attentionRequests === true);
       })
@@ -253,6 +254,7 @@ export function AppShell() {
         if (cancelled) return;
         const state = useDashboard.getState();
         state.applySettingsPanels(null);
+        state.applyOverviewPanelCount(DEFAULT_OVERVIEW_PANEL_COUNT);
         state.applyAttentionNotifications(false);
         // Built-in defaults only after a failed load; until then the dashboard keeps
         // role chips and role-based panel ordering off to avoid a reorder flicker.

@@ -1,12 +1,12 @@
 import { Pin, Plus } from 'lucide-react';
 import type { ChangeEvent, ReactNode, SyntheticEvent } from 'react';
-import type { DashboardPanel, PanelTarget } from '@aidash/contracts';
+import type { DashboardPanel, PanelSlot, PanelTarget } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
 import { pinPanelTarget } from '../../store/selectors';
 import { updateSettings } from '../settings/api';
 
-export type PanelSlot = 1 | 2 | 3 | 4;
+export type { PanelSlot };
 
 /** Where a panel sits and whether its target is a saved pin. */
 export interface PanelPlacement {

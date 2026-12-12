@@ -115,7 +115,7 @@ describe('tall portrait Overview timeline', () => {
   it('gives the timeline strip ~32% of the height on a 1080x1920 monitor', () => {
     expect(overviewPortrait).not.toBe('');
     expect(overviewPortrait).toContain('(orientation: portrait) and (min-height: 1700px) and (min-width: 700px)');
-    expect(overviewPortrait).toMatch(/grid-template-rows: auto minmax\(0, 1fr\) minmax\(0, 32%\)/);
+    expect(overviewPortrait).toMatch(/grid-template-rows: auto auto minmax\(0, 1fr\) auto minmax\(0, 32%\) auto/);
     // Only the stacked portrait layout takes the 32 % row, never the landscape
     // right-hand timeline column (e.g. a 1200x1800 portrait window).
     expect(overviewPortrait).toContain('(max-width: 1099px)');
