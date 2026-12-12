@@ -17,8 +17,8 @@ import { PathDeniedError, PathGuard } from '../shared/pathGuard.js';
 import { createRootGuard, type PassiveAdapterOptions } from '../shared/passiveOptions.js';
 import { PollScheduler } from '../shared/pollScheduler.js';
 import {
-  SUPPORTED_CLAUDE_VERSIONS, parseClaudeLine, sessionIdFromPath, textFromBlocks, type ClaudeLine, type ClaudePlanItem,
-  type ClaudePlanUpdate,
+  MAX_PLAN_ITEMS, SUPPORTED_CLAUDE_VERSIONS, parseClaudeLine, sessionIdFromPath, textFromBlocks, type ClaudeLine,
+  type ClaudePlanItem, type ClaudePlanUpdate, type ClaudeTaskOp, type ClaudeTaskResult,
 } from './parse.js';
 
 const MAX_PROJECT_DIRS = 200;
@@ -47,6 +47,10 @@ interface SessionState {
   taskStatus: 'active' | 'completed' | null;
   plan: Array<ClaudePlanItem & { completedAt?: Timestamp }>;
   planTruncated: boolean;
+  /** Which mechanism produced the current plan: a full list or native task nodes. */
+  planSource: 'list' | 'native' | null;
+  /** Explicit-id plan nodes from native TaskCreate/TaskUpdate records. */
+  taskNodes: Map<string, ClaudePlanItem & { completedAt?: Timestamp }>;
   transcript: { generation: number; timestamp: Timestamp };
   titleCursor?: { generation: number; lineNumber: number; timestamp: Timestamp };
 }
@@ -62,6 +66,11 @@ function isMissingFile(error: unknown): boolean {
 
 function nameForTitle(title: string): string {
   return `Claude Code · ${title.length > 60 ? `${title.slice(0, 59)}…` : title}`;
+}
+
+/** Only these tools carry the task contract; tool-result shape alone is never enough. */
+function isTaskToolName(name: string | null): boolean {
+  return name === 'TaskCreate' || name === 'TaskUpdate' || name === 'TaskList';
 }
 
 function agentKeyFor(sessionId: string, path: ReturnType<typeof sessionIdFromPath>, line: ClaudeLine): string {
@@ -386,6 +395,8 @@ export class ClaudeCodeAdapter implements Adapter {
       if (state.taskStatus === 'completed') {
         state.plan = [];
         state.planTruncated = false;
+        state.planSource = null;
+        state.taskNodes.clear();
         state.taskStatus = null;
         state.taskSuffix = `:${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
       }
@@ -415,10 +426,20 @@ export class ClaudeCodeAdapter implements Adapter {
     if (line.type === 'assistant' || line.role === 'assistant') {
       for (const [index, block] of line.blocks.entries()) {
         const update = block.plan;
-        if (!update) continue;
-        const key = this.taskRecordKey(`plan:${block.id ?? line.uuid ?? line.messageId ?? lineNumber}:${index}`, update);
-        if (this.seenPlans.add(`${state.agentId}:${key}`) && this.applyPlan(state, update, timestamp)) {
-          this.reportTask(state, timestamp, `plan:${generation}:${lineNumber}:${index}`, events);
+        if (update) {
+          const key = this.taskRecordKey(`plan:${block.id ?? line.uuid ?? line.messageId ?? lineNumber}:${index}`, update);
+          if (this.seenPlans.add(`${state.agentId}:${key}`) && this.applyPlan(state, update, timestamp)) {
+            this.reportTask(state, timestamp, `plan:${generation}:${lineNumber}:${index}`, events);
+          }
+        }
+        const taskOp = block.taskOp;
+        if (taskOp) {
+          const key = this.taskRecordKey(
+            `task:${block.id ?? line.uuid ?? line.messageId ?? lineNumber}:${index}`, taskOp,
+          );
+          if (this.seenPlans.add(`${state.agentId}:${key}`) && this.applyTaskOp(state, taskOp, timestamp)) {
+            this.reportTask(state, timestamp, `task:${generation}:${lineNumber}:${index}`, events);
+          }
         }
       }
       this.handleAssistant(state, sessionId, line, timestamp, events);
@@ -471,6 +492,8 @@ export class ClaudeCodeAdapter implements Adapter {
         taskStatus: null,
         plan: [],
         planTruncated: false,
+        planSource: null,
+        taskNodes: new Map(),
         transcript: { generation, timestamp },
       };
       this.sessions.set(runtimeSessionId, state);
@@ -524,6 +547,11 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   private applyPlan(state: SessionState, update: ClaudePlanUpdate, timestamp: Timestamp): boolean {
+    // A full list from TodoWrite/update_plan replaces any native task-node plan.
+    if (update.items !== null) {
+      state.taskNodes.clear();
+      state.planSource = 'list';
+    }
     const items = (update.items ?? state.plan).map(({ label, status }) => ({ label, status }));
     if (update.items === null) {
       if (update.advance) {
@@ -556,7 +584,125 @@ export class ClaudeCodeAdapter implements Adapter {
       const completedAt = (previous?.label === item.label ? previous.completedAt : undefined) ?? timestamp;
       return { ...item, completedAt };
     });
+    if (update.items === null && state.planSource === 'native') {
+      // A null-items update mutates the plan; reseed the native nodes so the next
+      // op cannot rebuild the plan from stale statuses.
+      const keys = [...state.taskNodes.keys()];
+      state.taskNodes = new Map(state.plan.map((item, index) => [keys[index] ?? `plan:${index}`, { ...item }]));
+    }
     return true;
+  }
+
+  /**
+   * Seeds a list-owned plan as native nodes so a stray native task op merges into
+   * it instead of replacing the whole plan (which would wipe the list and could
+   * fabricate a completion).
+   */
+  private adoptListIntoNodes(state: SessionState): void {
+    if (state.planSource === 'native') return;
+    const seeded = new Map<string, ClaudePlanItem & { completedAt?: Timestamp }>();
+    state.plan.forEach((item, index) => {
+      if (!item.label) return;
+      seeded.set(`list:${index}`, { ...item });
+    });
+    state.taskNodes = seeded;
+    state.planSource = 'native';
+  }
+
+  /** Applies a native TaskCreate/TaskUpdate call. Task ids are explicit; array position is never identity. */
+  private applyTaskOp(state: SessionState, op: ClaudeTaskOp, timestamp: Timestamp): boolean {
+    this.adoptListIntoNodes(state);
+    if (op.kind === 'create') {
+      const key = `create:${op.toolUseId ?? createHash('sha256').update(`${op.label ?? ''}:${timestamp}`).digest('hex').slice(0, 16)}`;
+      if (state.taskNodes.has(key)) return false;
+      if (state.taskNodes.size >= MAX_PLAN_ITEMS) {
+        // Keep the plan bounded; the extra task is unknown, so completion cannot be declared.
+        return this.syncTaskPlan(state, true);
+      }
+      state.taskNodes.set(key, { label: op.label ?? '', status: 'pending' });
+      return this.syncTaskPlan(state);
+    }
+    if (!op.taskId) return false;
+    const existing = state.taskNodes.get(op.taskId);
+    if (op.status === 'deleted') {
+      if (!existing) return false;
+      state.taskNodes.delete(op.taskId);
+      return this.syncTaskPlan(state);
+    }
+    if (!existing) {
+      if (!op.label) return false;
+      const completedAt = op.status === 'completed' ? timestamp : undefined;
+      state.taskNodes.set(op.taskId, {
+        label: op.label, status: op.status ?? 'pending', ...(completedAt ? { completedAt } : {}),
+      });
+      return this.syncTaskPlan(state);
+    }
+    const label = op.label ?? existing.label;
+    const status = op.status ?? existing.status;
+    if (label === existing.label && status === existing.status) return false;
+    const completedAt = status === 'completed' ? existing.completedAt ?? timestamp : undefined;
+    state.taskNodes.set(op.taskId, { label, status, ...(completedAt ? { completedAt } : {}) });
+    return this.syncTaskPlan(state);
+  }
+
+  /** Pairs a TaskCreate with the id and subject reported in its tool result, preserving order. */
+  private applyTaskResult(state: SessionState, toolUseId: string, result: ClaudeTaskResult, timestamp: Timestamp): boolean {
+    this.adoptListIntoNodes(state);
+    const pendingKey = `create:${toolUseId}`;
+    const existing = state.taskNodes.get(pendingKey);
+    if (!existing) return false;
+    const label = result.label ?? existing.label;
+    const status = result.status ?? existing.status;
+    const completedAt = status === 'completed' ? existing.completedAt ?? timestamp : undefined;
+    const node = { label, status, ...(completedAt ? { completedAt } : {}) };
+    const next = new Map<string, ClaudePlanItem & { completedAt?: Timestamp }>();
+    for (const [key, value] of state.taskNodes) {
+      if (key === pendingKey) next.set(result.taskId, node);
+      else next.set(key, value);
+    }
+    state.taskNodes = next;
+    return this.syncTaskPlan(state);
+  }
+
+  /**
+   * Applies an authoritative TaskList snapshot. List-seeded nodes are dropped and
+   * replaced by the snapshot (their synthetic keys can never match a task id);
+   * explicit-id nodes survive so a stray native op is not lost.
+   */
+  private applyTaskList(
+    state: SessionState, list: readonly ClaudeTaskResult[], truncated: boolean, timestamp: Timestamp,
+  ): boolean {
+    const mergeList = state.planSource !== 'native';
+    this.adoptListIntoNodes(state);
+    const next = new Map<string, ClaudePlanItem & { completedAt?: Timestamp }>();
+    if (mergeList) {
+      // The snapshot replaces the list-seeded nodes; only explicit-id nodes survive.
+      for (const [key, value] of state.taskNodes) {
+        if (!key.startsWith('list:')) next.set(key, value);
+      }
+    }
+    for (const item of list) {
+      const existing = state.taskNodes.get(item.taskId);
+      const label = item.label ?? existing?.label ?? '';
+      const status = item.status ?? existing?.status ?? 'pending';
+      const completedAt = status === 'completed' ? existing?.completedAt ?? timestamp : undefined;
+      next.set(item.taskId, { label, status, ...(completedAt ? { completedAt } : {}) });
+    }
+    const overflow = next.size > MAX_PLAN_ITEMS;
+    state.taskNodes = overflow ? new Map([...next.entries()].slice(0, MAX_PLAN_ITEMS)) : next;
+    return this.syncTaskPlan(state, truncated || overflow);
+  }
+
+  /** Assigns the truncation flag only when the caller knows it; otherwise it stays sticky. */
+  private syncTaskPlan(state: SessionState, truncated?: boolean): boolean {
+    const nodes = [...state.taskNodes.values()];
+    const nextTruncated = truncated ?? state.planTruncated;
+    const changed = nextTruncated !== state.planTruncated || nodes.length !== state.plan.length || nodes.some((node, index) =>
+      node.label !== state.plan[index]?.label || node.status !== state.plan[index]?.status,
+    );
+    state.planTruncated = nextTruncated;
+    state.plan = nodes.map((node) => ({ ...node }));
+    return changed;
   }
 
   private taskEventScope(state: SessionState, timestamp: Timestamp) {
@@ -570,13 +716,30 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   private reportTask(state: SessionState, timestamp: Timestamp, key: string, events: AdapterEvent[]): void {
-    if (!state.taskTitle) return;
     const captureContent = this.connection?.captureContent === true;
     const taskId = `task:${state.runtimeSessionId}${state.taskSuffix}`;
     const context = this.eventContext(state.sourceSessionId);
     const scope = { ...this.taskEventScope(state, timestamp), taskId };
-    const title = { title: captureContent ? state.taskTitle : 'Task', ownerAgentId: state.agentId };
+    // A plan must surface even without a custom title. The fallback is the
+    // session display label; message text is never used as a title.
+    const label = state.taskTitle ?? state.name;
+    const title = { title: captureContent ? label : 'Task', ownerAgentId: state.agentId };
     const visible = state.plan.filter((item) => item.label);
+    if (visible.length === 0 && state.taskStatus !== null && !state.taskTitle) {
+      // A plan that drops to empty is terminal; report it rather than leaving a
+      // stale active task with its old milestones.
+      if (state.taskStatus !== 'active') return;
+      const details = captureContent ? { stage: '', milestones: [] as const } : {};
+      if (state.planTruncated) {
+        // Truncated items are unknown, so completion is never declared.
+        this.push(events, 'task.updated', { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context);
+        return;
+      }
+      state.taskStatus = 'completed';
+      this.push(events, 'task.completed', { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context);
+      return;
+    }
+    if (!state.taskTitle && visible.length === 0) return;
     const completed = !state.planTruncated && visible.length > 0 && visible.every((item) => item.status === 'completed');
     const status = completed ? 'completed' : 'active';
     if (!state.taskStatus) {
@@ -690,10 +853,21 @@ export class ClaudeCodeAdapter implements Adapter {
 
   private handleUser(state: SessionState, sessionId: string, line: ClaudeLine, timestamp: Timestamp, events: AdapterEvent[]): void {
     const context = this.eventContext(sessionId);
+    let taskToolName: string | null = null;
     for (const block of line.blocks) {
       if (block.type === 'tool_result' && block.toolUseId) {
+        const toolName = this.toolState.get(`${state.runtimeSessionId}:${block.toolUseId}`)?.name ?? null;
+        if (isTaskToolName(toolName)) taskToolName = toolName;
         this.recordToolResult(state, sessionId, block.toolUseId, block.isError, timestamp, events);
+        if (line.taskResult && isTaskToolName(toolName)
+          && this.applyTaskResult(state, block.toolUseId, line.taskResult, timestamp)) {
+          this.reportTask(state, timestamp, `taskresult:${block.toolUseId}`, events);
+        }
       }
+    }
+    if (line.taskList && isTaskToolName(taskToolName)
+      && this.applyTaskList(state, line.taskList, line.taskListTruncated, timestamp)) {
+      this.reportTask(state, timestamp, `tasklist:${line.uuid ?? timestamp}`, events);
     }
 
     const text = textFromBlocks(line.blocks, 'text');

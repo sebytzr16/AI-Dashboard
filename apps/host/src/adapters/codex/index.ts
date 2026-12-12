@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { homedir } from 'node:os';
@@ -18,7 +19,7 @@ import { createRootGuard, type PassiveAdapterOptions } from '../shared/passiveOp
 import { PollScheduler } from '../shared/pollScheduler.js';
 import {
   SUPPORTED_CODEX_VERSIONS, parseCodexLine, sessionIdFromFilename,
-  type CodexLine, type CodexRateLimitWindow, type CodexTurnEvent,
+  type CodexLine, type CodexPlanItem, type CodexPlanUpdate, type CodexRateLimitWindow, type CodexTurnEvent,
 } from './parse.js';
 import { recoverSeededModel, sourceSessionIdFor } from './seededModel.js';
 
@@ -43,6 +44,10 @@ interface SessionState {
   status: AgentStatus;
   startedAt: Timestamp | null;
   lastObservedAt: Timestamp | null;
+  /** Latest update_plan snapshot; no title is required to report it. */
+  plan: Array<CodexPlanItem & { completedAt?: Timestamp }>;
+  planTruncated: boolean;
+  taskStatus: 'active' | 'completed' | null;
 }
 
 interface ToolState {
@@ -425,6 +430,16 @@ export class CodexAdapter implements Adapter {
 
     if (line.turn) this.handleTurn(state, sourceSessionId, line.turn, timestamp, events);
 
+    if (line.plan) {
+      // Always apply the snapshot: a plan may return to earlier content (A→B→A) and
+      // must update state again. Reporting is gated by the actual change, while the
+      // timestamp keeps a re-read line's event id stable for replay dedupe.
+      const key = `${this.planKey(line.plan)}:${timestamp}`;
+      if (this.applyPlan(state, line.plan, timestamp)) {
+        this.reportTask(state, timestamp, key, events);
+      }
+    }
+
     if (line.rateLimits) {
       this.quota = {
         sourceReported: true,
@@ -482,6 +497,9 @@ export class CodexAdapter implements Adapter {
         status: 'active',
         startedAt: timestamp,
         lastObservedAt: timestamp,
+        plan: [],
+        planTruncated: false,
+        taskStatus: null,
       };
       this.sessions.set(runtimeSessionId, state);
       this.push(events, 'agent.started', {
@@ -546,6 +564,78 @@ export class CodexAdapter implements Adapter {
       runtimeSessionId: state.runtimeSessionId,
       agentId: state.agentId,
     }, this.eventContext(sourceSessionId));
+  }
+
+  /** Content-free identity for a plan snapshot, so a reseed cannot duplicate a task event. */
+  private planKey(plan: CodexPlanUpdate): string {
+    const digest = createHash('sha256').update(JSON.stringify(plan.items)).digest('hex').slice(0, 16);
+    return `plan:${digest}:${plan.truncated ? 1 : 0}`;
+  }
+
+  /** Every update_plan call is a complete snapshot; compare it with the previous one. */
+  private applyPlan(state: SessionState, update: CodexPlanUpdate, timestamp: Timestamp): boolean {
+    const changed = update.truncated !== state.planTruncated || update.items.length !== state.plan.length
+      || update.items.some((item, index) =>
+        item.label !== state.plan[index]?.label || item.status !== state.plan[index]?.status,
+      );
+    if (!changed) return false;
+    // Match prior completion times by label, not array position, so reordering
+    // or editing the snapshot does not fabricate a new completion.
+    const previouslyCompleted = new Map<string, Timestamp>();
+    for (const item of state.plan) {
+      if (item.completedAt) previouslyCompleted.set(item.label, item.completedAt);
+    }
+    state.planTruncated = update.truncated;
+    state.plan = update.items.map((item) => {
+      if (item.status !== 'completed') return item;
+      return { ...item, completedAt: previouslyCompleted.get(item.label) ?? timestamp };
+    });
+    return true;
+  }
+
+  /** Reports the plan as the same task contract Claude uses; no title is required. */
+  private reportTask(state: SessionState, timestamp: Timestamp, key: string, events: AdapterEvent[]): void {
+    const captureContent = this.connection?.captureContent === true;
+    const taskId = `task:${state.runtimeSessionId}`;
+    const context = this.eventContext(state.sourceSessionId);
+    const scope = { ...this.taskEventScope(state, timestamp), taskId };
+    const title = { title: captureContent ? state.name : 'Task', ownerAgentId: state.agentId };
+    const visible = state.plan.filter((item) => item.label);
+    if (visible.length === 0) {
+      // A plan that drops to empty is terminal; report it rather than leaving a
+      // stale active task with its old milestones.
+      if (state.taskStatus !== 'active') return;
+      const details = captureContent ? { stage: '', milestones: [] as const } : {};
+      if (state.planTruncated) {
+        // Truncated items are unknown, so completion is never declared.
+        this.push(events, 'task.updated', { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context);
+        return;
+      }
+      state.taskStatus = 'completed';
+      this.push(events, 'task.completed', { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context);
+      return;
+    }
+    const completed = !state.planTruncated && visible.every((item) => item.status === 'completed');
+    const status = completed ? 'completed' : 'active';
+    if (!state.taskStatus) {
+      this.push(events, 'task.assigned', title, { ...scope, eventId: `${taskId}:assigned` }, context);
+    }
+    const type = status === state.taskStatus ? 'task.updated' : completed ? 'task.completed' : 'task.started';
+    state.taskStatus = status;
+    const details = captureContent ? {
+      stage: visible.find((item) => item.status === 'in_progress')?.label ?? '',
+      milestones: visible.map(({ label, completedAt }) => completedAt ? { label, completedAt } : { label }),
+    } : {};
+    this.push(events, type, { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context);
+  }
+
+  private taskEventScope(state: SessionState, timestamp: Timestamp) {
+    return {
+      sourceTimestamp: timestamp,
+      projectId: state.projectId,
+      runtimeSessionId: state.runtimeSessionId,
+      agentId: state.agentId,
+    };
   }
 
   private handleUsage(state: SessionState, sourceSessionId: string, line: CodexLine, timestamp: Timestamp, events: AdapterEvent[]): void {

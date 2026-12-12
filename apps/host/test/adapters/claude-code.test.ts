@@ -81,12 +81,16 @@ describe('ClaudeCodeAdapter', () => {
         { content: 'Write regression test', status: 'in_progress' },
       ] }),
     ]);
-    expect(task()).toBeUndefined();
+    expect(task()).toMatchObject({
+      title: 'Claude Code', status: 'active', stage: 'Write regression test',
+      milestones: [{ label: 'Inspect fixtures', completedAt: timestamp }, { label: 'Write regression test' }],
+    });
 
     const title = 'Build dashboard features '.repeat(10).trim();
     const titleEvents = await poll([customTitle('Old title'), customTitle(title), customTitle(title)]);
-    expect(eventsOfType(titleEvents, 'task.assigned')).toHaveLength(1);
-    expect(eventsOfType(titleEvents, 'task.started')).toHaveLength(1);
+    expect(eventsOfType(titleEvents, 'task.assigned')).toHaveLength(0);
+    expect(eventsOfType(titleEvents, 'task.started')).toHaveLength(0);
+    expect(eventsOfType(titleEvents, 'task.updated')).toHaveLength(2);
     expect(eventsOfType(titleEvents, 'agent.status')).toMatchObject([
       { sourceTimestamp: timestamp, payload: { statusProvenance: { quality: 'derived' } } },
       { sourceTimestamp: timestamp, payload: { statusProvenance: { quality: 'derived' } } },
@@ -194,7 +198,7 @@ describe('ClaudeCodeAdapter', () => {
     expect(agents.map((event) => event.payload.name)).toEqual(agents.map(() => `Claude Code ${SESSION_ID.slice(-12)}`));
     const taskEvents = events.filter((event) => event.type.startsWith('task.'));
     expect(taskEvents.map((event) => event.type))
-      .toEqual(['task.assigned', 'task.started', 'task.updated', 'task.completed']);
+      .toEqual(['task.assigned', 'task.started', 'task.updated', 'task.updated', 'task.completed']);
     expect(taskEvents.map((event) => event.payload)).toEqual(taskEvents.map(() => ({ title: 'Task', ownerAgentId: RUNTIME_ID })));
     expect(JSON.stringify(events)).not.toMatch(/Private task title|Private CLI step|Private desktop step/);
     await adapter.disconnect();
@@ -326,5 +330,427 @@ describe('ClaudeCodeAdapter', () => {
     expect(eventsOfType(events, 'prompt.created')).toHaveLength(1);
     const denied = await capturedOff.getMessageHistory(RUNTIME_ID, null, 50);
     expect(denied).toMatchObject({ messages: [], availability: 'capture_disabled' });
+  });
+
+  it('reports a plan without a custom title using a prompt-free session label', async () => {
+    const home = await makeHome('claude-plan-no-title');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const timestamp = '2026-11-28T09:05:00.000Z';
+    await appendFile(file, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp,
+      message: {
+        id: 'msg-plan-no-title',
+        content: [{
+          type: 'tool_use',
+          id: 'plan-no-title',
+          name: 'TodoWrite',
+          input: { todos: [
+            { content: 'Inspect the source', status: 'in_progress' },
+            { content: 'Apply the fix', status: 'pending' },
+          ] },
+        }],
+      },
+    }), 'utf8');
+
+    const events = await adapter.collect();
+    expect(eventsOfType(events, 'task.assigned')).toMatchObject([
+      { taskId: `task:${RUNTIME_ID}`, payload: { title: 'Claude Code', ownerAgentId: RUNTIME_ID } },
+    ]);
+    expect(eventsOfType(events, 'task.started')).toMatchObject([
+      {
+        payload: {
+          title: 'Claude Code',
+          stage: 'Inspect the source',
+          milestones: [{ label: 'Inspect the source' }, { label: 'Apply the fix' }],
+        },
+      },
+    ]);
+    await adapter.disconnect();
+  });
+
+  it('maps native TaskCreate and TaskUpdate records to the shared plan contract', async () => {
+    const home = await makeHome('claude-native-task');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const toolLine = (id: string, name: string, input: unknown, timestamp: string) => ({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp,
+      message: { id: `msg-${id}`, content: [{ type: 'tool_use', id, name, input }] },
+    });
+
+    await appendFile(file, jsonLine(toolLine(
+      'tu-create', 'TaskCreate', { subject: 'Created step' }, '2026-11-28T09:05:00.000Z',
+    )), 'utf8');
+    const created = await adapter.collect();
+    expect(eventsOfType(created, 'task.started')).toMatchObject([
+      { payload: { milestones: [{ label: 'Created step' }] } },
+    ]);
+
+    await appendFile(file, jsonLine({
+      type: 'user',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:01.000Z',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu-create', content: 'ok' }] },
+      toolUseResult: { task: { id: 'task-777', subject: 'Created step' } },
+    }), 'utf8');
+    await adapter.collect();
+
+    await appendFile(file, jsonLine(toolLine(
+      'tu-update', 'TaskUpdate', { taskId: 'task-777', status: 'completed' }, '2026-11-28T09:05:02.000Z',
+    )), 'utf8');
+    const updated = await adapter.collect();
+    expect(eventsOfType(updated, 'task.completed')).toMatchObject([
+      { payload: { milestones: [{ label: 'Created step', completedAt: '2026-11-28T09:05:02.000Z' }] } },
+    ]);
+    await adapter.disconnect();
+  });
+
+  it('merges a TaskUpdate for an unknown id into a TodoWrite plan instead of replacing it', async () => {
+    const home = await makeHome('claude-native-merge');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const toolLine = (id: string, name: string, input: unknown, timestamp: string) => ({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp,
+      message: { id: `msg-${id}`, content: [{ type: 'tool_use', id, name, input }] },
+    });
+
+    await appendFile(file, jsonLine(toolLine(
+      'todo-list', 'TodoWrite',
+      { todos: [{ content: 'Step A', status: 'pending' }, { content: 'Step B', status: 'pending' }] },
+      '2026-11-28T09:05:00.000Z',
+    )), 'utf8');
+    await adapter.collect();
+
+    await appendFile(file, jsonLine(toolLine(
+      'native-update', 'TaskUpdate',
+      { taskId: '1', subject: 'Step C', status: 'completed' },
+      '2026-11-28T09:05:02.000Z',
+    )), 'utf8');
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'task.completed')).toHaveLength(0);
+    const taskEvents = events.filter((event) => event.type.startsWith('task.'));
+    expect(taskEvents.at(-1)?.payload).toMatchObject({
+      milestones: [
+        { label: 'Step A' },
+        { label: 'Step B' },
+        { label: 'Step C', completedAt: '2026-11-28T09:05:02.000Z' },
+      ],
+    });
+    await adapter.disconnect();
+  });
+
+  it('does not declare completion for a truncated TaskList snapshot', async () => {
+    const home = await makeHome('claude-tasklist-truncated');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:00.000Z',
+      message: { id: 'msg-task-list', content: [{ type: 'tool_use', id: 'tu-list', name: 'TaskList', input: {} }] },
+    }), 'utf8');
+    await adapter.collect();
+
+    const tasks = Array.from({ length: 60 }, (_, index) => ({
+      id: String(index + 1), subject: `Task ${index}`, status: 'completed',
+    }));
+    await appendFile(file, jsonLine({
+      type: 'user',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:01.000Z',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu-list', content: 'ok' }] },
+      toolUseResult: tasks,
+    }), 'utf8');
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'task.completed')).toHaveLength(0);
+    await adapter.disconnect();
+  });
+
+  it('ignores a task-shaped result array from an unrelated tool', async () => {
+    const home = await makeHome('claude-unrelated-array');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const toolLine = (id: string, name: string, input: unknown, timestamp: string) => ({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp,
+      message: { id: `msg-${id}`, content: [{ type: 'tool_use', id, name, input }] },
+    });
+
+    await appendFile(file, jsonLine(toolLine(
+      'todo-list', 'TodoWrite',
+      { todos: [{ content: 'Real step', status: 'pending' }] },
+      '2026-11-28T09:05:00.000Z',
+    )), 'utf8');
+    await adapter.collect();
+    await appendFile(file, jsonLine(toolLine(
+      'tickets-list', 'mcp__tickets__list', {}, '2026-11-28T09:05:01.000Z',
+    )), 'utf8');
+    await adapter.collect();
+
+    await appendFile(file, jsonLine({
+      type: 'user',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:02.000Z',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tickets-list', content: 'ok' }] },
+      toolUseResult: [{ id: 't1', subject: 'Ticket one', status: 'completed' }],
+    }), 'utf8');
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'task.completed')).toHaveLength(0);
+    expect(eventsOfType(events, 'task.updated')).toHaveLength(0);
+    await adapter.disconnect();
+  });
+
+  it('keeps a truncated TaskList snapshot truncated across later native task ops', async () => {
+    const home = await makeHome('claude-tasklist-sticky');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:00.000Z',
+      message: { id: 'msg-task-list', content: [{ type: 'tool_use', id: 'tu-list', name: 'TaskList', input: {} }] },
+    }), 'utf8');
+    await adapter.collect();
+
+    const tasks = Array.from({ length: 60 }, (_, index) => ({
+      id: String(index + 1), subject: `Task ${index}`, status: 'completed',
+    }));
+    await appendFile(file, jsonLine({
+      type: 'user',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:01.000Z',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu-list', content: 'ok' }] },
+      toolUseResult: tasks,
+    }), 'utf8');
+    expect(eventsOfType(await adapter.collect(), 'task.completed')).toHaveLength(0);
+
+    // Task 51 is one of the truncated-away items; completing it must not turn
+    // "50 known completed + unknown remainder" into a completed task.
+    await appendFile(file, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:02.000Z',
+      message: {
+        id: 'msg-update-51',
+        content: [{ type: 'tool_use', id: 'tu-update-51', name: 'TaskUpdate', input: { taskId: '51', subject: 'Task 50', status: 'completed' } }],
+      },
+    }), 'utf8');
+    const updated = await adapter.collect();
+    expect(eventsOfType(updated, 'task.completed')).toHaveLength(0);
+    expect(eventsOfType(updated, 'task.updated')).toHaveLength(1);
+    await adapter.disconnect();
+  });
+
+  it('applies an authoritative empty TaskList snapshot', async () => {
+    const home = await makeHome('claude-tasklist-empty');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const toolLine = (id: string, name: string, input: unknown, timestamp: string) => ({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp,
+      message: { id: `msg-${id}`, content: [{ type: 'tool_use', id, name, input }] },
+    });
+
+    await appendFile(file, jsonLine(toolLine(
+      'todo-list', 'TodoWrite', { todos: [{ content: 'Stale step', status: 'in_progress' }] }, '2026-11-28T09:05:00.000Z',
+    )), 'utf8');
+    await adapter.collect();
+    await appendFile(file, jsonLine(toolLine(
+      'tu-list', 'TaskList', {}, '2026-11-28T09:05:01.000Z',
+    )), 'utf8');
+    await adapter.collect();
+
+    await appendFile(file, jsonLine({
+      type: 'user',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:02.000Z',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu-list', content: 'ok' }] },
+      toolUseResult: [],
+    }), 'utf8');
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'task.completed')).toMatchObject([{ payload: { milestones: [] } }]);
+    await adapter.disconnect();
+  });
+
+  it('reports completion when an untitled plan drops to empty', async () => {
+    const home = await makeHome('claude-plan-empty-no-title');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const toolLine = (id: string, input: unknown, timestamp: string) => ({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp,
+      message: { id: `msg-${id}`, content: [{ type: 'tool_use', id, name: 'TodoWrite', input }] },
+    });
+
+    await appendFile(file, jsonLine(toolLine(
+      'plan-start', { todos: [{ content: 'Only step', status: 'in_progress' }] }, '2026-11-28T09:05:00.000Z',
+    )), 'utf8');
+    expect(eventsOfType(await adapter.collect(), 'task.started')).toHaveLength(1);
+
+    await appendFile(file, jsonLine(toolLine('plan-clear', { todos: [] }, '2026-11-28T09:05:01.000Z')), 'utf8');
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'task.completed')).toMatchObject([{ payload: { milestones: [] } }]);
+    await adapter.disconnect();
+  });
+
+  it('replaces a list-seeded plan with the authoritative TaskList snapshot', async () => {
+    const home = await makeHome('claude-tasklist-replaces-seed');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const toolLine = (id: string, name: string, input: unknown, timestamp: string) => ({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp,
+      message: { id: `msg-${id}`, content: [{ type: 'tool_use', id, name, input }] },
+    });
+
+    await appendFile(file, jsonLine(toolLine(
+      'todo-list', 'TodoWrite',
+      { todos: [{ content: 'Step A', status: 'pending' }, { content: 'Step B', status: 'pending' }] },
+      '2026-11-28T09:05:00.000Z',
+    )), 'utf8');
+    await adapter.collect();
+    await appendFile(file, jsonLine(toolLine(
+      'tu-list', 'TaskList', {}, '2026-11-28T09:05:01.000Z',
+    )), 'utf8');
+    await adapter.collect();
+
+    await appendFile(file, jsonLine({
+      type: 'user',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:02.000Z',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu-list', content: 'ok' }] },
+      toolUseResult: [
+        { id: '1', subject: 'Step A', status: 'completed' },
+        { id: '2', subject: 'Step B', status: 'completed' },
+      ],
+    }), 'utf8');
+    const events = await adapter.collect();
+
+    const completed = eventsOfType(events, 'task.completed');
+    expect(completed).toMatchObject([{
+      payload: {
+        milestones: [
+          { label: 'Step A', completedAt: '2026-11-28T09:05:02.000Z' },
+          { label: 'Step B', completedAt: '2026-11-28T09:05:02.000Z' },
+        ],
+      },
+    }]);
+    expect((completed[0]?.payload as { milestones?: unknown[] }).milestones).toHaveLength(2);
+    await adapter.disconnect();
+  });
+
+  it('keeps native task nodes aligned when an advance plan update applies', async () => {
+    const home = await makeHome('claude-native-advance-sync');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const toolLine = (id: string, name: string, input: unknown, timestamp: string) => ({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp,
+      message: { id: `msg-${id}`, content: [{ type: 'tool_use', id, name, input }] },
+    });
+
+    await appendFile(file, jsonLine(toolLine(
+      'tu-create', 'TaskCreate', { subject: 'Step One' }, '2026-11-28T09:05:00.000Z',
+    )), 'utf8');
+    await adapter.collect();
+    await appendFile(file, jsonLine({
+      type: 'user',
+      sessionId: SESSION_ID,
+      timestamp: '2026-11-28T09:05:01.000Z',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu-create', content: 'ok' }] },
+      toolUseResult: { task: { id: '1', subject: 'Step One' } },
+    }), 'utf8');
+    await adapter.collect();
+    await appendFile(file, jsonLine(toolLine(
+      'tu-start', 'TaskUpdate', { taskId: '1', status: 'in_progress' }, '2026-11-28T09:05:02.000Z',
+    )), 'utf8');
+    await adapter.collect();
+    await appendFile(file, jsonLine(toolLine(
+      'tu-advance', 'mcp__ccd_turn__update_plan', { advance: true }, '2026-11-28T09:05:03.000Z',
+    )), 'utf8');
+    expect(eventsOfType(await adapter.collect(), 'task.completed')).toHaveLength(1);
+
+    await appendFile(file, jsonLine(toolLine(
+      'tu-create-two', 'TaskCreate', { subject: 'Step Two' }, '2026-11-28T09:05:04.000Z',
+    )), 'utf8');
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'task.started')).toMatchObject([{
+      payload: {
+        milestones: [
+          { label: 'Step One', completedAt: '2026-11-28T09:05:03.000Z' },
+          { label: 'Step Two' },
+        ],
+      },
+    }]);
+    await adapter.disconnect();
+  });
+
+  it('caps native task nodes at the plan limit', async () => {
+    const home = await makeHome('claude-native-cap');
+    const file = await emptyTranscript(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const records = Array.from({ length: 51 }, (_, index) => ({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      timestamp: `2026-11-28T09:06:${String(index).padStart(2, '0')}.000Z`,
+      message: { id: `msg-create-${index}`, content: [{ type: 'tool_use', id: `tu-create-${index}`, name: 'TaskCreate', input: { subject: `Task ${index}` } }] },
+    }));
+    await appendFile(file, records.map(jsonLine).join(''), 'utf8');
+    const events = await adapter.collect();
+
+    const taskEvents = events.filter((event) => event.type.startsWith('task.'));
+    expect(taskEvents.at(-1)?.payload).toMatchObject({ milestones: expect.any(Array) });
+    expect((taskEvents.at(-1)?.payload as { milestones?: unknown[] }).milestones).toHaveLength(50);
+    await adapter.disconnect();
   });
 });

@@ -407,4 +407,158 @@ describe('CodexAdapter', () => {
     expect(adapter.getCapabilityNotes().join(' ')).toContain('.zst');
     expect(adapter.getDiagnostics().compressedSessions).toBeGreaterThan(0);
   });
+
+  it('maps Codex update_plan snapshots to the shared plan contract', async () => {
+    const home = await makeHome('codex-plan');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const planCall = (plan: Array<{ step: string; status: string }>, ordinal: number, timestamp: string) => ({
+      timestamp,
+      ordinal,
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        id: `fc-plan-${ordinal}`,
+        call_id: `call-plan-${ordinal}`,
+        name: 'update_plan',
+        arguments: JSON.stringify({ plan }),
+        status: 'completed',
+      },
+    });
+
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      planCall([
+        { step: 'Inspect the source', status: 'completed' },
+        { step: 'Apply the fix', status: 'in_progress' },
+      ], 2, '2026-11-28T09:00:02.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+    const first = await adapter.collect();
+    expect(eventsOfType(first, 'task.assigned')).toMatchObject([
+      { payload: { title: 'Codex', ownerAgentId: RUNTIME_ID } },
+    ]);
+    expect(eventsOfType(first, 'task.started')).toMatchObject([
+      {
+        payload: {
+          stage: 'Apply the fix',
+          milestones: [
+            { label: 'Inspect the source', completedAt: '2026-11-28T09:00:02.000Z' },
+            { label: 'Apply the fix' },
+          ],
+        },
+      },
+    ]);
+
+    await appendFile(file, jsonLine(planCall([
+      { step: 'Inspect the source', status: 'completed' },
+      { step: 'Apply the fix', status: 'completed' },
+    ], 3, '2026-11-28T09:00:09.000Z')), 'utf8');
+    const second = await adapter.collect();
+    expect(eventsOfType(second, 'task.completed')).toMatchObject([
+      {
+        payload: {
+          milestones: [
+            { label: 'Inspect the source', completedAt: '2026-11-28T09:00:02.000Z' },
+            { label: 'Apply the fix', completedAt: '2026-11-28T09:00:09.000Z' },
+          ],
+        },
+      },
+    ]);
+    await adapter.disconnect();
+  });
+
+  it('re-applies a plan snapshot that returns to earlier content instead of dropping it', async () => {
+    const home = await makeHome('codex-plan-aba');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const planCall = (plan: Array<{ step: string; status: string }>, ordinal: number, timestamp: string) => ({
+      timestamp,
+      ordinal,
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        id: `fc-plan-${ordinal}`,
+        call_id: `call-plan-${ordinal}`,
+        name: 'update_plan',
+        arguments: JSON.stringify({ plan }),
+        status: 'completed',
+      },
+    });
+    const planA = [
+      { step: 'Inspect the source', status: 'completed' },
+      { step: 'Apply the fix', status: 'in_progress' },
+    ];
+    const planB = [
+      { step: 'Inspect the source', status: 'completed' },
+      { step: 'Apply the fix', status: 'completed' },
+    ];
+
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      planCall(planA, 2, '2026-11-28T09:00:02.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+    await adapter.collect();
+    await appendFile(file, jsonLine(planCall(planB, 3, '2026-11-28T09:00:09.000Z')), 'utf8');
+    await adapter.collect();
+
+    // A later snapshot identical to the first must update the resumed plan, not be dropped.
+    await appendFile(file, jsonLine(planCall(planA, 4, '2026-11-28T09:00:20.000Z')), 'utf8');
+    const resumed = await adapter.collect();
+    expect(eventsOfType(resumed, 'task.started')).toMatchObject([
+      {
+        payload: {
+          stage: 'Apply the fix',
+          milestones: [
+            { label: 'Inspect the source', completedAt: '2026-11-28T09:00:02.000Z' },
+            { label: 'Apply the fix' },
+          ],
+        },
+      },
+    ]);
+    await adapter.disconnect();
+  });
+
+  it('reports task.completed when a plan transitions to empty', async () => {
+    const home = await makeHome('codex-plan-empty');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const planCall = (plan: Array<{ step: string; status: string }>, ordinal: number, timestamp: string) => ({
+      timestamp,
+      ordinal,
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        id: `fc-plan-${ordinal}`,
+        call_id: `call-plan-${ordinal}`,
+        name: 'update_plan',
+        arguments: JSON.stringify({ plan }),
+        status: 'completed',
+      },
+    });
+
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      planCall([
+        { step: 'Inspect the source', status: 'completed' },
+        { step: 'Apply the fix', status: 'in_progress' },
+      ], 2, '2026-11-28T09:00:02.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+    await adapter.collect();
+
+    await appendFile(file, jsonLine(planCall([], 3, '2026-11-28T09:00:09.000Z')), 'utf8');
+    const cleared = await adapter.collect();
+    const completed = eventsOfType(cleared, 'task.completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.payload.milestones).toEqual([]);
+    await adapter.disconnect();
+  });
 });
