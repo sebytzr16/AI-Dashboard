@@ -166,7 +166,7 @@ export function pickBusiestAgent(
       .filter((rollup) => rollup.scope.kind === 'agent')
       .map((rollup) => [rollup.scope.id, rollup]),
   );
-  const busy = agents.filter((agent) => isBusyStatus(agent.status));
+  const busy = agents.filter((agent) => isBusyStatus(agent.effectiveStatus ?? agent.status));
   const pool = busy.length ? busy : agents;
   const sorted = [...pool].sort((left, right) => {
     const leftRollup = byId.get(left.id);

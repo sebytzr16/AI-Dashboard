@@ -154,7 +154,7 @@ export function Workflow() {
     alert.state === 'active' && !alert.suppressed &&
     inProjectScope(alert.projectId, globalProjectId));
   const warningAlerts = activeAlerts.filter((alert) => alert.severity !== 'info').length;
-  const activeAgents = agents.filter((agent) => isBusyStatus(agent.status)).length;
+  const activeAgents = agents.filter((agent) => isBusyStatus(agent.effectiveStatus ?? agent.status)).length;
   const reviewTasks = tasks.filter((task) => task.status === 'reviewing').length;
   const selectedName = selectedAgent
     ? maskedAgentName(selectedAgent, maskIndex, privacyMode)

@@ -29,10 +29,13 @@ const EMPTY_AGENTS: readonly AgentInstance[] = [];
 const EMPTY_GROUPS: readonly AgentGroup[] = [];
 
 function groupStatus(members: readonly AgentInstance[]): AgentStatus {
-  if (members.some((member) => isBusyStatus(member.status))) return 'active';
-  if (members.some((member) => member.status === 'blocked')) return 'blocked';
-  if (members.some((member) => member.status === 'failed')) return 'failed';
-  if (members.length > 0 && members.every((member) => member.status === 'completed')) return 'completed';
+  if (members.some((member) => isBusyStatus(member.effectiveStatus ?? member.status))) return 'active';
+  const statuses = members.map((member) => member.effectiveStatus ?? member.status);
+  if (statuses.includes('blocked')) return 'blocked';
+  if (statuses.includes('failed')) return 'failed';
+  if (statuses.length > 0 && statuses.every((status) => status === 'completed')) return 'completed';
+  if (statuses.includes('stale')) return 'stale';
+  if (statuses.includes('unknown')) return 'unknown';
   return 'idle';
 }
 
@@ -89,13 +92,13 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
         kind: 'agent',
         id: agent.id,
         name: maskAgentName(agent.name, agentPseudonymIndex(pseudonyms, agent.id), privacyMode),
-        status: agent.status,
+        status: agent.effectiveStatus ?? agent.status,
         contextPercent: context?.percent ?? null,
         contextQuality: context?.quality ?? null,
         agent,
         roleLabel: agentRoles ? agentRole(agent, agentIntegrationId(snapshot, agent), { agentRoles }) : null,
         subagentCount: children.length,
-        busyCount: children.filter((child) => isBusyStatus(child.status)).length,
+        busyCount: children.filter((child) => isBusyStatus(child.effectiveStatus ?? child.status)).length,
       };
     });
     for (const group of groups) {
@@ -113,7 +116,7 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
         group,
         roleLabel: null,
         subagentCount: members.length,
-        busyCount: members.filter((member) => isBusyStatus(member.status)).length,
+        busyCount: members.filter((member) => isBusyStatus(member.effectiveStatus ?? member.status)).length,
       });
     }
     return list;

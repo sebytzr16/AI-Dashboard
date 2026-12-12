@@ -81,7 +81,7 @@ export function StatRow({ compact = false }: StatRowProps = {}) {
   const cost = costTileModel(reportedCost, costSample);
   const { amount: costAmount, currency: costCurrency, quality: costQuality, asOf: costAsOf } = cost;
 
-  const activeAgents = agents.filter((agent) => isBusyStatus(agent.status)).length;
+  const activeAgents = agents.filter((agent) => isBusyStatus(agent.effectiveStatus ?? agent.status)).length;
   const activeAlerts = alerts.filter((alert) => alert.state === 'active' && !alert.suppressed);
   const warningAlerts = activeAlerts.filter((alert) => alert.severity !== 'info').length;
   const reviewTasks = tasks.filter((task) => task.status === 'reviewing').length;

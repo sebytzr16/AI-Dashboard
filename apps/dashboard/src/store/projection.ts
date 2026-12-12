@@ -1,5 +1,6 @@
 import type {
-  AdapterHealthPayload, AgentInstance, Alert, Connection, DashboardSnapshot, Measured, NormalizedEvent, Task, Worktree,
+  AdapterHealthPayload, AgentInstance, Alert, Connection, DashboardSnapshot, EntityPatch, Measured, NormalizedEvent,
+  ProjectedStatePatch, Task, Worktree,
 } from '@aidash/contracts';
 
 const MAX_AGENTS = 256;
@@ -8,7 +9,40 @@ const MAX_ALERTS = 256;
 const MAX_EVENTS = 256;
 const MAX_CONNECTIONS = 64;
 
-/** Client-side projection: fold streamed events into the snapshot without a host round trip. */
+function applyEntityPatch<T extends { id: string }>(previous: readonly T[], patch?: EntityPatch<T>): readonly T[] {
+  if (!patch) return previous;
+  const byId = new Map(previous.map((entity) => [entity.id, entity]));
+  for (const id of patch.remove) byId.delete(id);
+  for (const entity of patch.upsert) byId.set(entity.id, entity);
+  return patch.order ? patch.order.map((id) => byId.get(id)!) : [...byId.values()];
+}
+
+export function applyProjectedState(
+  snapshot: DashboardSnapshot,
+  patch: ProjectedStatePatch,
+  throughHostSequence: number,
+): DashboardSnapshot {
+  return {
+    ...snapshot,
+    revision: patch.revision,
+    asOf: patch.asOf,
+    throughHostSequence,
+    groups: patch.groups,
+    rollups: patch.rollups,
+    recentEvents: patch.recentEvents ?? snapshot.recentEvents,
+    ...(patch.capacity ? { capacity: patch.capacity } : {}),
+    agents: applyEntityPatch(snapshot.agents, patch.agents),
+    tasks: applyEntityPatch(snapshot.tasks, patch.tasks),
+    alerts: applyEntityPatch(snapshot.alerts, patch.alerts),
+    worktrees: applyEntityPatch(snapshot.worktrees, patch.worktrees),
+    connections: applyEntityPatch(snapshot.connections, patch.connections),
+    integrations: applyEntityPatch(snapshot.integrations, patch.integrations),
+    projects: applyEntityPatch(snapshot.projects, patch.projects),
+    notes: applyEntityPatch(snapshot.notes, patch.notes),
+  };
+}
+
+/** Compatibility for v1 hosts that stream events without authoritative state. */
 export function applyEventsToSnapshot(
   snapshot: DashboardSnapshot,
   events: readonly NormalizedEvent[],

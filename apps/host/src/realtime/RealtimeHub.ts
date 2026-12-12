@@ -5,6 +5,8 @@ import type {
 import type { WebSocket } from 'ws';
 import type { AuthContext } from '../auth/AuthService.js';
 import type { EventStore } from '../events/EventStore.js';
+import type { Projection } from '../state/Projection.js';
+import { diffProjectedState } from './projectedState.js';
 
 const MAX_CLIENTS = 16;
 const MAX_DEVICE_CLIENTS = MAX_CLIENTS - 1;
@@ -16,6 +18,7 @@ const HELLO_DEADLINE_MS = 5000;
 interface Peer {
   auth: AuthContext;
   cursor: StreamCursor | null;
+  snapshot: DashboardSnapshot | null;
   lastAck: number | null;
   deadline: number;
   queue: ServerMessage[];
@@ -26,6 +29,7 @@ export class RealtimeHub {
   private readonly peers = new Map<WebSocket, Peer>();
   private readonly flushTimer: NodeJS.Timeout;
   private readonly heartbeatTimer: NodeJS.Timeout;
+  private readonly freshnessTimer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly store: EventStore,
@@ -37,9 +41,15 @@ export class RealtimeHub {
     private readonly acceptsAgent: ((agentId: Id) => boolean) | null = null,
     private readonly acceptsSample: ((sample: MetricSample) => boolean) | null = null,
     private readonly acceptsAlert: ((alert: Alert) => boolean) | null = null,
+    private readonly projection?: Pick<Projection, 'revision' | 'tick'>,
   ) {
     this.flushTimer = setInterval(() => this.flush(), batchMs).unref();
     this.heartbeatTimer = setInterval(() => this.heartbeat(), heartbeatMs).unref();
+    if (projection) {
+      this.freshnessTimer = setInterval(() => {
+        if (!this.isClosing() && projection.tick()) this.flush();
+      }, 1000).unref();
+    }
   }
 
   /** Only admitted sockets are attached. Client hello must arrive before any server data. */
@@ -66,7 +76,7 @@ export class RealtimeHub {
       }
     }
     const peer: Peer = {
-      auth, cursor: null, lastAck: null, deadline: Date.now() + HELLO_DEADLINE_MS, queue: [], metricWatermark: '',
+      auth, cursor: null, snapshot: null, lastAck: null, deadline: Date.now() + HELLO_DEADLINE_MS, queue: [], metricWatermark: '',
     };
     this.peers.set(socket, peer);
     socket.once('close', () => this.peers.delete(socket));
@@ -151,7 +161,10 @@ export class RealtimeHub {
       peer.queue = peer.queue.flatMap((message): ServerMessage[] => {
         if (message.type === 'event.batch') {
           const events = message.events.filter(keepEvent);
-          return events.length ? [{ ...message, events }] : [];
+          // The replacement snapshot is built after enablement changes. Keep only
+          // replayable events from queued batches at the previous visibility.
+          const { state: _state, ...batch } = message;
+          return events.length ? [{ ...batch, events }] : [];
         }
         if (message.type === 'metric.batch') {
           const samples = message.samples.filter(acceptsSample);
@@ -161,6 +174,7 @@ export class RealtimeHub {
           return acceptsAlert(message.alert) ? [message] : [];
         }
         if (message.type === 'snapshot') {
+          if (this.projection) return [];
           const snapshot = message.snapshot;
           const agents = snapshot.agents.filter((agent) => acceptsAgent(agent.id));
           const visible = new Set(agents.map((agent) => agent.id));
@@ -201,6 +215,7 @@ export class RealtimeHub {
   close(): void {
     clearInterval(this.flushTimer);
     clearInterval(this.heartbeatTimer);
+    clearInterval(this.freshnessTimer);
     for (const socket of this.peers.keys()) socket.terminate();
     this.peers.clear();
   }
@@ -235,33 +250,38 @@ export class RealtimeHub {
 
   private flush(): void {
     if (this.isClosing()) return;
+    let current: DashboardSnapshot | undefined;
     for (const [socket, peer] of this.peers) {
       if (!peer.cursor) {
         if (Date.now() >= peer.deadline) socket.close(1008, 'Hello required');
         continue;
       }
-      this.replay(socket, peer);
+      if (this.projection && peer.snapshot?.revision !== this.projection.revision) current ??= this.snapshot();
+      this.replay(socket, peer, current);
       this.flushMetrics(socket, peer);
       this.drain(socket, peer);
     }
   }
 
-  private replay(socket: WebSocket, peer: Peer): void {
+  private replay(socket: WebSocket, peer: Peer, current?: DashboardSnapshot): void {
     const cursor = peer.cursor;
     if (!cursor) return;
     const result = this.store.since(cursor);
     if (result.kind === 'gap') {
       const { kind: _kind, ...gap } = result;
       this.send(socket, { type: 'gap', ...gap });
-      this.sendSnapshot(socket, peer, this.snapshot());
+      this.sendSnapshot(socket, peer, current ?? this.snapshot());
       return;
     }
-    if (result.events.length > 0) {
+    const state = current && peer.snapshot ? diffProjectedState(peer.snapshot, current) : undefined;
+    if (result.events.length > 0 || state) {
       this.send(socket, {
         type: 'event.batch', events: result.events,
         workSessionId: result.workSessionId, throughHostSequence: result.throughHostSequence,
+        ...(state ? { state } : {}),
       });
     }
+    if (state && current) peer.snapshot = current;
     peer.cursor = { ...cursor, lastHostSequence: result.throughHostSequence };
   }
 
@@ -302,7 +322,9 @@ export class RealtimeHub {
     this.send(socket, { type: 'snapshot', snapshot });
     peer.cursor = { workSessionId: snapshot.workSession?.id ?? null, lastHostSequence: snapshot.throughHostSequence };
     peer.lastAck = null;
-    peer.metricWatermark = snapshot.asOf;
+    peer.snapshot = snapshot;
+    // Samples have their own stream clock, independent of the projection revision.
+    peer.metricWatermark = this.projection ? new Date().toISOString() : snapshot.asOf;
   }
 
   private send(socket: WebSocket, message: ServerMessage): void {

@@ -292,6 +292,12 @@ export function AppShell() {
               </button>
             </p>
           ) : null}
+          {snapshot?.capacity && (snapshot.capacity.agentsDropped > 0 || snapshot.capacity.tasksDropped > 0) ? (
+            <p className="banner" data-tone="warning" role="status">
+              Host capacity reached. Dropped {snapshot.capacity.agentsDropped} agent observations and{' '}
+              {snapshot.capacity.tasksDropped} task observations.
+            </p>
+          ) : null}
         </div>
         {screen(path)}
       </main>

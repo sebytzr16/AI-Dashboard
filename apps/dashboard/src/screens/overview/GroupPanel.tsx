@@ -39,13 +39,13 @@ const GroupRow = memo(function GroupRow({ agentId, index }: GroupRowProps) {
   return (
     <div className="group-row" role="row">
       <span className="group-cell group-cell-name" role="cell" title={name}>
-        <span className="status-dot" data-status={agent.status} aria-hidden="true" />
+        <span className="status-dot" data-status={agent.effectiveStatus ?? agent.status} aria-hidden="true" />
         <span className="truncate">{name}</span>
       </span>
       <span className="group-cell group-col-worktree" role="cell">
         {label ? <Tag>{label}</Tag> : <span className="faint">—</span>}
       </span>
-      <span className="group-cell" role="cell"><StatusChip status={agent.status} compact /></span>
+      <span className="group-cell" role="cell"><StatusChip status={agent.effectiveStatus ?? agent.status} compact /></span>
       <span className="group-cell group-cell-tokens" role="cell">{formatCompact(rate) ?? '—'}</span>
       <span className="group-cell group-cell-context group-col-context" role="cell">
         {context ? `${Math.round(context.percent)}%` : '—'}
@@ -156,7 +156,7 @@ export const GroupPanel = memo(function GroupPanel({ groupId, placement }: Group
   const activeCount = useDashboard((state) => {
     if (!state.snapshot) return 0;
     const ids = new Set(state.snapshot.groups.find((candidate) => candidate.id === groupId)?.agentIds ?? []);
-    return state.snapshot.agents.filter((agent) => ids.has(agent.id) && isBusyStatus(agent.status)).length;
+    return state.snapshot.agents.filter((agent) => ids.has(agent.id) && isBusyStatus(agent.effectiveStatus ?? agent.status)).length;
   });
 
   if (!group) {

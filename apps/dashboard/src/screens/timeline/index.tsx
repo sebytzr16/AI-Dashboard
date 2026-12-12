@@ -58,13 +58,14 @@ function SidebarAgentRow({ agentId, pseudonyms }: { agentId: string; pseudonyms:
   if (!agent) return null;
   const context = contextFromRollup(rollup);
   const name = maskAgentName(agent.name, agentPseudonymIndex(pseudonyms, agent.id), privacyMode);
-  const active = isBusyStatus(agent.status);
+  const status = agent.effectiveStatus ?? agent.status;
+  const active = isBusyStatus(status);
 
   return (
     <li className="tl-side-agent">
-      <span className="status-dot" data-status={agent.status} aria-hidden="true" />
+      <span className="status-dot" data-status={status} aria-hidden="true" />
       <span className="tl-side-agent-name truncate" title={name}>{name}</span>
-      <span className="tl-side-agent-status">{active ? 'Active' : agent.status}</span>
+      <span className="tl-side-agent-status">{active ? 'Active' : status}</span>
       {context ? (
         <span className="tl-side-agent-context" aria-label={`Context ${Math.round(context.percent)} percent`}>
           {`${Math.round(context.percent)}%`}

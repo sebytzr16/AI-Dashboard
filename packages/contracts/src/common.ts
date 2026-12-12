@@ -5,7 +5,7 @@ export const SEVERITIES = ['info', 'warning', 'critical'] as const;
 export type Severity = (typeof SEVERITIES)[number];
 export const AGENT_STATUSES = [
   'connecting', 'active', 'awaiting_tool', 'awaiting_other_agent', 'idle',
-  'completed', 'blocked', 'failed', 'disconnected', 'unknown',
+  'completed', 'blocked', 'failed', 'cancelled', 'disconnected', 'unknown', 'stale',
 ] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 /** UTC RFC3339 timestamp. */

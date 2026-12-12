@@ -1,12 +1,12 @@
 import { create } from 'zustand';
 import type {
-  AgentRole, Alert, DashboardPanel, DashboardSnapshot, MetricSample, NormalizedEvent, StreamCursor,
+  AgentRole, Alert, DashboardPanel, DashboardSnapshot, MetricSample, NormalizedEvent, ProjectedStatePatch, StreamCursor,
 } from '@aidash/contracts';
 import {
   appendPoints, buildSeries, metricKey,
 } from './metrics';
 import type { MetricPoint } from './metrics';
-import { applyEventsToSnapshot } from './projection';
+import { applyEventsToSnapshot, applyProjectedState } from './projection';
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
@@ -33,7 +33,7 @@ export interface DashboardStore {
   applyAgentRoles(agentRoles: Readonly<Record<string, AgentRole>> | null): void;
   setGap(hasGap: boolean): void;
   /** Merge a streamed event batch. Events at or below the applied cursor are dropped. */
-  applyEventBatch(events: readonly NormalizedEvent[], cursor: StreamCursor): void;
+  applyEventBatch(events: readonly NormalizedEvent[], cursor: StreamCursor, patch?: ProjectedStatePatch): boolean;
   /** Alias kept for callers that predate `applyEventBatch`. */
   applyBatch(events: readonly NormalizedEvent[], cursor: StreamCursor): void;
   applyMetrics(samples: readonly MetricSample[], workSessionId: string | null): void;
@@ -86,25 +86,35 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
     };
   }),
 
-  applyEventBatch: (events, cursor) => set((state) => {
-    const sameSession = state.cursor.workSessionId === null ||
-      state.cursor.workSessionId === cursor.workSessionId;
-    if (!sameSession) return state;
+  applyEventBatch: (events, cursor, patch) => {
+    const state = get();
+    const snapshot = state.snapshot;
+    if (patch) {
+      if (!snapshot || snapshot.revision !== patch.baseRevision || !Number.isSafeInteger(patch.baseRevision) ||
+          !Number.isSafeInteger(patch.revision) ||
+          patch.revision <= patch.baseRevision || (snapshot.workSession?.id ?? null) !== cursor.workSessionId ||
+          cursor.lastHostSequence === null || cursor.lastHostSequence < snapshot.throughHostSequence) return false;
+    } else if (state.cursor.workSessionId !== null && state.cursor.workSessionId !== cursor.workSessionId) {
+      return false;
+    }
     const floor = state.cursor.workSessionId === cursor.workSessionId
       ? (state.cursor.lastHostSequence ?? -1)
       : -1;
     const fresh = events.filter((event) => event.hostSequence > floor);
     const highest = fresh.reduce((max, event) => Math.max(max, event.hostSequence), cursor.lastHostSequence ?? floor);
-    if (!fresh.length && highest === (state.cursor.lastHostSequence ?? -1)) return state;
-    return {
+    if (!patch && !fresh.length && highest === (state.cursor.lastHostSequence ?? -1)) return true;
+    const nextSnapshot = !snapshot ? null : patch ? applyProjectedState(snapshot, patch, highest)
+      : snapshot.revision === undefined ? applyEventsToSnapshot(snapshot, fresh) : snapshot;
+    set({
       events: mergeEvents(state.events, fresh),
-      snapshot: state.snapshot ? applyEventsToSnapshot(state.snapshot, fresh) : state.snapshot,
+      snapshot: nextSnapshot,
       cursor: {
         workSessionId: cursor.workSessionId,
         lastHostSequence: highest < 0 ? null : highest,
       },
-    };
-  }),
+    });
+    return true;
+  },
 
   applyBatch: (events, cursor) => get().applyEventBatch(events, cursor),
 
@@ -127,7 +137,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   }),
 
   applyAlert: (alert) => set((state) => {
-    if (!state.snapshot) return state;
+    if (!state.snapshot || state.snapshot.revision !== undefined) return state;
     const alerts = state.snapshot.alerts.filter(({ id }) => id !== alert.id);
     alerts.push(alert);
     return { snapshot: { ...state.snapshot, alerts } };

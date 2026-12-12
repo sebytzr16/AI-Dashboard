@@ -16,6 +16,104 @@ class TestSocket extends EventEmitter {
   readonly send = vi.fn<(data: string) => void>();
 }
 
+it('streams liveness transitions without events and recovers on the next log event', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-28T10:00:00Z'));
+  const session = {
+    id: 'ws-1', status: 'active' as const, startedAt: new Date().toISOString(),
+    captureContent: false, retainAnonymousAggregates: false,
+  };
+  const store = new EventStore();
+  const projection = new Projection(undefined, undefined, undefined, () => 1_000);
+  store.reset(session.id);
+  projection.reset(session.id);
+  const snapshot = () => projection.snapshot(session, store.recent());
+  const observe = (hostSequence: number) => {
+    const event = normalizedEvent('agent.status', { status: 'active', statusProvenance: statusProvenance() }, {
+      agentId: 'a1', workSessionId: session.id, hostSequence,
+    });
+    event.source.method = 'jsonl';
+    store.append(event);
+    projection.apply(event);
+  };
+  observe(1);
+  hub = new RealtimeHub(store, snapshot, () => false, undefined, undefined, null, null, null, null, projection);
+  const socket = attachDevice('tablet');
+  socket.emit('message', JSON.stringify({ type: 'hello', workSessionId: null, lastHostSequence: null }), false);
+  const batches = () => socket.send.mock.calls
+    .map(([data]) => JSON.parse(data) as ServerMessage).filter((message) => message.type === 'event.batch');
+  const initial = snapshot();
+  expect(initial.agents[0]?.effectiveStatus).toBe('active');
+
+  vi.advanceTimersByTime(1_000);
+  expect(snapshot().agents[0]).toMatchObject({ status: 'active', effectiveStatus: 'stale' });
+  expect(batches().at(-1)).toMatchObject({
+    events: [], throughHostSequence: 1,
+    state: { baseRevision: initial.revision, revision: snapshot().revision, agents: { upsert: [{ effectiveStatus: 'stale' }] } },
+  });
+  expect(snapshot().revision).toBe(initial.revision! + 1);
+  vi.advanceTimersByTime(1_000);
+  expect(batches()).toHaveLength(1);
+
+  observe(2);
+  vi.advanceTimersByTime(300);
+  expect(batches().at(-1)).toMatchObject({ throughHostSequence: 2, state: { agents: { upsert: [{ effectiveStatus: 'active' }] } } });
+});
+
+it('reports rejected observations when every agent and task slot is live', () => {
+  const projection = new Projection();
+  projection.reset('ws-1');
+  let hostSequence = 0;
+  for (let index = 0; index < 256; index++) {
+    const event = normalizedEvent('agent.status', {
+      status: index === 0 ? 'completed' : 'active', statusProvenance: statusProvenance(),
+    }, { agentId: `a:${index}`, workSessionId: 'ws-1', hostSequence: ++hostSequence });
+    event.source.method = 'jsonl';
+    projection.apply(event);
+  }
+  for (let index = 0; index < 513; index++) {
+    projection.apply(normalizedEvent('task.started', { title: 'In progress' }, {
+      agentId: 'a:1', taskId: `t:${index}`, workSessionId: 'ws-1', hostSequence: ++hostSequence,
+    }));
+  }
+  projection.apply(normalizedEvent('agent.started', { status: 'active', statusProvenance: statusProvenance() }, {
+    agentId: 'overflow', workSessionId: 'ws-1', hostSequence: ++hostSequence,
+  }));
+  const snapshot = projection.snapshot(null, []);
+  expect(snapshot.agents).toHaveLength(256);
+  expect(snapshot.agents[0]).toMatchObject({ id: 'a:0', status: 'completed', effectiveStatus: 'idle' });
+  expect(snapshot.tasks).toHaveLength(512);
+  expect(snapshot.capacity).toEqual({ agentsDropped: 1, tasksDropped: 1 });
+});
+
+it('keeps live agents and their terminal parents when terminal history exceeds capacity', () => {
+  const projection = new Projection();
+  projection.reset('ws-1');
+  let hostSequence = 0;
+  const status = (agentId: string, terminal: boolean, parentAgentId?: string) => {
+    projection.apply(normalizedEvent(terminal ? 'agent.stopped' : 'agent.started', {
+      status: terminal ? 'completed' : 'active', statusProvenance: statusProvenance(),
+    }, {
+      agentId, ...(parentAgentId ? { parentAgentId } : {}), workSessionId: 'ws-1', hostSequence: ++hostSequence,
+      observedTimestamp: new Date(hostSequence * 1000).toISOString(),
+    }));
+  };
+  status('terminal:0', true);
+  status('live:0', false, 'terminal:0');
+  projection.apply(normalizedEvent('task.started', { title: 'Terminal agent task' }, {
+    agentId: 'terminal:1', taskId: 'evicted-task', workSessionId: 'ws-1', hostSequence: ++hostSequence,
+    observedTimestamp: new Date(hostSequence * 1000).toISOString(),
+  }));
+  for (let index = 1; index < 260; index++) status(`terminal:${index}`, true);
+  for (let index = 1; index < 40; index++) status(`live:${index}`, false);
+  expect(projection.count()).toBe(256);
+  const ids = projection.agentList().map(({ id }) => id);
+  expect(ids).toContain('terminal:0');
+  expect(ids).not.toContain('terminal:1');
+  expect(ids.filter((id) => id.startsWith('live:'))).toHaveLength(40);
+  expect(projection.snapshot(null, []).tasks).toEqual([]);
+});
+
 let hub: RealtimeHub;
 afterEach(() => {
   hub?.close();

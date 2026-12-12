@@ -5,8 +5,9 @@ import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
 import { agentIntegrationId, agentRole } from '../../store/selectors';
 import { agentPseudonymIndex, buildPseudonymIndex, groupPseudonymIndex } from '../../lib/pseudonyms';
-import { AgentRoleTag, EmptyState, Panel, StatusChip, Tag } from '../../components/ui';
+import { AgentRoleTag, EmptyState, formatRelativeAge, Panel, StatusChip, Tag } from '../../components/ui';
 import { navigate } from '../../app/router';
+import { useNow } from '../settings/useNow';
 import { AgentsSidebar } from './AgentsSidebar';
 import { ChatTab } from './ChatTab';
 import { EventsTab } from './EventsTab';
@@ -16,12 +17,20 @@ import { OverviewTab } from './OverviewTab';
 import { ResourcesTab } from './ResourcesTab';
 import { TaskTab } from './TaskTab';
 import {
-  AGENT_TABS, childAgents, groupMembers, parseTab, readTabFromLocation, toolLabel, writeTabToLocation,
+  AGENT_TABS, busyCount, childAgents, groupMembers, parseTab, readTabFromLocation, toolLabel, writeTabToLocation,
 } from './helpers';
 import type { AgentTab } from './helpers';
 import './agent.css';
 
 const EMPTY_AGENTS: readonly AgentInstance[] = [];
+
+function ObservedStatus({ agent }: { agent: AgentInstance }) {
+  const lastEventAt = agent.liveness?.lastEventAt;
+  const status = agent.effectiveStatus ?? agent.status;
+  const now = useNow(lastEventAt && !['completed', 'failed', 'cancelled'].includes(status) ? 1_000 : null);
+  const age = lastEventAt && Date.parse(lastEventAt) <= now ? formatRelativeAge(lastEventAt, now) : null;
+  return <StatusChip status={status} {...(age ? { title: `Last observation ${age} ago` } : {})} />;
+}
 
 function TabUnavailable({ label }: { label: string }) {
   return (
@@ -81,8 +90,7 @@ export function Agent({ agentId }: { agentId: string }) {
   const tool = agent && snapshot ? toolLabel(snapshot, agent) : 'Agent group';
   const role = agent?.role ?? agent?.model ?? agent?.provider ?? `${members.length} agents`;
   const roleLabel = agent && agentRoles ? agentRole(agent, agentIntegrationId(snapshot, agent), { agentRoles }) : null;
-  const groupBusy = members.filter((member) => member.status === 'active' || member.status === 'awaiting_tool' ||
-    member.status === 'awaiting_other_agent').length;
+  const groupBusy = busyCount(members);
   const active = agent ?? null;
 
   return (
@@ -120,7 +128,7 @@ export function Agent({ agentId }: { agentId: string }) {
             </div>
             <div className="dr-header-status">
               {active ? (
-                <StatusChip status={active.status} />
+                <ObservedStatus agent={active} />
               ) : (
                 <Tag tone={groupBusy > 0 ? 'mint' : 'neutral'}>
                   {groupBusy} subagents active

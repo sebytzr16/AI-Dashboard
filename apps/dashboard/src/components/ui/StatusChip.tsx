@@ -9,8 +9,10 @@ const LABELS: Readonly<Record<AgentStatus, string>> = {
   completed: 'Completed',
   blocked: 'Blocked',
   failed: 'Failed',
+  cancelled: 'Cancelled',
   disconnected: 'Disconnected',
   unknown: 'Unknown',
+  stale: 'Stale',
 };
 
 export interface StatusChipProps {
@@ -18,10 +20,11 @@ export interface StatusChipProps {
   /** Override the visible label while keeping the status color and dot. */
   label?: string;
   compact?: boolean;
+  title?: string;
 }
 
 /** Status always carries a dot and text, never color alone. */
-export function StatusChip({ status, label, compact }: StatusChipProps) {
+export function StatusChip({ status, label, compact, title }: StatusChipProps) {
   const text = label ?? LABELS[status];
   return (
     <span
@@ -29,6 +32,7 @@ export function StatusChip({ status, label, compact }: StatusChipProps) {
       data-status={status}
       data-compact={compact ? 'true' : undefined}
       aria-label={`Status: ${text}`}
+      title={title}
     >
       <span className="status-dot" aria-hidden="true" />
       {text}

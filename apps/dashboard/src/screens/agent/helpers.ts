@@ -61,8 +61,10 @@ export function groupMembers(snapshot: DashboardSnapshot | null, group: AgentGro
 }
 
 export function busyCount(agents: readonly AgentInstance[]): number {
-  return agents.filter((agent) => agent.status === 'active' || agent.status === 'awaiting_tool' ||
-    agent.status === 'awaiting_other_agent').length;
+  return agents.filter((agent) => {
+    const status = agent.effectiveStatus ?? agent.status;
+    return status === 'active' || status === 'awaiting_tool' || status === 'awaiting_other_agent';
+  }).length;
 }
 
 export function contextFor(snapshot: DashboardSnapshot | null, agentId: string): ContextUsage | null {

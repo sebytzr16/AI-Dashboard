@@ -17,6 +17,11 @@ const MAX_NOTES = 256;
 const MAX_SAMPLES = 512;
 const MAX_USAGE_KEYS = 16;
 const MAX_CONNECTIONS = 64;
+const DEFAULT_STALL_MS = 5 * 60_000;
+
+function isLogEvidence(method: EventSource['method']): boolean {
+  return method === 'jsonl' || method === 'read_only_sqlite';
+}
 
 /** What the host knows about an integration beyond the ids observed on events. */
 export interface IntegrationDescription {
@@ -268,6 +273,9 @@ export class Projection {
   private readonly agents = new Map<Id, AgentInstance>();
   private readonly metrics = new Map<Id, AgentMetrics>();
   private readonly tasks = new Map<Id, Task>();
+  private readonly taskAgents = new Map<Id, Id>();
+  private readonly terminalAgents = new Set<Id>();
+  private readonly liveLogAgents = new Set<Id>();
   private readonly worktrees = new Map<Id, Worktree>();
   private readonly projects = new Map<Id, Project>();
   private readonly alerts = new Map<Id, { alert: Alert; integrationId?: Id }>();
@@ -277,6 +285,10 @@ export class Projection {
   /** Connection metadata observed on events, bounded to MAX_CONNECTIONS. */
   private readonly connections = new Map<Id, TrackedConnection>();
   private throughHostSequence = 0;
+  private asOfMs = Date.now();
+  private stateRevision = 0;
+  private agentsDropped = 0;
+  private tasksDropped = 0;
   private workSessionId: string | null = null;
   private mode: 'demo' | 'live' = 'demo';
 
@@ -284,18 +296,34 @@ export class Projection {
     private readonly stalenessMs = DEFAULT_STALENESS_MS,
     private readonly isIntegrationEnabled: (integrationId: Id) => boolean = () => true,
     private readonly describeIntegration: (integrationId: Id) => IntegrationDescription | null = () => null,
+    private readonly stallMs: () => number = () => DEFAULT_STALL_MS,
   ) {}
 
+  get revision(): number {
+    return this.stateRevision;
+  }
+
+  private advance(nowMs = Date.now()): void {
+    this.asOfMs = nowMs;
+    this.stateRevision++;
+  }
+
   setMode(mode: 'demo' | 'live'): void {
+    if (mode === this.mode) return;
     this.mode = mode;
+    this.advance();
   }
 
   apply(event: NormalizedEvent): void {
     if (event.workSessionId !== this.workSessionId || event.hostSequence <= this.throughHostSequence) return;
     this.throughHostSequence = event.hostSequence;
+    this.advance();
 
     this.touchConnection(event);
-    if (event.agentId) this.touchAgent(event);
+    if (event.agentId && !this.touchAgent(event)) {
+      if (event.type.startsWith('task.') && event.taskId && !this.tasks.has(event.taskId)) this.tasksDropped++;
+      return;
+    }
     if (event.projectId && !this.projects.has(event.projectId)) {
       this.projects.set(event.projectId, {
         id: event.projectId,
@@ -355,6 +383,9 @@ export class Projection {
     this.agents.clear();
     this.metrics.clear();
     this.tasks.clear();
+    this.taskAgents.clear();
+    this.terminalAgents.clear();
+    this.liveLogAgents.clear();
     this.worktrees.clear();
     this.projects.clear();
     this.alerts.clear();
@@ -362,6 +393,9 @@ export class Projection {
     this.agentIntegrations.clear();
     this.connections.clear();
     this.workSessionId = workSessionId;
+    this.agentsDropped = 0;
+    this.tasksDropped = 0;
+    this.advance();
   }
 
   /**
@@ -372,6 +406,8 @@ export class Projection {
     for (const [id, tracked] of [...this.connections]) {
       if (matches(tracked.integrationId)) this.connections.delete(id);
     }
+    // Enablement also changes which existing entities are visible.
+    this.advance();
   }
 
   applyAlert(alert: Alert, integrationId = this.alerts.get(alert.id)?.integrationId): void {
@@ -383,6 +419,7 @@ export class Projection {
       if (oldest === undefined) break;
       this.alerts.delete(oldest);
     }
+    this.advance();
   }
 
   acknowledgeAlert(alertId: Id): Alert | null {
@@ -390,6 +427,7 @@ export class Projection {
     if (!entry) return null;
     const next = { ...entry.alert, acknowledged: true };
     this.alerts.set(alertId, { ...entry, alert: next });
+    this.advance();
     return next;
   }
 
@@ -406,6 +444,7 @@ export class Projection {
       ...(scope.projectId ? { projectId: scope.projectId } : {}),
     };
     this.notes.push(note);
+    this.advance();
     return note;
   }
 
@@ -468,9 +507,10 @@ export class Projection {
     samples: readonly MetricSample[] = [],
   ): DashboardSnapshot {
     const closing = workSession?.status === 'closing';
-    const nowMs = Date.now();
-    const agents = closing ? [] : this.materializeAgents(nowMs);
-    const rollups = closing ? [] : this.buildRollups(nowMs);
+    const nowMs = this.asOfMs;
+    const agents = closing ? [] : this.agentList();
+    const groups = closing ? [] : this.buildGroups(agents);
+    const rollups = closing ? [] : this.buildRollups(nowMs, groups);
     const computedSamples = closing ? [] : this.buildSamples(nowMs);
     const mergedSamples = closing ? [] : this.boundSamples(computedSamples, samples);
     const tasks = closing ? [] : [...this.tasks.values()];
@@ -482,6 +522,8 @@ export class Projection {
       schemaVersion: SCHEMA_VERSION,
       mode: this.mode,
       asOf: new Date(nowMs).toISOString(),
+      revision: this.revision,
+      capacity: { agentsDropped: closing ? 0 : this.agentsDropped, tasksDropped: closing ? 0 : this.tasksDropped },
       throughHostSequence: this.throughHostSequence,
       workSession,
       integrations: integrationViews.integrations,
@@ -489,7 +531,7 @@ export class Projection {
       projects,
       runtimeSessions: [],
       agents,
-      groups: closing ? [] : this.buildGroups(agents),
+      groups,
       panels: [
         { id: 'panel:1', slot: 1, target: null }, { id: 'panel:2', slot: 2, target: null },
         { id: 'panel:3', slot: 3, target: null }, { id: 'panel:4', slot: 4, target: null },
@@ -569,18 +611,24 @@ export class Projection {
     return { connections, integrations: [...integrations.values()] };
   }
 
-  private touchAgent(event: NormalizedEvent): void {
+  private touchAgent(event: NormalizedEvent): boolean {
     const id = event.agentId;
-    if (!id) return;
+    if (!id) return false;
     this.rememberIntegration(id, event.source.integrationId);
     const previous = this.agents.get(id);
-    if (!previous && this.agents.size >= MAX_AGENTS) return;
+    if (!previous && this.agents.size >= MAX_AGENTS && !this.evictTerminalAgent(event.parentAgentId)) {
+      this.agentsDropped++;
+      return false;
+    }
     const runtimeSessionIds = new Set(previous?.runtimeSessionIds ?? []);
     if (event.runtimeSessionId && runtimeSessionIds.size < 32) runtimeSessionIds.add(event.runtimeSessionId);
     const projectId = event.projectId ?? previous?.projectId;
     const worktreeId = event.worktreeId ?? previous?.worktreeId;
     const taskId = event.taskId ?? previous?.taskId;
     const parentId = event.parentAgentId ?? previous?.parentAgentId ?? null;
+    const previousEvidence = previous?.liveness?.evidence;
+    const evidence = previousEvidence && !isLogEvidence(previousEvidence) && isLogEvidence(event.source.method)
+      ? previousEvidence : event.source.method;
     const agent: AgentInstance = {
       id,
       workSessionId: event.workSessionId,
@@ -589,6 +637,7 @@ export class Projection {
       runtimeSessionIds: [...runtimeSessionIds],
       parentAgentId: parentId,
       status: previous?.status ?? 'unknown',
+      liveness: { evidence, lastEventAt: event.observedTimestamp },
       statusProvenance: previous?.statusProvenance ?? {
         quality: 'unavailable', method: 'unknown', note: 'no status reported', asOf: event.observedTimestamp,
       },
@@ -604,13 +653,13 @@ export class Projection {
       ...(previous?.provider ? { provider: previous.provider } : {}),
       ...(previous?.activity ? { activity: previous.activity } : {}),
     };
-    this.agents.set(id, agent);
+    this.updateAgentLiveness(agent);
+    return true;
   }
 
   private applyAgent(event: NormalizedEvent, payload: AgentPayload): void {
     if (!event.agentId) return;
     const previous = this.agents.get(event.agentId);
-    this.touchAgent(event);
     const agent = this.agents.get(event.agentId);
     if (!agent) return;
     const statusProvenance: Provenance = {
@@ -623,7 +672,15 @@ export class Projection {
     const model = payload.model ?? previous?.model;
     const provider = payload.provider ?? previous?.provider;
     const activity = payload.activity ?? previous?.activity;
-    this.agents.set(event.agentId, {
+    // Passive session logs can report the completion of a turn on a reusable agent.
+    const completedTurn = payload.status === 'completed' && event.type !== 'agent.stopped' &&
+      isLogEvidence(event.source.method);
+    if ((payload.status === 'completed' && !completedTurn) || payload.status === 'failed' || payload.status === 'cancelled') {
+      this.terminalAgents.add(agent.id);
+    } else {
+      this.terminalAgents.delete(agent.id);
+    }
+    this.updateAgentLiveness({
       ...agent,
       status: payload.status,
       statusProvenance,
@@ -635,12 +692,101 @@ export class Projection {
     });
   }
 
+  private updateAgentLiveness(agent: AgentInstance): void {
+    const terminal = this.terminalAgents.has(agent.id);
+    if (!terminal && agent.liveness && isLogEvidence(agent.liveness.evidence)) this.liveLogAgents.add(agent.id);
+    else this.liveLogAgents.delete(agent.id);
+    const effectiveStatus = !terminal && agent.status === 'completed' ? 'idle' : agent.status;
+    this.agents.set(agent.id, { ...agent, effectiveStatus });
+  }
+
+  /** Commit a single revision for all freshness changes observed at this tick. */
+  tick(nowMs = Date.now()): boolean {
+    if (this.agents.size === this.terminalAgents.size) return false;
+    const stallMs = this.stallMs();
+    let changed = false;
+    for (const id of this.liveLogAgents) {
+      const agent = this.agents.get(id);
+      if (!agent || !this.isAgentVisible(id)) continue;
+      const lastMs = timestampMs(agent.liveness?.lastEventAt ?? undefined);
+      if (lastMs === null) continue;
+      const effectiveStatus = nowMs - lastMs >= stallMs ? 'stale' : agent.status === 'completed' ? 'idle' : agent.status;
+      if (effectiveStatus === agent.effectiveStatus) continue;
+      this.agents.set(id, { ...agent, effectiveStatus });
+      changed = true;
+    }
+    if (changed || this.rollupFreshnessChanged(nowMs)) {
+      this.advance(nowMs);
+      return true;
+    }
+    return false;
+  }
+
+  private rollupFreshnessChanged(nowMs: number): boolean {
+    const wasFresh = this.asOfMs - this.stalenessMs;
+    const isFresh = nowMs - this.stalenessMs;
+    for (const [id, metrics] of this.metrics) {
+      if (!this.agents.has(id) || !this.isAgentVisible(id)) continue;
+      const totalsAt = timestampMs(this.ownTotals(id).asOf ?? undefined);
+      const throughputAt = timestampMs(metrics.throughput?.asOf);
+      if ((totalsAt !== null && totalsAt >= wasFresh && totalsAt < isFresh) ||
+          (throughputAt !== null && throughputAt >= wasFresh && throughputAt < isFresh)) return true;
+    }
+    return false;
+  }
+
+  private evictTerminalAgent(incomingParentId: Id | undefined): boolean {
+    if (!this.terminalAgents.size) return false;
+    const protectedIds = new Set<Id>();
+    const liveParents = [...this.agents.values()]
+      .filter((agent) => !this.terminalAgents.has(agent.id))
+      .map((agent) => agent.parentAgentId);
+    for (let parentId of [incomingParentId, ...liveParents]) {
+      while (parentId && !protectedIds.has(parentId)) {
+        protectedIds.add(parentId);
+        parentId = this.agents.get(parentId)?.parentAgentId ?? null;
+      }
+    }
+    let oldest: AgentInstance | undefined;
+    for (const agent of this.agents.values()) {
+      if (!this.terminalAgents.has(agent.id) || protectedIds.has(agent.id)) continue;
+      if (!oldest || (agent.lastObservedAt ?? '') < (oldest.lastObservedAt ?? '')) oldest = agent;
+    }
+    if (!oldest) return false;
+    this.agents.delete(oldest.id);
+    this.terminalAgents.delete(oldest.id);
+    this.metrics.delete(oldest.id);
+    for (const task of this.tasks.values()) {
+      const owner = task.ownerAgentId ?? this.taskAgents.get(task.id);
+      if (owner === oldest.id || (owner === undefined && task.id === oldest.taskId)) {
+        this.tasks.delete(task.id);
+        this.taskAgents.delete(task.id);
+      }
+    }
+    return true;
+  }
+
+  private evictTerminalTask(): boolean {
+    let oldest: Task | undefined;
+    for (const task of this.tasks.values()) {
+      if (!task.completedAt) continue;
+      if (!oldest?.completedAt || task.completedAt < oldest.completedAt) oldest = task;
+    }
+    if (!oldest) return false;
+    this.tasks.delete(oldest.id);
+    this.taskAgents.delete(oldest.id);
+    return true;
+  }
+
   private applyTask(event: NormalizedEvent): void {
     const id = event.taskId;
     if (!id) return;
     const payload = event.payload as EventPayloads['task.assigned'];
     const previous = this.tasks.get(id);
-    if (!previous && this.tasks.size >= MAX_TASKS) return;
+    if (!previous && this.tasks.size >= MAX_TASKS && !this.evictTerminalTask()) {
+      this.tasksDropped++;
+      return;
+    }
     if (previous?.completedAt && event.type !== 'task.updated') {
       const observedOrder = Date.parse(event.observedTimestamp) - Date.parse(previous.completedAt);
       const sourceOrder = event.sourceTimestamp && previous.completedSourceAt
@@ -697,6 +843,7 @@ export class Projection {
       ...(relationshipProvenance ? { relationshipProvenance } : {}),
       ...(blockingReason ? { blockingReason } : {}),
     });
+    if (event.agentId && !this.taskAgents.has(id)) this.taskAgents.set(id, event.agentId);
     if (event.type === 'task.failed') this.metricsFor(event.agentId ?? ownerAgentId, event.workSessionId).errors++;
   }
 
@@ -895,31 +1042,6 @@ export class Projection {
     return totals;
   }
 
-  private materializeAgents(nowMs: number): AgentInstance[] {
-    return [...this.agents.values()].filter((agent) => this.isAgentVisible(agent.id)).map((agent) => {
-      const lastMs = timestampMs(agent.lastObservedAt ?? undefined);
-      const silentMinutes = lastMs === null ? null : Math.max(0, Math.round((nowMs - lastMs) / 60_000));
-      const stale = lastMs !== null && nowMs - lastMs > this.stalenessMs;
-      let statusProvenance: Provenance;
-      if (agent.statusProvenance.method === 'reported') {
-        statusProvenance = {
-          ...agent.statusProvenance,
-          quality: stale ? 'stale' : agent.statusProvenance.quality,
-          note: stale && silentMinutes !== null ? `stale: no activity for ${silentMinutes} min` : 'reported by source',
-        };
-      } else {
-        statusProvenance = {
-          ...agent.statusProvenance,
-          quality: stale ? 'stale' : agent.statusProvenance.quality,
-          note: silentMinutes === null
-            ? (agent.statusProvenance.note ?? 'derived: no observation time')
-            : `derived: no activity for ${silentMinutes} min`,
-        };
-      }
-      return { ...agent, statusProvenance };
-    });
-  }
-
   private buildGroups(agents: readonly AgentInstance[]): AgentGroup[] {
     const children = new Map<Id, AgentInstance[]>();
     for (const agent of agents) {
@@ -967,7 +1089,7 @@ export class Projection {
       nowMs, this.stalenessMs);
   }
 
-  private buildRollups(nowMs: number): MetricRollup[] {
+  private buildRollups(nowMs: number, groups: readonly AgentGroup[]): MetricRollup[] {
     const rollups: MetricRollup[] = [];
     const agentIds = [...this.agents.keys()].filter((id) => this.isAgentVisible(id));
 
@@ -976,7 +1098,7 @@ export class Projection {
       rollups.push(this.rollup({ kind: 'agent', id }, this.ownTotals(id), [id], metrics, nowMs));
     }
 
-    for (const group of this.buildGroups(this.materializeAgents(nowMs))) {
+    for (const group of groups) {
       rollups.push(this.rollup({ kind: 'group', id: group.id }, this.aggregate(group.agentIds), group.agentIds, null, nowMs));
     }
 
@@ -1012,7 +1134,7 @@ export class Projection {
     const contextUsed = metrics?.contextUsed ?? null;
     const contextMax = metrics?.contextMax ?? null;
     const active = agentIds.filter((id) => {
-      const status = this.agents.get(id)?.status;
+      const status = this.agents.get(id)?.effectiveStatus;
       return status === 'active' || status === 'awaiting_tool' || status === 'awaiting_other_agent' || status === 'connecting';
     }).length;
     return {
