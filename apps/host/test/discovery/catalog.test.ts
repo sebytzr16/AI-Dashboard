@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { clineRoots, kiloRoots, rooRoots } from '../../src/adapters/cline/paths.js';
+import { commandCodeRoots } from '../../src/adapters/command-code/paths.js';
 import { copilotRoots } from '../../src/adapters/copilot/paths.js';
 import { geminiRoots, qwenRoots } from '../../src/adapters/gemini/paths.js';
 import { lmStudioRoots } from '../../src/adapters/lmstudio/paths.js';
@@ -41,7 +42,10 @@ describe('tool catalog', () => {
     expect(DISCOVERY_INTEGRATION_NAMES.codex).toBe('Codex');
     expect(DISCOVERY_INTEGRATION_NAMES.opencode).toBe('OpenCode');
     expect(DISCOVERY_INTEGRATION_NAMES.dsh).toBe('DeepSeek Harness');
-    for (const integrationId of ['claude', 'codex', 'opencode', 'dsh', 'gemini', 'qwen', 'copilot', 'lmstudio', 'cline', 'roo', 'kilo']) {
+    expect(DISCOVERY_INTEGRATION_NAMES['command-code']).toBe('Command Code');
+    for (const integrationId of [
+      'claude', 'codex', 'opencode', 'dsh', 'command-code', 'gemini', 'qwen', 'copilot', 'lmstudio', 'cline', 'roo', 'kilo',
+    ]) {
       expect(entryFor(integrationId).telemetry).toBe('adapter');
     }
     expect(entryFor('cursor').telemetry).toBe('detect-only');
@@ -76,6 +80,10 @@ describe('tool catalog', () => {
     expect(pathsFor('amp', ctx)).toContain(join(APPDATA, 'amp'));
     expect(pathsFor('goose', ctx)).toContain(join(APPDATA, 'Block', 'goose'));
     expect(pathsFor('dsh', ctx)).toEqual([join(HOME, '.dsh')]);
+    expect(pathsFor('command-code', ctx)).toEqual([
+      join(HOME, '.dsh', 'cc-runs'),
+      join(HOME, '.dsh', 'partials'),
+    ]);
   });
 
   it('resolves OpenCode database candidates from home and appData', () => {
@@ -120,6 +128,7 @@ describe('tool catalog', () => {
     }
     type RootsHelper = (options: AdapterRootOptions) => string[];
     const cases: ReadonlyArray<readonly [string, RootsHelper]> = [
+      ['command-code', commandCodeRoots],
       ['gemini', geminiRoots],
       ['qwen', qwenRoots],
       ['copilot', copilotRoots],
@@ -149,5 +158,9 @@ describe('tool catalog', () => {
     expect(pathsFor('copilot', ctx)).toEqual([join(copilotHome, 'session-state')]);
     expect(pathsFor('qwen', ctx)).toEqual([join(HOME, '.qwen', 'tmp')]);
     expect(pathsFor('dsh', context({ platform: 'linux', env: { DSH_HOME: cliHome } }))).toEqual([cliHome]);
+    expect(pathsFor('command-code', context({ platform: 'linux', env: { DSH_HOME: cliHome } }))).toEqual([
+      join(cliHome, 'cc-runs'),
+      join(cliHome, 'partials'),
+    ]);
   });
 });

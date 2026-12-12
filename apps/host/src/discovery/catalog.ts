@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import type { Id } from '@aidash/contracts';
 import { clineRoots, kiloRoots, rooRoots } from '../adapters/cline/paths.js';
+import { commandCodeRoots } from '../adapters/command-code/paths.js';
 import { copilotRoots } from '../adapters/copilot/paths.js';
 import { dshRoots } from '../adapters/dsh/paths.js';
 import { geminiRoots, qwenRoots } from '../adapters/gemini/paths.js';
@@ -110,6 +111,13 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     kind: 'cli',
     telemetry: 'adapter',
     locations: (ctx) => rootDirectories(dshRoots(adapterPathOptions(ctx))),
+  },
+  {
+    integrationId: 'command-code',
+    name: 'Command Code',
+    kind: 'cli',
+    telemetry: 'adapter',
+    locations: (ctx) => rootDirectories(commandCodeRoots(adapterPathOptions(ctx))),
   },
   {
     integrationId: 'gemini',

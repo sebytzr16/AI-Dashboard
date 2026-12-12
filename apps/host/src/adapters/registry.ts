@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Adapter, AdapterHealthPayload } from '@aidash/contracts';
 import { createClaudeCodeAdapter } from './claude-code/index.js';
 import { createClineAdapter, createKiloAdapter, createRooAdapter } from './cline/index.js';
+import { createCommandCodeAdapter } from './command-code/index.js';
 import { createCodexAdapter } from './codex/index.js';
 import { createCopilotAdapter } from './copilot/index.js';
 import { createDshAdapter } from './dsh/index.js';
@@ -226,6 +227,7 @@ export async function registerBuiltInAdapters(
   register('copilot', () => createCopilotAdapter());
   register('lmstudio', () => createLmStudioAdapter());
   register('dsh', () => createDshAdapter());
+  register('command-code', () => createCommandCodeAdapter());
   register('cline', () => createClineAdapter(clineOptions));
   register('roo', () => createRooAdapter(clineOptions));
   register('kilo', () => createKiloAdapter(clineOptions));
