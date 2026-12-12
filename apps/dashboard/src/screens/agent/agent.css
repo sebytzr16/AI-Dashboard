@@ -81,7 +81,6 @@
 
 /* ---------- sidebar ---------- */
 
-.dr-sidebar-controls { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: var(--space-3); }
 .dr-search {
   position: relative;
   display: flex;
@@ -103,7 +102,6 @@
   color: var(--text);
   font-size: var(--text-sm);
 }
-.dr-status-select,
 .dr-select {
   min-height: var(--touch-target);
   padding: var(--space-2) var(--space-3);

@@ -1,20 +1,30 @@
-import { Bot, Search, Users } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import type { AgentGroup, AgentInstance, AgentStatus, Quality } from '@aidash/contracts';
+import { Bot, Users } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import type { AgentGroup, AgentInstance, AgentStatus, Project, Quality } from '@aidash/contracts';
 import { AGENT_STATUSES } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
 import { agentPseudonymIndex, buildPseudonymIndex, groupPseudonymIndex } from '../../lib/pseudonyms';
-import { agentIntegrationId, agentRole, isBusyStatus } from '../../store/selectors';
+import { agentIntegrationId, agentRole, isBusyStatus, projectDisplayName } from '../../store/selectors';
 import type { AgentRoleLabel } from '../../store/selectors';
 import { AgentRoleTag, MeasuredValue, Panel, QualityBadge, StatusChip } from '../../components/ui';
 import { navigate } from '../../app/router';
+import { AgentFilterBar } from './AgentFilterBar';
+import {
+  EMPTY_AGENT_FILTERS, effectiveAgentStatus, matchesAgentFilters, providerOptions,
+  readAgentFiltersFromLocation, serializeAgentFilters, writeAgentFiltersToLocation,
+} from './agentFilters';
+import type { AgentFilters } from './agentFilters';
 import { contextFor } from './helpers';
 
 interface SidebarEntry {
   kind: 'agent' | 'group';
   id: string;
   name: string;
+  /** Project and model are only search text; they are not rendered in the row. */
+  project: string;
+  model: string;
+  providers: readonly string[];
   status: AgentStatus;
   contextPercent: number | null;
   contextQuality: Quality | null;
@@ -27,6 +37,7 @@ interface SidebarEntry {
 
 const EMPTY_AGENTS: readonly AgentInstance[] = [];
 const EMPTY_GROUPS: readonly AgentGroup[] = [];
+const EMPTY_PROJECTS: readonly Project[] = [];
 
 function groupStatus(members: readonly AgentInstance[]): AgentStatus {
   if (members.some((member) => isBusyStatus(member.effectiveStatus ?? member.status))) return 'active';
@@ -78,13 +89,35 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
   const snapshot = useDashboard((state) => state.snapshot);
   const privacyMode = useDashboard((state) => state.privacyMode);
   const agentRoles = useDashboard((state) => state.agentRoles);
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<AgentStatus | 'all'>('all');
+  const [filters, setFilters] = useState<AgentFilters>(() => readAgentFiltersFromLocation());
+
+  // The hash is the source of truth: address-bar edits and back/forward must
+  // update the list instead of leaving the URL and the rows disagreeing.
+  useEffect(() => {
+    const syncFromLocation = (): void => {
+      const next = readAgentFiltersFromLocation();
+      setFilters(next);
+      const canonical = serializeAgentFilters(next, window.location.hash);
+      if (canonical !== window.location.hash) writeAgentFiltersToLocation(next);
+    };
+    window.addEventListener('hashchange', syncFromLocation);
+    window.addEventListener('popstate', syncFromLocation);
+    return () => {
+      window.removeEventListener('hashchange', syncFromLocation);
+      window.removeEventListener('popstate', syncFromLocation);
+    };
+  }, []);
 
   const entries = useMemo<SidebarEntry[]>(() => {
     const agents = snapshot?.agents ?? EMPTY_AGENTS;
     const groups = snapshot?.groups ?? EMPTY_GROUPS;
+    const projects = snapshot?.projects ?? EMPTY_PROJECTS;
     const pseudonyms = buildPseudonymIndex(snapshot);
+
+    function projectLabel(projectId: string | undefined): string {
+      return projectId ? projectDisplayName(projectId, projects, privacyMode) : '';
+    }
+
     const list: SidebarEntry[] = agents.map((agent) => {
       const context = contextFor(snapshot, agent.id);
       const children = agents.filter((candidate) => candidate.parentAgentId === agent.id);
@@ -92,13 +125,16 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
         kind: 'agent',
         id: agent.id,
         name: maskAgentName(agent.name, agentPseudonymIndex(pseudonyms, agent.id), privacyMode),
-        status: agent.effectiveStatus ?? agent.status,
+        project: projectLabel(agent.projectId),
+        model: agent.model ?? '',
+        providers: agent.provider ? [agent.provider] : [],
+        status: effectiveAgentStatus(agent),
         contextPercent: context?.percent ?? null,
         contextQuality: context?.quality ?? null,
         agent,
         roleLabel: agentRoles ? agentRole(agent, agentIntegrationId(snapshot, agent), { agentRoles }) : null,
         subagentCount: children.length,
-        busyCount: children.filter((child) => isBusyStatus(child.effectiveStatus ?? child.status)).length,
+        busyCount: children.filter((child) => isBusyStatus(effectiveAgentStatus(child))).length,
       };
     });
     for (const group of groups) {
@@ -106,57 +142,66 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
         const agent = agents.find((candidate) => candidate.id === id);
         return agent ? [agent] : [];
       });
+      const providers = new Set<string>();
+      const memberProjects = new Set<string>();
+      const memberModels = new Set<string>();
+      for (const member of members) {
+        if (member.provider) providers.add(member.provider);
+        const project = projectLabel(member.projectId);
+        if (project) memberProjects.add(project);
+        if (member.model) memberModels.add(member.model);
+      }
       list.push({
         kind: 'group',
         id: group.id,
         name: maskAgentName(group.name, groupPseudonymIndex(pseudonyms, group.id), privacyMode),
+        project: [...memberProjects].join(' '),
+        model: [...memberModels].join(' '),
+        providers: [...providers],
         status: groupStatus(members),
         contextPercent: null,
         contextQuality: null,
         group,
         roleLabel: null,
         subagentCount: members.length,
-        busyCount: members.filter((member) => isBusyStatus(member.effectiveStatus ?? member.status)).length,
+        busyCount: members.filter((member) => isBusyStatus(effectiveAgentStatus(member))).length,
       });
     }
     return list;
   }, [snapshot, privacyMode, agentRoles]);
 
-  const query = search.trim().toLowerCase();
-  const visible = entries.filter((entry) => {
-    if (status !== 'all' && entry.status !== status) return false;
-    if (query.length > 0 && !entry.name.toLowerCase().includes(query)) return false;
-    return true;
-  });
+  // A persisted chip stays visible even when its last matching row is filtered out,
+  // otherwise the only way back is Clear.
+  const statusOptions = useMemo(
+    () => AGENT_STATUSES.filter((status) =>
+      filters.statuses.includes(status) || entries.some((entry) => entry.status === status)),
+    [entries, filters.statuses],
+  );
+  const providers = useMemo(() => {
+    const options = providerOptions(entries);
+    for (const provider of filters.providers) {
+      if (!options.includes(provider)) options.push(provider);
+    }
+    return options.sort((left, right) => left.localeCompare(right));
+  }, [entries, filters.providers]);
+  const visible = entries.filter((entry) => matchesAgentFilters(entry, filters));
+  const filterHash = serializeAgentFilters(filters);
+
+  function changeFilters(next: AgentFilters): void {
+    setFilters(next);
+    writeAgentFiltersToLocation(next);
+  }
 
   return (
     <Panel title={`Agents (${entries.length})`} className="dr-sidebar-list">
-      <div className="dr-sidebar-controls">
-        <div className="dr-search">
-          <label className="sr-only" htmlFor="dr-agent-search">Search agents</label>
-          <Search size={14} aria-hidden="true" />
-          <input
-            id="dr-agent-search"
-            type="search"
-            className="dr-search-input"
-            placeholder="Search agents"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </div>
-        <label className="sr-only" htmlFor="dr-status-filter">Status</label>
-        <select
-          id="dr-status-filter"
-          className="dr-status-select"
-          value={status}
-          onChange={(event) => setStatus(event.target.value as AgentStatus | 'all')}
-        >
-          <option value="all">All statuses</option>
-          {AGENT_STATUSES.map((value) => (
-            <option key={value} value={value}>{value.replace(/_/g, ' ')}</option>
-          ))}
-        </select>
-      </div>
+      <AgentFilterBar
+        filters={filters}
+        statusOptions={statusOptions}
+        providerOptions={providers}
+        resultCount={visible.length}
+        totalCount={entries.length}
+        onChange={changeFilters}
+      />
 
       {visible.length === 0 ? (
         <p className="muted small dr-sidebar-empty">No agents match this filter.</p>
@@ -166,12 +211,12 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
             <li key={`${entry.kind}:${entry.id}`}>
               <a
                 className="dr-sidebar-row"
-                href={entry.kind === 'group' ? `/agents/${encodeURIComponent(entry.id)}` : `/agents/${encodeURIComponent(entry.id)}`}
+                href={`/agents/${encodeURIComponent(entry.id)}${filterHash}`}
                 aria-current={entry.id === activeId ? 'page' : undefined}
                 onClick={(event) => {
                   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                   event.preventDefault();
-                  navigate(`/agents/${encodeURIComponent(entry.id)}`);
+                  navigate(`/agents/${encodeURIComponent(entry.id)}${filterHash}`);
                 }}
               >
                 <span className="dr-sidebar-icon" aria-hidden="true">
