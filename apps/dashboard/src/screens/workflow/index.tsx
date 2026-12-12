@@ -1,7 +1,7 @@
-import { Bot, MessageSquare, Radio, Sparkles, Users } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Bot, MessageSquare, Radio, Sparkles, Upload, Users } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import type { AgentInstance, Alert, Measured, MetricRollup, Task, Worktree } from '@aidash/contracts';
+import type { AgentInstance, Alert, Measured, MetricRollup, Plan, Task, Worktree } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { METRIC_NAMES, seriesKey, windowRate } from '../../store/metrics';
 import {
@@ -19,6 +19,9 @@ import {
 } from './parts';
 import type { AgentEventsPanelProps } from './parts';
 import { AgentTrend } from './AgentTrend';
+import { ImportedPlansPanel } from './ImportedPlans';
+import { PlanImportDialog } from './PlanImportDialog';
+import { requestPlans } from './planImport';
 import {
   agentMaskIndex, bottleneckFromTimes, countStages, currentTaskFor, gitView, inProjectScope,
   lastTenMinutes, maskTaskTitle, maskedAgentName, pickBusiestAgent, relationshipTree, reviewerIds,
@@ -62,6 +65,27 @@ export function Workflow() {
 
   const [pickedAgentId, setPickedAgentId] = useState<string | null>(null);
   const [stage, setStage] = useState<StageKey | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [plans, setPlans] = useState<readonly Plan[]>([]);
+  const [plansError, setPlansError] = useState<string | null>(null);
+  const [plansRefresh, setPlansRefresh] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    requestPlans()
+      .then((response) => {
+        if (cancelled) return;
+        setPlans(response.plans);
+        setPlansError(null);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setPlansError(error instanceof Error && error.message.length > 0
+          ? error.message
+          : 'Imported plans could not be loaded.');
+      });
+    return () => { cancelled = true; };
+  }, [plansRefresh]);
 
   const agents = useMemo(() => (
     globalProjectId !== null
@@ -186,6 +210,13 @@ export function Workflow() {
         >
           Task pipeline, agent relationships and worktree changes for the current WorkSession.
         </p>
+        <button
+          type="button"
+          className="btn btn-quiet xs wf-import-button"
+          onClick={() => setImportOpen(true)}
+        >
+          <Upload size={14} aria-hidden="true" /> Import plan
+        </button>
       </header>
 
       {agentsAll.length === 0 ? (
@@ -376,6 +407,18 @@ export function Workflow() {
           )}
         </>
       )}
+
+      <ImportedPlansPanel
+        plans={plans}
+        error={plansError}
+        onImport={() => setImportOpen(true)}
+      />
+
+      <PlanImportDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onSaved={() => setPlansRefresh((value) => value + 1)}
+      />
     </div>
   );
 }

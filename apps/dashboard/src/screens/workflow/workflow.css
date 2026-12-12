@@ -45,6 +45,164 @@
   min-width: 0;
 }
 
+/* ---------- plan import ---------- */
+
+.wf-import-button {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+}
+
+.plan-import-dialog {
+  width: min(42rem, calc(100vw - 2rem));
+}
+
+.plan-import-source {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.plan-import-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.plan-import-file {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.plan-import-file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.plan-import-textarea {
+  width: 100%;
+  min-height: 9rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-md);
+  background: var(--panel-muted);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.plan-import-textarea:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
+}
+
+.plan-import-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--outline-soft);
+  min-width: 0;
+}
+
+.plan-import-preview-head {
+  gap: var(--space-2);
+}
+
+.plan-import-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  min-width: 0;
+}
+
+.plan-import-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-import-count > .tabular {
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
+
+.plan-import-nodes {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.plan-import-nodes > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 3px 0;
+  border-top: 1px solid var(--outline-soft);
+  min-width: 0;
+}
+
+.plan-import-nodes > li:first-child {
+  border-top: 0;
+}
+
+.plan-import-warnings {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid rgba(245, 184, 92, .45);
+  border-radius: var(--radius-sm);
+  background: var(--amber-soft);
+  color: #ffe3b8;
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.plan-import-save {
+  gap: var(--space-3);
+}
+
+.wf-plan-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wf-plan-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px var(--space-3);
+  min-height: 32px;
+  padding: 4px 0;
+  border-top: 1px solid var(--outline-soft);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  min-width: 0;
+}
+
+.wf-plan-row:first-child {
+  border-top: 0;
+}
+
+.wf-plan-row > .truncate {
+  flex: 1 1 12rem;
+  min-width: 0;
+  color: var(--text);
+}
+
+.wf-plan-row > .tag {
+  flex: 0 0 auto;
+}
+
 /* Tighter card spacing on the tablet (shared spacing tokens, smaller steps). */
 .workflow-page .panel-head {
   padding: var(--space-3) var(--space-3) 0;
