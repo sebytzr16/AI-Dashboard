@@ -16,6 +16,20 @@ import { epochSecondsToIso, isRecord, isoTimestampOrNull, stringOrNull, tokenOrN
 
 export const SUPPORTED_CODEX_VERSIONS = ['0.170'] as const;
 const MAX_TEXT = 16_384;
+export const MAX_PLAN_ITEMS = 50;
+
+export type CodexPlanStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface CodexPlanItem {
+  label: string;
+  status: CodexPlanStatus;
+}
+
+/** update_plan is a complete snapshot per call; no merge or step ids exist. */
+export interface CodexPlanUpdate {
+  items: readonly CodexPlanItem[];
+  truncated: boolean;
+}
 
 export interface CodexUsageSummary {
   inputTokens: number | null;
@@ -75,6 +89,8 @@ export interface CodexLine {
   toolOutput: CodexToolOutput | null;
   /** Turn lifecycle reported by event_msg task_started/task_complete/abort. */
   turn: CodexTurnEvent | null;
+  /** Structured plan snapshot from the update_plan tool or a plan_update event. */
+  plan: CodexPlanUpdate | null;
   /** Per-response usage reported by token_count.info.last_token_usage. */
   lastUsage: CodexUsageSummary | null;
   /** Session-cumulative usage reported by token_count.info.total_token_usage. */
@@ -133,6 +149,42 @@ function textFromContent(value: unknown): string | null {
   return text.length === 0 ? null : text.slice(0, MAX_TEXT);
 }
 
+function planText(value: unknown): string | null {
+  return typeof value === 'string'
+    ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200).trimEnd()
+      .replace(/[\uD800-\uDFFF]/gu, '�') || null : null;
+}
+
+function planStatus(value: unknown): CodexPlanStatus | null {
+  if (value === 'completed') return 'completed';
+  if (value === 'in_progress' || value === 'inProgress') return 'in_progress';
+  if (value === 'pending') return 'pending';
+  return null;
+}
+
+/** Parses the update_plan request ({ explanation?, plan: [{ step, status }] }) or a plan_update payload. */
+function parsePlanUpdate(value: unknown): CodexPlanUpdate | null {
+  let record: unknown = value;
+  if (typeof value === 'string') {
+    try {
+      record = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(record)) return null;
+  const list = Array.isArray(record['plan']) ? record['plan'] : Array.isArray(record['items']) ? record['items'] : null;
+  if (!list) return null;
+  const items = list.slice(0, MAX_PLAN_ITEMS).map((entry): CodexPlanItem | null => {
+    if (!isRecord(entry)) return null;
+    const label = planText(entry['step']) ?? planText(entry['content']) ?? planText(entry['title']);
+    const status = planStatus(entry['status']);
+    if (!label || !status) return null;
+    return { label, status };
+  }).filter((item): item is CodexPlanItem => item !== null);
+  return { items, truncated: list.length > MAX_PLAN_ITEMS };
+}
+
 /** Returns null for lines whose shape is not a Codex rollout entry. */
 export function parseCodexLine(value: unknown): CodexLine | null {
   if (!isRecord(value)) return null;
@@ -158,6 +210,7 @@ export function parseCodexLine(value: unknown): CodexLine | null {
     tool: null,
     toolOutput: null,
     turn: null,
+    plan: null,
     lastUsage: null,
     totalUsage: null,
     contextWindow: null,
@@ -194,6 +247,10 @@ export function parseCodexLine(value: unknown): CodexLine | null {
   if (type === 'event_msg' && payloadType) {
     // Turn lifecycle only: turn_id plus the record timestamp. Free-text fields
     // such as last_agent_message are deliberately never read or copied.
+    if (payloadType === 'plan_update' || payloadType === 'plan_updated' || payloadType === 'turn/plan/updated') {
+      line.plan = parsePlanUpdate(payload);
+      return line;
+    }
     const turnId = stringOrNull(payload['turn_id']);
     if (payloadType === 'task_started') line.turn = { kind: 'started', turnId };
     else if (payloadType === 'task_complete' || payloadType === 'task_completed') line.turn = { kind: 'completed', turnId };
@@ -220,6 +277,9 @@ export function parseCodexLine(value: unknown): CodexLine | null {
       const callId = stringOrNull(payload['call_id']);
       const name = stringOrNull(payload['name']);
       if (callId && name) line.tool = { callId, name, id: stringOrNull(payload['id']) };
+      if (name === 'update_plan' || name === 'functions.update_plan') {
+        line.plan = parsePlanUpdate(payload['arguments'] ?? payload['input']);
+      }
       return line;
     }
     if (payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output') {

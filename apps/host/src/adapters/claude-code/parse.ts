@@ -37,6 +37,22 @@ export interface ClaudeSpawnInfo {
   label: string | null;
 }
 
+/** Native TaskCreate/TaskUpdate tool call. ID linkage is explicit, never positional. */
+export interface ClaudeTaskOp {
+  kind: 'create' | 'update';
+  toolUseId: string | null;
+  taskId: string | null;
+  label: string | null;
+  status: 'pending' | 'in_progress' | 'completed' | 'deleted' | null;
+}
+
+/** Structured task record returned by a TaskCreate/TaskList tool result. No free-form text. */
+export interface ClaudeTaskResult {
+  taskId: string;
+  label: string | null;
+  status: 'pending' | 'in_progress' | 'completed' | null;
+}
+
 export interface ClaudeContentBlock {
   type: string;
   id: string | null;
@@ -46,6 +62,7 @@ export interface ClaudeContentBlock {
   text: string | null;
   plan?: ClaudePlanUpdate;
   spawn: ClaudeSpawnInfo | null;
+  taskOp?: ClaudeTaskOp;
 }
 
 export interface ClaudeUsageSummary {
@@ -86,6 +103,12 @@ export interface ClaudeLine {
   usage: ClaudeUsageSummary | null;
   blocks: readonly ClaudeContentBlock[];
   customTitle: string | null;
+  /** Satisfies a pending TaskCreate with its assigned id and subject. */
+  taskResult: ClaudeTaskResult | null;
+  /** Authoritative task snapshot reported by a TaskList result, when present. */
+  taskList: readonly ClaudeTaskResult[] | null;
+  /** True when a TaskList result was larger than MAX_PLAN_ITEMS, so items are unknown. */
+  taskListTruncated: boolean;
 }
 
 function taskText(value: unknown): string | null {
@@ -112,6 +135,69 @@ function parsePlan(name: string | null, input: unknown): ClaudePlanUpdate | unde
   const start = name !== 'TodoWrite' && planIndex(input.start) ? input.start : null;
   const truncated = Array.isArray(list) && list.length > MAX_PLAN_ITEMS;
   return items !== null || advance || done.length || start !== null ? { items, truncated, advance, done, start } : undefined;
+}
+
+function planStatusValue(value: unknown): 'pending' | 'in_progress' | 'completed' | null {
+  return value === 'completed' || value === 'in_progress' || value === 'pending' ? value : null;
+}
+
+function parseTaskOp(name: string | null, toolUseId: string | null, input: unknown): ClaudeTaskOp | undefined {
+  if (!isRecord(input)) return undefined;
+  if (name === 'TaskCreate') {
+    const label = taskText(input['subject']) ?? taskText(input['title']) ?? taskText(input['content']);
+    if (!label) return undefined;
+    return { kind: 'create', toolUseId, taskId: null, label, status: 'pending' };
+  }
+  if (name === 'TaskUpdate') {
+    // Claude Code repairs close-but-incorrect keys before execution, so read all documented spellings.
+    const taskId = stringOrNull(input['taskId']) ?? stringOrNull(input['task_id']) ?? stringOrNull(input['id']);
+    if (!taskId) return undefined;
+    const status = input['status'] === 'deleted' ? 'deleted' : planStatusValue(input['status']);
+    const label = taskText(input['subject']) ?? taskText(input['title']);
+    if (!status && !label) return undefined;
+    return { kind: 'update', toolUseId, taskId, label, status };
+  }
+  return undefined;
+}
+
+function parseTaskResultItem(value: unknown): ClaudeTaskResult | null {
+  if (!isRecord(value)) return null;
+  const taskId = stringOrNull(value['id']) ?? stringOrNull(value['taskId']) ?? stringOrNull(value['task_id']);
+  const label = taskText(value['subject']) ?? taskText(value['title']) ?? taskText(value['content']);
+  const status = planStatusValue(value['status']);
+  // Require task-shaped evidence, so an unrelated array of ids cannot become a plan.
+  if (!taskId || (!label && !status)) return null;
+  return { taskId, label, status };
+}
+
+function parseTaskResult(value: unknown): {
+  result: ClaudeTaskResult | null;
+  list: ClaudeTaskResult[] | null;
+  truncated: boolean;
+} {
+  if (Array.isArray(value)) {
+    const list = value.slice(0, MAX_PLAN_ITEMS).map(parseTaskResultItem)
+      .filter((item): item is ClaudeTaskResult => item !== null);
+    // An empty array is an authoritative empty list; a non-empty array with no
+    // task-shaped items is unknown, not empty.
+    return {
+      result: null,
+      list: list.length > 0 || value.length === 0 ? list : null,
+      truncated: value.length > MAX_PLAN_ITEMS,
+    };
+  }
+  if (!isRecord(value)) return { result: null, list: null, truncated: false };
+  const result = isRecord(value['task']) ? parseTaskResultItem(value['task']) : null;
+  const tasks = Array.isArray(value['tasks']) ? value['tasks'] : null;
+  const list = tasks
+    ? tasks.slice(0, MAX_PLAN_ITEMS).map(parseTaskResultItem)
+      .filter((item): item is ClaudeTaskResult => item !== null)
+    : null;
+  return {
+    result,
+    list: tasks !== null && list !== null && (list.length > 0 || tasks.length === 0) ? list : null,
+    truncated: tasks !== null && tasks.length > MAX_PLAN_ITEMS,
+  };
 }
 
 function parseUsage(value: unknown): ClaudeUsageSummary | null {
@@ -154,18 +240,21 @@ function parseBlocks(value: unknown, assistant: boolean): ClaudeContentBlock[] {
     const type = stringOrNull(item['type']);
     if (!type) continue;
     const name = stringOrNull(item['name']);
+    const id = stringOrNull(item['id']);
     const plan = assistant && type === 'tool_use' ? parsePlan(name, item['input']) : undefined;
     const spawn = assistant && type === 'tool_use' ? parseSpawn(name, item['input']) : null;
+    const taskOp = assistant && type === 'tool_use' ? parseTaskOp(name, id, item['input']) : undefined;
     const text = typeof item['text'] === 'string' ? item['text'].slice(0, MAX_BLOCK_TEXT) : null;
     blocks.push({
       type,
-      id: stringOrNull(item['id']),
+      id,
       name,
       toolUseId: stringOrNull(item['tool_use_id']),
       isError: item['is_error'] === true,
       text,
       ...(plan ? { plan } : {}),
       spawn,
+      ...(taskOp ? { taskOp } : {}),
     });
   }
   return blocks;
@@ -180,6 +269,7 @@ export function parseClaudeLine(value: unknown): ClaudeLine | null {
   const message = isRecord(value['message']) ? value['message'] : null;
   const usage = message ? parseUsage(message['usage']) : null;
   const blocks = message ? parseBlocks(message['content'], type === 'assistant' || message.role === 'assistant') : [];
+  const taskResult = parseTaskResult(value['toolUseResult'] ?? value['tool_use_result']);
 
   return {
     type,
@@ -199,6 +289,9 @@ export function parseClaudeLine(value: unknown): ClaudeLine | null {
     usage,
     blocks,
     customTitle: type === 'custom-title' ? taskText(value.customTitle) : null,
+    taskResult: taskResult.result,
+    taskList: taskResult.list,
+    taskListTruncated: taskResult.truncated,
   };
 }
 
