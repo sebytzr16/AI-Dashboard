@@ -1,7 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppShell } from './app/AppShell';
-import { startStream, shouldOpenStreamForCurrentPage } from './net/stream';
+import { bootPairingPath, startStream, shouldOpenStreamForCurrentPage } from './net/stream';
+import { readDeviceToken } from './net/api';
 import { readPath } from './app/router';
 import 'uplot/dist/uPlot.min.css';
 import './styles/tokens.css';
@@ -12,6 +13,11 @@ import './styles/overview.css';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing dashboard mount point');
+
+// An unpaired LAN tablet lands on the pairing onboarding screen, not a dead stream.
+const pairingStart = bootPairingPath(readPath(), window.location.hostname, readDeviceToken());
+if (pairingStart) window.history.replaceState(null, '', pairingStart);
+
 createRoot(root).render(<StrictMode><AppShell /></StrictMode>);
 
 const stopStream = shouldOpenStreamForCurrentPage(readPath()) ? startStream() : () => {};

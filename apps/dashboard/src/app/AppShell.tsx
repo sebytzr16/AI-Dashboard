@@ -18,7 +18,9 @@ import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson } from '../net/api';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
 import { ConfirmDialog, EmptyState, IconButton } from '../components/ui';
-import { agentIdFromPath, isPairingPath, navigate, useCurrentPath } from './router';
+import {
+  agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
+} from './router';
 
 export { navigate } from './router';
 
@@ -196,8 +198,14 @@ export function AppShell() {
     }
   }
 
+  // A revoked tablet stays on pairing, even if browser navigation reaches a dashboard path.
+  useEffect(() => {
+    if (!isPairingRequired() || isPairingPath(path)) return;
+    window.history.replaceState(null, '', unauthorizedPairPath());
+  }, [path]);
+
   // The pairing route is standalone: it must not render shell chrome or snapshot panels.
-  if (isPairingPath(path)) return <Pair />;
+  if (isPairingPath(path) || isPairingRequired()) return <Pair />;
 
   return (
     <div className="app-shell">
