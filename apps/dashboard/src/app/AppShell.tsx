@@ -25,7 +25,7 @@ import { requestReconnect } from '../net/stream';
 import { rememberHost } from '../net/hostProbe';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
 import { AttentionAlerts } from '../components/AttentionAlerts';
-import { ConfirmDialog, EmptyState, ErrorBoundary, IconButton, formatRelativeAge } from '../components/ui';
+import { ConfirmDialog, EmptyState, ErrorBoundary, IconButton, ShortcutHelp, formatRelativeAge } from '../components/ui';
 import { NoProjectsNote } from '../components/states/EmptyStates';
 import { useNow } from '../screens/settings/useNow';
 import { AlertsCenter } from './AlertsCenter';
@@ -33,6 +33,7 @@ import { collectAlerts, unacknowledgedAlertCount, useAcknowledgedAlerts } from '
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
 } from './router';
+import { useGlobalShortcuts } from './useGlobalShortcuts';
 import { useOfflineStart } from './useOfflineStart';
 
 export { navigate } from './router';
@@ -150,6 +151,9 @@ export function AppShell() {
 
   const [alertsOpen, setAlertsOpen] = useState(false);
   const closeAlerts = useCallback(() => setAlertsOpen(false), []);
+
+  const shortcuts = useGlobalShortcuts({ enabled: !isPairingPath(path) && !isPairingRequired() });
+
   const [targetSessionId, setTargetSessionId] = useState<string | null>(null);
   const [endOpen, setEndOpen] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -435,6 +439,7 @@ export function AppShell() {
         onAcknowledge={acknowledge}
         onClose={closeAlerts}
       />
+      <ShortcutHelp open={shortcuts.helpOpen} onClose={shortcuts.closeHelp} />
 
       <ConfirmDialog
         open={endOpen}
