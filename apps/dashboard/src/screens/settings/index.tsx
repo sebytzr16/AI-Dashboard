@@ -5,6 +5,7 @@ import { EmptyState, SkeletonPanel } from '../../components/ui';
 import { useDashboard } from '../../store';
 import { loadIntegrations, loadSettings } from './api';
 import { ConversationsCard } from './cards/ConversationsCard';
+import { DeviceSettingsCard } from './cards/DeviceSettingsCard';
 import { IntegrationsCard } from './cards/IntegrationsCard';
 import { NotificationsCard } from './cards/NotificationsCard';
 import { PrivacyCard } from './cards/PrivacyCard';
@@ -182,6 +183,7 @@ export function DashboardSettingsScreen() {
         <NotificationsCard settings={settings} hostname={hostname} onSaved={applySavedSettings} />
         <ConversationsCard settings={settings} onSaved={applySavedSettings} />
         <SessionCard settings={settings} snapshotSession={session} onSaved={applySavedSettings} />
+        <DeviceSettingsCard />
       </div>
     </div>
   );
