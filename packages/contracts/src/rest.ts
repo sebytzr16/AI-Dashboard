@@ -137,6 +137,8 @@ export interface DashboardSettings {
   maskCode: boolean;
   captureContent: boolean;
   retainAnonymousAggregates: boolean;
+  /** Days of opted-in anonymous aggregate history to keep. Defaults to 14. */
+  aggregateRetentionDays: number;
   autoDeleteHours: number | null;
   maxContentMB: number;
   theme: Theme;

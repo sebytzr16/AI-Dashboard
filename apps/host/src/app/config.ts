@@ -27,6 +27,8 @@ export interface AppConfig {
   aggregateHistory?: boolean;
   /** SQLite location for aggregate history; ignored unless aggregateHistory is true. */
   dbPath?: string;
+  /** Aggregate-store sweep cadence; defaults to one hour. */
+  aggregateMaintenanceIntervalMs?: number;
   /** Age after which a measured value is labelled stale. */
   stalenessMs?: number;
   /** Silence before a known-running agent is flagged as possibly stalled. */
