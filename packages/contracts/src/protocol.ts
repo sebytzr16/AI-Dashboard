@@ -63,16 +63,22 @@ export type ServerMessage =
   | { type: 'error'; code: string; message: string };
 
 export function isClientMessage(value: unknown): value is ClientMessage {
-  if (typeof value !== 'object' || value === null || !('type' in value) || !('workSessionId' in value)) {
+  if (
+    typeof value !== 'object'
+    || value === null
+    || !Object.hasOwn(value, 'type')
+    || !Object.hasOwn(value, 'workSessionId')
+  ) {
     return false;
   }
-  if (value.workSessionId !== null && (typeof value.workSessionId !== 'string' || !value.workSessionId)) {
+  const candidate = value as { type: unknown; workSessionId: unknown; [key: string]: unknown };
+  if (candidate.workSessionId !== null && (typeof candidate.workSessionId !== 'string' || !candidate.workSessionId)) {
     return false;
   }
-  if (value.type === 'hello' && 'lastHostSequence' in value) {
-    return value.lastHostSequence === null || isHostSequence(value.lastHostSequence);
+  if (candidate.type === 'hello' && Object.hasOwn(candidate, 'lastHostSequence')) {
+    return candidate.lastHostSequence === null || isHostSequence(candidate.lastHostSequence);
   }
-  return value.type === 'ack' && 'hostSequence' in value && isHostSequence(value.hostSequence);
+  return candidate.type === 'ack' && Object.hasOwn(candidate, 'hostSequence') && isHostSequence(candidate.hostSequence);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

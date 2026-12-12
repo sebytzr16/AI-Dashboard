@@ -96,7 +96,9 @@ const ADAPTER_INTEGRATION_ALIASES: Readonly<Record<string, Id>> = {
 
 /** Resolve an adapter id to the catalog integration id settings and roles are keyed on. */
 export function catalogIntegrationId(integrationId: Id): Id {
-  return ADAPTER_INTEGRATION_ALIASES[integrationId] ?? integrationId;
+  return Object.hasOwn(ADAPTER_INTEGRATION_ALIASES, integrationId)
+    ? ADAPTER_INTEGRATION_ALIASES[integrationId]!
+    : integrationId;
 }
 
 export interface NotificationSettings {
