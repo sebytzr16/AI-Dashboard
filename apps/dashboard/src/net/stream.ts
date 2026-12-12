@@ -1,16 +1,26 @@
 import { STREAM_PATH } from '@aidash/contracts';
 import type { ClientMessage, ServerMessage } from '@aidash/contracts';
-import { readDeviceToken } from './api';
+import { readDeviceToken, setUnauthorizedListener } from './api';
 import { useDashboard } from '../store';
-import { shouldStartStream } from '../app/router';
+import {
+  PAIR_ONBOARDING_PATH, requirePairing, shouldStartStream, unauthorizedPairPath,
+} from '../app/router';
 
 const BASE_RECONNECT_MS = 500;
 const MAX_RECONNECT_MS = 30_000;
 const WATCHDOG_MS = 60_000;
 const PROTOCOL = 'aidash.v1';
+const AUTH_PROBE_PATH = '/api/v1/projects';
+const AUTH_PROBE_TIMEOUT_MS = 5_000;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
+/** The host accepts `[A-Za-z0-9_-]` bearer tokens and WS protocol suffixes. */
+const DEVICE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,512}$/;
+/** Close conditions that can mean the host refused this credential. */
+const AUTH_CLOSE_CODES = new Set([1006, 1008, 4401]);
 
 let reconnectNow: (() => void) | null = null;
+/** One live stream per tab, even if boot or HMR calls startStream twice. */
+let activeStreamStop: (() => void) | null = null;
 
 /** Ask the live stream to reconnect immediately (used by the disconnected-state retry button). */
 export function requestReconnect(): void {
@@ -23,12 +33,26 @@ export function isLoopbackHostname(hostname: string): boolean {
 }
 
 /**
+ * A stored token the host can never accept (control characters, bad characters)
+ * would make both the WS protocol and the probe fail, so it counts as unpaired.
+ */
+export function isUsableDeviceToken(token: string | null): token is string {
+  return token !== null && DEVICE_TOKEN_PATTERN.test(token);
+}
+
+/** The credential a stream attempt would actually send for the stored token. */
+function currentCredential(): string | null {
+  const stored = readDeviceToken();
+  return isUsableDeviceToken(stored) ? stored : null;
+}
+
+/**
  * An unpaired LAN tablet cannot be admitted, so opening the stream would only spin
  * the reconnect loop. /pair never streams; loopback may run tokenless.
  */
 export function shouldOpenLiveStream(path: string, hostname: string, token: string | null): boolean {
   if (!shouldStartStream(path)) return false;
-  return token !== null || isLoopbackHostname(hostname);
+  return isUsableDeviceToken(token) || isLoopbackHostname(hostname);
 }
 
 /** Boot-time gate: reads the stored token and the page origin once. */
@@ -37,23 +61,83 @@ export function shouldOpenStreamForCurrentPage(path: string): boolean {
   return shouldOpenLiveStream(path, window.location.hostname, token);
 }
 
+/**
+ * A page opened on the LAN without a stored device token belongs on the pairing
+ * onboarding screen, not on a stream that the host would reject.
+ */
+export function bootPairingPath(path: string, hostname: string, token: string | null): string | null {
+  if (!shouldStartStream(path) || isUsableDeviceToken(token) || isLoopbackHostname(hostname)) return null;
+  return PAIR_ONBOARDING_PATH;
+}
+
+/** Exponential reconnect delay with jitter; never longer than 30 seconds. */
+export function reconnectDelay(attempt: number, random: () => number = Math.random): number {
+  const ceiling = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * 2 ** Math.min(attempt, 6));
+  return Math.round(ceiling * (0.5 + random() * 0.5));
+}
+
 function socketProtocols(token: string | null): string[] {
   return token ? [PROTOCOL, `token.${token}`] : [PROTOCOL];
 }
 
+/** The host rejects an unauthorized upgrade before the socket opens. */
+function isUnauthorizedClose(event: CloseEvent): boolean {
+  return event.code === 4401 || (event.code === 1008 && /authoriz/i.test(event.reason));
+}
+
+/**
+ * A rejected WS upgrade reaches the browser as an abnormal close without a status.
+ * A same-origin request with the same credentials as the failed attempt tells a
+ * revoked token (or an unpaired LAN client) apart from an outage. The caller owns
+ * the controller so a superseded probe can be aborted.
+ */
+async function tokenWasRejected(token: string | null, controller: AbortController): Promise<boolean> {
+  const timeout = window.setTimeout(() => controller.abort(), AUTH_PROBE_TIMEOUT_MS);
+  try {
+    const response = await fetch(AUTH_PROBE_PATH, {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: token
+        ? { Accept: 'application/json', Authorization: `Bearer ${token}` }
+        : { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    return response.status === 401;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 /** One connection per app instance. Resumes from the last cursor applied to memory. */
 export function startStream(): () => void {
+  if (activeStreamStop) return activeStreamStop;
+
   let socket: WebSocket | null = null;
   let retry: number | undefined;
   let watchdog: number | undefined;
   let attempts = 0;
   let stopped = false;
   let paused = false;
-  const token = readDeviceToken();
+  let terminal = false;
+  let everConnected = false;
+  /** Bumped per connection attempt so a stale auth probe cannot act on a newer socket. */
+  let attemptSeq = 0;
+  /** A wake event arrived while the current socket was still closing. */
+  let pendingImmediate = false;
+  /** The auth probe in flight, so a superseded attempt can abort it. */
+  let probeController: AbortController | null = null;
 
   function clearRetry(): void {
     if (retry !== undefined) window.clearTimeout(retry);
     retry = undefined;
+  }
+
+  function cancelProbe(): void {
+    probeController?.abort();
+    probeController = null;
   }
 
   function touchWatchdog(client: WebSocket): void {
@@ -61,10 +145,11 @@ export function startStream(): () => void {
     watchdog = window.setTimeout(() => client.close(), WATCHDOG_MS);
   }
 
-  function scheduleReconnect(): void {
+  /** `deadline` lets a disconnect keep its retry target across a slow auth probe. */
+  function scheduleReconnect(deadline?: number): void {
     clearRetry();
-    const delay = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * 2 ** Math.min(attempts++, 6));
-    retry = window.setTimeout(connect, delay * (0.5 + Math.random() * 0.5));
+    const target = deadline ?? Date.now() + reconnectDelay(attempts++);
+    retry = window.setTimeout(connect, Math.max(0, target - Date.now()));
   }
 
   function send(client: WebSocket, message: ClientMessage): void {
@@ -81,12 +166,13 @@ export function startStream(): () => void {
     const state = useDashboard.getState();
     switch (message.type) {
       case 'hello':
-        state.setConnection('connected');
-        attempts = 0;
+        // The socket is open, but the tablet is not live until a snapshot arrives.
+        // Backoff resets only when a snapshot proves the host is serving this tab.
         return;
       case 'snapshot':
         state.applySnapshot(message.snapshot);
         state.setConnection('connected');
+        everConnected = true;
         attempts = 0;
         return;
       case 'event.batch':
@@ -124,9 +210,71 @@ export function startStream(): () => void {
     }
   }
 
-  function connect(): void {
-    if (stopped || paused || socket) return;
+  function routeToPairing(): void {
+    // Replace rather than push: Back must not reopen the cached dashboard it came from.
+    requirePairing();
+    window.history.replaceState(null, '', unauthorizedPairPath());
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }
+
+  /** Revocation is terminal: stop reconnecting, keep the stored token, ask to pair again. */
+  function terminateUnauthorized(): void {
+    if (terminal || stopped) return;
+    terminal = true;
     clearRetry();
+    cancelProbe();
+    attempts = 0;
+    pendingImmediate = false;
+    const current = socket;
+    socket = null;
+    current?.close(1000, 'Unauthorized');
+    useDashboard.getState().setConnection('disconnected');
+    routeToPairing();
+  }
+
+  async function handleDisconnect(
+    event: CloseEvent, attempt: number, token: string | null, disconnectedAt: number,
+  ): Promise<void> {
+    if (isUnauthorizedClose(event)) {
+      terminateUnauthorized();
+      return;
+    }
+    useDashboard.getState().setConnection('reconnecting');
+    // The retry deadline is measured from the disconnect, so the probe below is part
+    // of the backoff window rather than an extra wait on top of it.
+    const deadline = disconnectedAt + reconnectDelay(attempts++);
+    if (AUTH_CLOSE_CODES.has(event.code)) {
+      // Probe with the credentials this attempt used, including anonymous LAN attempts:
+      // a rejected upgrade only surfaces as an abnormal close.
+      const controller = new AbortController();
+      probeController = controller;
+      const rejected = await tokenWasRejected(token, controller);
+      if (probeController === controller) probeController = null;
+      if (stopped || paused || terminal) return;
+      // A newer attempt owns the current state; its own close handler will decide.
+      if (attempt !== attemptSeq) return;
+      if (currentCredential() !== token) {
+        // Credentials changed while probing: retry immediately with the replacement token.
+        scheduleReconnect(Date.now());
+        return;
+      }
+      if (rejected) {
+        terminateUnauthorized();
+        return;
+      }
+    }
+    if (stopped || paused || terminal) return;
+    if (attempt !== attemptSeq || socket) return;
+    scheduleReconnect(deadline);
+  }
+
+  function connect(): void {
+    if (stopped || paused || terminal || socket) return;
+    clearRetry();
+    pendingImmediate = false;
+    // A probe belongs to the attempt that started it; a new attempt supersedes it.
+    cancelProbe();
+    const attempt = ++attemptSeq;
     const address = new URL(STREAM_PATH, window.location.href);
     address.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const create = (protocols: string[]): WebSocket | null => {
@@ -136,14 +284,22 @@ export function startStream(): () => void {
         return null;
       }
     };
-    // A malformed stored token can make the protocol list invalid; retry without it.
-    const client = create(socketProtocols(token)) ?? create([PROTOCOL]);
+    // The token is read per attempt so a pairing that finished in another tab is used.
+    const stored = readDeviceToken();
+    const token = isUsableDeviceToken(stored) ? stored : null;
+    if (stored !== null && token === null && !isLoopbackHostname(window.location.hostname)) {
+      // A token the host can never accept would only spin as an outage on the LAN.
+      // Keep the stored value so the operator can still see what was paired.
+      terminateUnauthorized();
+      return;
+    }
+    const client = create(socketProtocols(token));
     if (!client) {
       scheduleReconnect();
       return;
     }
     socket = client;
-    useDashboard.getState().setConnection(attempts === 0 ? 'connecting' : 'reconnecting');
+    useDashboard.getState().setConnection(everConnected ? 'reconnecting' : 'connecting');
 
     client.addEventListener('open', () => {
       touchWatchdog(client);
@@ -169,49 +325,96 @@ export function startStream(): () => void {
 
     client.addEventListener('error', () => client.close());
 
-    client.addEventListener('close', () => {
+    client.addEventListener('close', (event: CloseEvent) => {
       if (watchdog !== undefined) window.clearTimeout(watchdog);
       watchdog = undefined;
-      if (socket === client) socket = null;
-      if (stopped || paused) return;
-      useDashboard.getState().setConnection('reconnecting');
-      scheduleReconnect();
+      const current = socket === client;
+      if (current) socket = null;
+      if (stopped || terminal || paused) return;
+      if (isUnauthorizedClose(event)) {
+        terminateUnauthorized();
+        return;
+      }
+      // A superseded socket must not touch the replacement's state.
+      if (!current) return;
+      if (pendingImmediate) {
+        pendingImmediate = false;
+        attempts = 0;
+        connect();
+        return;
+      }
+      void handleDisconnect(event, attempt, token, Date.now());
     });
+  }
+
+  function resume(): void {
+    if (stopped || terminal) return;
+    paused = false;
+    attempts = 0;
+    clearRetry();
+    if (!socket) {
+      connect();
+      return;
+    }
+    // The close event will still fire; service the wake from its handler instead of
+    // waiting for the normal backoff.
+    if (socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) {
+      pendingImmediate = true;
+    }
   }
 
   function onVisibilityChange(): void {
     if (document.hidden) {
       paused = true;
       clearRetry();
+      cancelProbe();
       socket?.close(1000);
       return;
     }
-    if (!paused) return;
-    paused = false;
-    attempts = 0;
-    connect();
+    resume();
   }
 
   reconnectNow = () => {
-    if (stopped || paused) return;
+    if (stopped || paused || terminal) return;
     clearRetry();
     attempts = 0;
-    if (socket) socket.close(1000);
-    else connect();
+    if (!socket) {
+      connect();
+      return;
+    }
+    pendingImmediate = true;
+    socket.close(1000);
   };
 
   document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('online', resume);
+  window.addEventListener('pageshow', resume);
+  // Protected REST 401s end in the same terminal re-pair as a rejected stream.
+  setUnauthorizedListener(terminateUnauthorized);
   connect();
 
-  return () => {
+  const stop = (): void => {
+    // Idempotent: a stale caller must not disable a replacement stream that is now active.
+    if (stopped) return;
     stopped = true;
-    reconnectNow = null;
+    const owned = activeStreamStop === stop;
+    if (owned) {
+      activeStreamStop = null;
+      reconnectNow = null;
+      setUnauthorizedListener(null);
+    }
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('online', resume);
+    window.removeEventListener('pageshow', resume);
     clearRetry();
+    cancelProbe();
     if (watchdog !== undefined) window.clearTimeout(watchdog);
     watchdog = undefined;
+    pendingImmediate = false;
     socket?.close(1000);
     socket = null;
-    useDashboard.getState().setConnection('disconnected');
+    if (owned) useDashboard.getState().setConnection('disconnected');
   };
+  activeStreamStop = stop;
+  return stop;
 }

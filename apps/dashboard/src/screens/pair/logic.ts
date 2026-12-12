@@ -1,12 +1,16 @@
 import type { PairCompleteRequest, PairCompleteResponse } from '@aidash/contracts';
 import { ApiRequestError, TOKEN_STORAGE_KEY, completePairing } from '../../net/api';
 
-export const PAIR_INVALID_MESSAGE = 'Code or link is not valid';
+export const PAIR_INVALID_MESSAGE =
+  'Check the 6-digit confirmation code, or create a fresh invitation on the host PC if this link expired or was already used.';
 export const PAIR_RATE_LIMITED_MESSAGE = 'Too many attempts, wait a minute';
 export const PAIR_NETWORK_MESSAGE = 'Cannot reach the host; check you are on the same Wi-Fi';
 export const PAIR_GENERIC_MESSAGE = 'Pairing could not be completed; try again';
 export const DEVICE_NAME_MESSAGE = 'Device name must be 1-64 characters';
 export const CONFIRMATION_CODE_MESSAGE = 'Enter the 6-digit code shown on the host PC';
+export const INVITATION_LINK_INVALID_MESSAGE = 'Paste the complete invitation link from the host PC';
+export const INVITATION_LINK_WRONG_ORIGIN_MESSAGE = 'This link is for another address: open it directly';
+export const PAIRING_ONBOARDING_HELP = 'On the PC open Settings -> Connect a tablet';
 export const TOKEN_STORAGE_FAILED_MESSAGE = 'Paired, but this browser could not save the device token. Allow site storage and pair again.';
 export const TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE =
   'Paired, but this browser could not save the device token. Start pairing again on the host PC; ' +
@@ -29,6 +33,15 @@ export function isPairingRestartError(error: unknown): error is PairingRestartEr
 
 interface HistoryLike {
   replaceState(data: unknown, unused: string, url?: string | URL | null): void;
+  readonly state?: unknown;
+}
+
+/** The host generates 16 random bytes, which is exactly 22 base64url characters. */
+const INVITATION_SECRET_PATTERN = /^[A-Za-z0-9_-]{22}$/;
+
+/** Anything outside the host's generated format is not an invitation. */
+export function isValidInvitationSecret(secret: string): boolean {
+  return INVITATION_SECRET_PATTERN.test(secret);
 }
 
 /**
@@ -42,6 +55,83 @@ export function takePairingSecret(hash: string, history: HistoryLike, replacePat
   return secret;
 }
 
+export type InvitationLinkResult =
+  | { ok: true; secret: string }
+  | { ok: false; error: string };
+
+/**
+ * Accepts the complete invitation link only when it targets this origin and
+ * carries a host-shaped secret in its fragment. The secret is returned in memory;
+ * it is never placed in a URL, history entry or storage.
+ */
+export function parseInvitationLink(raw: string, origin: string): InvitationLinkResult {
+  const text = raw.trim();
+  if (!text) return { ok: false, error: INVITATION_LINK_INVALID_MESSAGE };
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return { ok: false, error: INVITATION_LINK_INVALID_MESSAGE };
+  }
+  if (url.origin !== origin) return { ok: false, error: INVITATION_LINK_WRONG_ORIGIN_MESSAGE };
+  if (url.pathname.replace(/\/+$/, '') !== '/pair') {
+    return { ok: false, error: INVITATION_LINK_INVALID_MESSAGE };
+  }
+  const secret = url.hash.startsWith('#') ? url.hash.slice(1) : url.hash;
+  if (!isValidInvitationSecret(secret)) return { ok: false, error: INVITATION_LINK_INVALID_MESSAGE };
+  return { ok: true, secret };
+}
+
+/** Parses a pasted invitation and clears the address bar before the secret is redeemed. */
+export function preparePastedInvitation(
+  raw: string,
+  origin: string,
+  history: HistoryLike,
+  replacePath = '/pair',
+): InvitationLinkResult {
+  const parsed = parseInvitationLink(raw, origin);
+  if (parsed.ok) history.replaceState(null, '', replacePath);
+  return parsed;
+}
+
+/**
+ * StrictMode mounts the pairing screen twice on one document entry. The consumed
+ * marker lives in that entry's history state, so a replay is ignored while a later
+ * reopening (a fresh entry) is accepted again.
+ */
+const PAIRING_ENTRY_MARKER = 'aidashPairingFragmentConsumed';
+
+function consumedInEntry(history: HistoryLike): boolean {
+  const state = history.state;
+  return state !== null && typeof state === 'object' &&
+    (state as Record<string, unknown>)[PAIRING_ENTRY_MARKER] === true;
+}
+
+function markEntryConsumed(history: HistoryLike): void {
+  const state = history.state;
+  const base = state !== null && typeof state === 'object' ? state : {};
+  // Only a boolean flag is stored: the fragment secret stays in memory.
+  history.replaceState({ ...base, [PAIRING_ENTRY_MARKER]: true }, '');
+}
+
+function consumeBootPairingFragment(
+  browser: Pick<Window, 'location' | 'history'>,
+): string | null {
+  const hash = browser.location.hash;
+  if (!hash) return null;
+  // Read the entry marker before scrubbing: takePairingSecret resets the entry state.
+  const alreadyConsumed = consumedInEntry(browser.history);
+  // Every nonempty fragment is scrubbed, even a replay, so the secret never stays
+  // in the address bar or history.
+  const secret = takePairingSecret(hash, browser.history);
+  if (!secret) return null;
+  markEntryConsumed(browser.history);
+  return alreadyConsumed ? null : secret;
+}
+
+/** Test hook: deduplication is per history entry, so there is no module state to reset. */
+export function resetPairingBootGuardForTests(): void {}
+
 export function watchPairingLinks(
   browser: Pick<Window, 'addEventListener' | 'removeEventListener' | 'location' | 'history'>,
   onInvitation: (secret: string) => void,
@@ -51,7 +141,8 @@ export function watchPairingLinks(
     if (secret) onInvitation(secret);
   }
   browser.addEventListener('hashchange', readFragment);
-  readFragment();
+  const bootSecret = consumeBootPairingFragment(browser);
+  if (bootSecret) onInvitation(bootSecret);
   return () => browser.removeEventListener('hashchange', readFragment);
 }
 

@@ -299,14 +299,27 @@ export function workSessionStatusLabel(status: WorkSession['status']): string {
   return WORK_SESSION_STATUS_LABEL[status];
 }
 
-/** Pairing QR: white modules on a dark tile. */
-export async function renderPairingQr(pairingUrl: string, width = 220): Promise<string> {
+export const PAIRING_QR_TARGET_PX = 300;
+const PAIRING_QR_MARGIN = 4;
+
+/**
+ * Integer module scaling: the SVG gets a width that is an exact multiple of its
+ * module grid, so a white card can render it without resampling blur.
+ */
+export function pairingQrWidth(pairingUrl: string, targetPx = PAIRING_QR_TARGET_PX): number {
+  const modules = QRCode.create(pairingUrl, { errorCorrectionLevel: 'M' }).modules.size + PAIRING_QR_MARGIN * 2;
+  const scale = Math.max(1, Math.floor(targetPx / modules));
+  return modules * scale;
+}
+
+/** Pairing QR: dark modules on a white card with a four-module quiet zone. */
+export async function renderPairingQr(pairingUrl: string, targetPx = PAIRING_QR_TARGET_PX): Promise<string> {
   return QRCode.toString(pairingUrl, {
     type: 'svg',
-    margin: 1,
-    width,
+    margin: PAIRING_QR_MARGIN,
+    width: pairingQrWidth(pairingUrl, targetPx),
     errorCorrectionLevel: 'M',
-    color: { dark: '#FFFFFF', light: '#080E18' },
+    color: { dark: '#111111', light: '#FFFFFF' },
   });
 }
 

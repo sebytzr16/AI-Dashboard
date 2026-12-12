@@ -270,20 +270,21 @@
 .pairing-qr {
   display: grid;
   place-items: center;
-  width: 176px;
+  width: fit-content;
   max-width: 100%;
-  aspect-ratio: 1;
-  padding: var(--space-3);
-  border: 1px solid var(--outline-strong);
+  padding: var(--space-2);
+  border: 1px solid rgba(0, 0, 0, .16);
   border-radius: var(--radius-lg);
-  background: #080e18;
+  background: #FFFFFF;
   box-shadow: var(--glow);
 }
-.pairing-qr-svg { display: block; width: 100%; height: 100%; }
+.pairing-qr-svg { display: block; }
 .pairing-qr-svg svg { display: block; width: 100%; height: auto; }
 .pairing-details { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .pairing-url {
   display: block;
+  width: 100%;
+  min-width: 0;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--outline);
   border-radius: var(--radius-sm);

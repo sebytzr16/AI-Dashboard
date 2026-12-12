@@ -2,6 +2,36 @@ import { useEffect, useState } from 'react';
 
 export const ROUTES = ['/overview', '/performance', '/workflow', '/timeline', '/settings', '/pair'] as const;
 
+export const PAIR_ONBOARDING_PATH = '/pair';
+export const PAIR_UNAUTHORIZED_REASON = 'unauthorized';
+export const PAIR_UNAUTHORIZED_MESSAGE = 'This tablet is no longer authorized. Pair again.';
+
+/**
+ * A revoked tablet is gated on pairing until the page reloads after pairing again;
+ * cached dashboard data must not be re-shown by browser navigation.
+ */
+let pairingGate = false;
+
+export function requirePairing(): void {
+  pairingGate = true;
+}
+
+export function isPairingRequired(): boolean {
+  return pairingGate;
+}
+
+/** Same-origin /pair address that carries the revoked-tablet notice. */
+export function unauthorizedPairPath(): string {
+  return `${PAIR_ONBOARDING_PATH}?reason=${PAIR_UNAUTHORIZED_REASON}`;
+}
+
+/** Human notice for a `/pair?reason=...` route, shown by the pairing screen. */
+export function pairingNoticeFromSearch(search: string): string | null {
+  return new URLSearchParams(search).get('reason') === PAIR_UNAUTHORIZED_REASON
+    ? PAIR_UNAUTHORIZED_MESSAGE
+    : null;
+}
+
 /** The pairing screen is reached from the host QR code and renders without the app shell. */
 export function isPairingPath(path: string): boolean {
   return path === '/pair';
