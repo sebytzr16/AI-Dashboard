@@ -55,6 +55,7 @@ export interface EventDetails {
   eventId: string;
   sourceTimestamp?: Timestamp | undefined;
   projectId?: Id | undefined;
+  projectName?: string | undefined;
   runtimeSessionId?: Id | undefined;
   agentId?: Id | undefined;
   taskId?: Id | undefined;
@@ -95,6 +96,7 @@ export function makeEvent<K extends EventType>(
   if (details.sourceTimestamp !== undefined) event['sourceTimestamp'] = details.sourceTimestamp;
   const scope: Partial<Scope> = {};
   if (details.projectId !== undefined) scope.projectId = details.projectId;
+  if (details.projectName !== undefined) event['projectName'] = details.projectName;
   if (details.runtimeSessionId !== undefined) scope.runtimeSessionId = details.runtimeSessionId;
   if (details.agentId !== undefined) scope.agentId = details.agentId;
   if (details.taskId !== undefined) scope.taskId = details.taskId;
@@ -110,6 +112,14 @@ export function projectIdFor(integrationId: string, cwd: string | null): Id | un
   const normalized = cwd.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
   return `project:${integrationId}:${digest}`;
+}
+
+/** Display-only project label: the working directory's final segment, never the full path. */
+export function projectNameFor(cwd: string | null): string | undefined {
+  if (!cwd) return undefined;
+  const normalized = cwd.replace(/\\/g, '/').replace(/\/+$/, '');
+  const name = normalized.slice(normalized.lastIndexOf('/') + 1);
+  return name.length > 0 ? name : undefined;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

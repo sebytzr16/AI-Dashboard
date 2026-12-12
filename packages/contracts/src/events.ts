@@ -182,6 +182,8 @@ interface EventEnvelope extends Scope {
   quality: Quality;
   /** Sensitive events must be rejected before entering the metadata stream. */
   containsSensitiveContent: boolean;
+  /** Display-only project label (a folder basename, never a full path). */
+  projectName?: string;
   provenance?: Provenance;
   correlationId?: Id;
   sourceCursor?: string;

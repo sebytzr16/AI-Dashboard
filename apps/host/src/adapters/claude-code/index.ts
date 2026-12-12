@@ -11,7 +11,7 @@ import type {
 } from '@aidash/contracts';
 import {
   BoundedContentBuffer, BoundedIdSet, DERIVED_PROVENANCE, REPORTED_PROVENANCE, addUsage, contentFingerprint,
-  makeEvent, projectIdFor, type EventContext, type EventDetails, type UsageTotals,
+  makeEvent, projectIdFor, projectNameFor, type EventContext, type EventDetails, type UsageTotals,
 } from '../shared/eventSupport.js';
 import { IncrementalJsonlTailer, DEFAULT_READ_CHUNK_BYTES, identityOf, isSameIdentity, type JsonlPollResult } from '../shared/incrementalJsonl.js';
 import { PathDeniedError, PathGuard } from '../shared/pathGuard.js';
@@ -202,6 +202,7 @@ export class ClaudeCodeAdapter implements Adapter {
   private readonly tailers = new Map<string, { tailer: IncrementalJsonlTailer; generation: number }>();
   private transcriptGeneration = 0;
   private readonly sessions = new Map<Id, SessionState>();
+  private readonly projectNames = new Map<Id, string>();
   private readonly subagentMeta = new Map<string, { hash: string; meta: ClaudeSubagentMeta | null }>();
   private readonly toolState = new Map<string, ToolState>();
   /** Ordered Task/Agent tool_use ids per assistant message uuid. */
@@ -329,6 +330,7 @@ export class ClaudeCodeAdapter implements Adapter {
     this.projectRootMtime = null;
     this.tailers.clear();
     this.sessions.clear();
+    this.projectNames.clear();
     this.subagentMeta.clear();
     this.toolState.clear();
     this.spawnToolByMessage.clear();
@@ -777,6 +779,7 @@ export class ClaudeCodeAdapter implements Adapter {
       if (this.sessions.has(runtimeSessionId)) continue;
       const parentAgentId = item.subagent || inferred ? `${this.id}:${connection.connectionId}:${item.sessionId}` : null;
       const projectId = projectIdFor(this.id, item.cwd);
+      this.rememberProject(projectId, item.cwd);
       const baseName = item.subagent ? 'Claude Code subagent' : inferred ? 'Claude Code sidechain' : 'Claude Code';
       const state: SessionState = {
         runtimeSessionId,
@@ -1159,6 +1162,7 @@ export class ClaudeCodeAdapter implements Adapter {
     let state = this.sessions.get(runtimeSessionId);
     if (!state) {
       const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
       const initialModel = line.model ?? meta?.model ?? null;
       const label = child ? this.childLabel(subagentMeta, spawnToolUseId, connection.captureContent) : null;
       const baseName = pathInfo.subagent
@@ -1216,6 +1220,7 @@ export class ClaudeCodeAdapter implements Adapter {
     if (line.model && line.model !== state.model) state.model = line.model;
     if (!state.projectId) {
       const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
       if (projectId) state.projectId = projectId;
     }
     if (subagentMeta) this.applySubagentMeta(state, subagentMeta, timestamp, events);
@@ -1910,8 +1915,14 @@ export class ClaudeCodeAdapter implements Adapter {
     events: AdapterEvent[], type: K, payload: EventPayloads[K], details: EventDetails, context: EventContext,
   ): boolean {
     if (!this.seenEvents.add(details.eventId)) return false;
-    events.push(makeEvent(context, type, payload, details));
+    const projectName = details.projectName ?? (details.projectId ? this.projectNames.get(details.projectId) : undefined);
+    events.push(makeEvent(context, type, payload, projectName === undefined ? details : { ...details, projectName }));
     return true;
+  }
+
+  private rememberProject(projectId: Id | undefined, cwd: string | null): void {
+    const projectName = projectNameFor(cwd);
+    if (projectId && projectName) this.projectNames.set(projectId, projectName);
   }
 
   private withinBoundary(timestamp: Timestamp): boolean {

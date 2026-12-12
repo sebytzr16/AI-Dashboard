@@ -9,7 +9,7 @@ import type {
 } from '@aidash/contracts';
 import {
   BoundedContentBuffer, BoundedIdSet, REPORTED_PROVENANCE, addUsage, contentFingerprint, makeEvent, projectIdFor,
-  type EventContext, type EventDetails, type UsageTotals,
+  projectNameFor, type EventContext, type EventDetails, type UsageTotals,
 } from '../shared/eventSupport.js';
 import { IncrementalJsonlTailer, DEFAULT_READ_CHUNK_BYTES, type JsonlPollResult } from '../shared/incrementalJsonl.js';
 import { PathDeniedError, PathGuard, type DirectoryCursor, type DirectoryPage } from '../shared/pathGuard.js';
@@ -143,6 +143,7 @@ export class CopilotAdapter implements Adapter {
   private readonly guard: PathGuard;
   private readonly tailers = new Map<string, IncrementalJsonlTailer>();
   private readonly sessions = new Map<Id, SessionState>();
+  private readonly projectNames = new Map<Id, string>();
   private readonly toolState = new Map<string, ToolState>();
   private readonly usageTotals = new Map<Id, UsageTotals>();
   private readonly deltaObserved = new Map<Id, UsageObservation>();
@@ -218,6 +219,7 @@ export class CopilotAdapter implements Adapter {
     this.connection = null;
     this.tailers.clear();
     this.sessions.clear();
+    this.projectNames.clear();
     this.toolState.clear();
     this.usageTotals.clear();
     this.deltaObserved.clear();
@@ -655,6 +657,7 @@ export class CopilotAdapter implements Adapter {
         if (oldest !== undefined) this.sessions.delete(oldest);
       }
       const projectId = projectIdFor(this.id, line.cwd);
+      this.rememberProject(projectId, line.cwd);
       state = {
         runtimeSessionId,
         sessionHash,
@@ -700,6 +703,7 @@ export class CopilotAdapter implements Adapter {
     if (model && model !== state.model) state.model = model;
     if (line.cwd && !state.projectId) {
       const projectId = projectIdFor(this.id, line.cwd);
+      this.rememberProject(projectId, line.cwd);
       if (projectId) state.projectId = projectId;
     }
     if (model && state.announcedModel !== model) {
@@ -1031,8 +1035,14 @@ export class CopilotAdapter implements Adapter {
     events: AdapterEvent[], type: K, payload: EventPayloads[K], details: EventDetails, context: EventContext,
   ): boolean {
     if (!this.seenEvents.add(details.eventId)) return false;
-    events.push(makeEvent(context, type, payload, details));
+    const projectName = details.projectName ?? (details.projectId ? this.projectNames.get(details.projectId) : undefined);
+    events.push(makeEvent(context, type, payload, projectName === undefined ? details : { ...details, projectName }));
     return true;
+  }
+
+  private rememberProject(projectId: Id | undefined, cwd: string | null): void {
+    const projectName = projectNameFor(cwd);
+    if (projectId && projectName) this.projectNames.set(projectId, projectName);
   }
 
   private withinBoundary(timestamp: Timestamp): boolean {

@@ -27,6 +27,7 @@ export interface EventOptions {
   taskId?: string;
   worktreeId?: string;
   projectId?: string;
+  projectName?: string;
   runtimeSessionId?: string;
   connectionId?: string;
   integrationId?: string;
@@ -60,6 +61,7 @@ function envelope<K extends EventType>(type: K, payload: EventPayloads[K], optio
   if (options.taskId) event.taskId = options.taskId;
   if (options.worktreeId) event.worktreeId = options.worktreeId;
   if (options.projectId) event.projectId = options.projectId;
+  if (options.projectName) event.projectName = options.projectName;
   if (options.runtimeSessionId) event.runtimeSessionId = options.runtimeSessionId;
   if (options.sourceTimestamp) event.sourceTimestamp = options.sourceTimestamp;
   if (options.correlationId) event.correlationId = options.correlationId;

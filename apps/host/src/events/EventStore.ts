@@ -1,5 +1,16 @@
 import type { EventsResponse, NormalizedEvent, StreamCursor } from '@aidash/contracts';
 
+/**
+ * The display-only project name is consumed by the Projection alone. Everything
+ * the store retains is later replayed to clients (stream, events route, snapshot
+ * timeline), so strip it here before it can leave the host.
+ */
+function withoutProjectName(event: NormalizedEvent): NormalizedEvent {
+  if (event.projectName === undefined) return event;
+  const { projectName: _projectName, ...rest } = event;
+  return rest as NormalizedEvent;
+}
+
 /** Fixed-capacity metadata ring for the single current WorkSession. */
 export class EventStore {
   private readonly ring: (NormalizedEvent | undefined)[];
@@ -27,8 +38,9 @@ export class EventStore {
 
   append(event: NormalizedEvent): void {
     if (event.workSessionId !== this.workSessionId) return;
+    const stored = withoutProjectName(event);
     this.evictedThrough = this.ring[this.next]?.hostSequence ?? this.evictedThrough;
-    this.ring[this.next] = event;
+    this.ring[this.next] = stored;
     this.next = (this.next + 1) % this.capacity;
     this.size = Math.min(this.size + 1, this.capacity);
     this.throughHostSequence = event.hostSequence;

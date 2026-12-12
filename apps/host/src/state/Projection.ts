@@ -19,6 +19,14 @@ const MAX_SAMPLES = 512;
 const MAX_USAGE_KEYS = 16;
 const MAX_CONNECTIONS = 64;
 const DEFAULT_STALL_MS = 5 * 60_000;
+/** A display project name is a single folder segment; anything path-like is rejected. */
+const MAX_PROJECT_NAME_LENGTH = 128;
+
+function displayProjectName(value: string | undefined): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_PROJECT_NAME_LENGTH) return undefined;
+  if (/[\/\\\u0000-\u001f\u007f]/.test(value)) return undefined;
+  return value;
+}
 
 function isLogEvidence(method: EventSource['method']): boolean {
   return method === 'jsonl' || method === 'read_only_sqlite';
@@ -310,6 +318,7 @@ export class Projection {
     private readonly isIntegrationEnabled: (integrationId: Id) => boolean = () => true,
     private readonly describeIntegration: (integrationId: Id) => IntegrationDescription | null = () => null,
     private readonly stallMs: () => number = () => DEFAULT_STALL_MS,
+    private readonly hideProjectNames: () => boolean = () => false,
   ) {}
 
   get revision(): number {
@@ -337,12 +346,18 @@ export class Projection {
       if (event.type.startsWith('task.') && event.taskId && !this.tasks.has(event.taskId)) this.tasksDropped++;
       return;
     }
-    if (event.projectId && !this.projects.has(event.projectId)) {
-      this.projects.set(event.projectId, {
-        id: event.projectId,
-        name: event.projectId,
-        provenance: { quality: 'derived', method: 'inferred', note: 'observed in normalized events', asOf: event.observedTimestamp },
-      });
+    if (event.projectId) {
+      const projectName = displayProjectName(event.projectName);
+      const project = this.projects.get(event.projectId);
+      if (!project) {
+        this.projects.set(event.projectId, {
+          id: event.projectId,
+          name: projectName ?? event.projectId,
+          provenance: { quality: 'derived', method: 'inferred', note: 'observed in normalized events', asOf: event.observedTimestamp },
+        });
+      } else if (projectName !== undefined && project.name !== projectName) {
+        project.name = projectName;
+      }
     }
 
     switch (event.type) {
@@ -528,7 +543,8 @@ export class Projection {
     const mergedSamples = closing ? [] : this.boundSamples(computedSamples, samples);
     const tasks = closing ? [] : [...this.tasks.values()];
     const worktrees = closing ? [] : [...this.worktrees.values()];
-    const projects = closing ? [] : [...this.projects.values()];
+    const projects = closing ? [] : [...this.projects.values()].map((project) =>
+      this.hideProjectNames() ? { ...project, name: project.id } : project);
     const alerts = closing ? [] : [...this.alerts.values()].map(({ alert }) => alert).filter((alert) => this.acceptsAlert(alert));
     const attention = closing ? [] : attentionFromAlerts(alerts);
     const integrationViews = closing ? { connections: [], integrations: [] } : this.buildIntegrationViews();

@@ -11,7 +11,7 @@ import type {
 } from '@aidash/contracts';
 import {
   BoundedContentBuffer, BoundedIdSet, REPORTED_PROVENANCE, addUsage, contentFingerprint, makeEvent, projectIdFor,
-  type EventContext, type EventDetails, type UsageTotals,
+  projectNameFor, type EventContext, type EventDetails, type UsageTotals,
 } from '../shared/eventSupport.js';
 import { IncrementalJsonlTailer, DEFAULT_READ_CHUNK_BYTES, identityOf, isSameIdentity, type JsonlPollResult } from '../shared/incrementalJsonl.js';
 import { PathDeniedError, PathGuard } from '../shared/pathGuard.js';
@@ -179,6 +179,7 @@ export class CodexAdapter implements Adapter {
   private readonly watchedDirectories = new Set<string>();
   private readonly tailers = new Map<string, IncrementalJsonlTailer>();
   private readonly sessions = new Map<Id, SessionState>();
+  private readonly projectNames = new Map<Id, string>();
   private readonly toolState = new Map<string, ToolState>();
   private readonly usageTotals = new Map<Id, UsageTotals | null>();
   private readonly seededModels = new Map<string, string>();
@@ -290,6 +291,7 @@ export class CodexAdapter implements Adapter {
     this.pathMeta.clear();
     this.tailers.clear();
     this.sessions.clear();
+    this.projectNames.clear();
     this.toolState.clear();
     this.usageTotals.clear();
     this.compressedPaths.clear();
@@ -739,6 +741,7 @@ export class CodexAdapter implements Adapter {
       const runtimeSessionId = `${this.id}:${connection.connectionId}:${item.sourceSessionId}`;
       if (this.sessions.has(runtimeSessionId)) continue;
       const projectId = projectIdFor(this.id, item.cwd);
+      this.rememberProject(projectId, item.cwd);
       const state: SessionState = {
         runtimeSessionId,
         sourceSessionId: item.sourceSessionId,
@@ -1037,6 +1040,7 @@ export class CodexAdapter implements Adapter {
     let state = this.sessions.get(runtimeSessionId);
     if (!state) {
       const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
       const initialModel = line.model ?? seededModel;
       state = {
         runtimeSessionId,
@@ -1089,6 +1093,7 @@ export class CodexAdapter implements Adapter {
     if (state.model) state.segmentModels.set(state.modelSegment, state.model);
     if (!state.projectId) {
       const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
       if (projectId) state.projectId = projectId;
     }
     if (line.model && state.announcedModel !== line.model) {
@@ -1594,8 +1599,14 @@ export class CodexAdapter implements Adapter {
     events: AdapterEvent[], type: K, payload: EventPayloads[K], details: EventDetails, context: EventContext,
   ): boolean {
     if (!this.seenEvents.add(details.eventId)) return false;
-    events.push(makeEvent(context, type, payload, details));
+    const projectName = details.projectName ?? (details.projectId ? this.projectNames.get(details.projectId) : undefined);
+    events.push(makeEvent(context, type, payload, projectName === undefined ? details : { ...details, projectName }));
     return true;
+  }
+
+  private rememberProject(projectId: Id | undefined, cwd: string | null): void {
+    const projectName = projectNameFor(cwd);
+    if (projectId && projectName) this.projectNames.set(projectId, projectName);
   }
 
   private withinBoundary(timestamp: Timestamp): boolean {

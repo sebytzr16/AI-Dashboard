@@ -184,6 +184,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     acceptsIntegrationSource,
     (integrationId) => describeProjectionIntegration(integrationId),
     () => config.stallMs ?? currentSettings.thresholds.stallMinutes * 60_000,
+    () => currentSettings.hideProjectNames,
   );
   projection.setMode(mode);
   const sessions = new WorkSessionManager();
