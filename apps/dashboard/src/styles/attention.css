@@ -1,0 +1,77 @@
+/* Local attention flash: a brief edge pulse plus a small status card. Not a dialog. */
+
+.attention-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: calc(var(--space-4) + env(safe-area-inset-top, 0px)) var(--space-4) var(--space-4);
+  pointer-events: none;
+  animation: attention-flash-in var(--motion-slow) ease-out both;
+}
+
+.attention-flash::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 6px var(--coral);
+  animation: attention-flash-pulse 900ms ease-in-out 2;
+}
+
+.attention-flash[data-status="awaiting_tool"]::before {
+  box-shadow: inset 0 0 0 6px var(--cyan);
+}
+
+.attention-flash-card {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(92vw, 420px);
+  padding: var(--space-3) var(--space-5);
+  border: 1px solid var(--outline-strong);
+  border-radius: var(--radius-pill);
+  background: var(--panel-raised);
+  box-shadow: var(--shadow-lift), var(--glow);
+  color: var(--text);
+}
+
+.attention-flash[data-status="failed"] .attention-flash-card {
+  border-color: color-mix(in srgb, var(--coral) 55%, transparent);
+  color: var(--coral);
+}
+
+.attention-flash[data-status="awaiting_tool"] .attention-flash-card {
+  border-color: color-mix(in srgb, var(--cyan) 55%, transparent);
+  color: var(--cyan);
+}
+
+.attention-flash-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.attention-flash-title {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+}
+
+.attention-flash-hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+@keyframes attention-flash-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes attention-flash-pulse {
+  0%, 100% { opacity: 0; }
+  50% { opacity: .55; }
+}

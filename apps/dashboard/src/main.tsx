@@ -10,6 +10,7 @@ import './styles/base.css';
 import './styles/components.css';
 import './styles/charts.css';
 import './styles/overview.css';
+import './styles/attention.css';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing dashboard mount point');

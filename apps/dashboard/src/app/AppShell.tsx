@@ -17,6 +17,7 @@ import { connectionPill, projectDisplayName } from '../store/selectors';
 import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson } from '../net/api';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
+import { AttentionAlerts } from '../components/AttentionAlerts';
 import { ConfirmDialog, EmptyState, IconButton } from '../components/ui';
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
@@ -209,6 +210,7 @@ export function AppShell() {
 
   return (
     <div className="app-shell">
+      <AttentionAlerts />
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="shell-top">
         <a className="shell-brand" href="/overview" onClick={follow}>
