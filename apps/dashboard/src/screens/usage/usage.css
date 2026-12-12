@@ -1,0 +1,181 @@
+/* Token usage panel — layout only; colours come from styles/tokens.css. */
+
+.usage-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.usage-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--outline-soft);
+  border-radius: var(--radius-md);
+  background: rgba(16, 23, 34, .55);
+}
+
+.usage-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.usage-summary-label {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.usage-summary-total {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  color: var(--text);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--line-tight);
+}
+
+.usage-summary-breakdown {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px var(--space-3);
+  margin: var(--space-2) 0 0;
+  min-width: 0;
+}
+
+.usage-summary-breakdown > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.usage-summary-breakdown dt {
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.usage-summary-breakdown dd {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-summary-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.usage-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  min-width: 0;
+}
+
+.usage-subhead {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.usage-table-wrap {
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.usage-table th,
+.usage-table td {
+  padding: 5px var(--space-2);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.usage-table thead th {
+  border-bottom: 1px solid var(--outline-soft);
+  color: var(--text-faint);
+  font-weight: var(--weight-medium);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.usage-table tbody tr {
+  border-bottom: 1px solid rgba(175, 189, 210, .06);
+}
+
+.usage-table tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.usage-table .usage-name {
+  width: 100%;
+  max-width: 14rem;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  text-align: left;
+}
+
+.usage-name .truncate {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+
+.usage-row-meta {
+  margin-left: var(--space-2);
+}
+
+.usage-table .usage-num {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table .usage-total {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.usage-table .usage-total .quality-badge {
+  margin-left: 4px;
+}
+
+.usage-empty,
+.usage-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.usage-note {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--outline-soft);
+}
+
+@media (max-width: 480px) {
+  .usage-summary-breakdown {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

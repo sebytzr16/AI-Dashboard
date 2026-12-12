@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentInstance, MetricRollup, Project } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
-import { connectionPill, selectWorkSessionCostSample, selectWorkSessionSeries } from '../../store/selectors';
+import { connectionPill, projectDisplayName, selectWorkSessionCostSample, selectWorkSessionSeries } from '../../store/selectors';
 import { METRIC_NAMES } from '../../store/metrics';
 import { lastValue } from '../../components/charts';
 import { requestReconnect } from '../../net/stream';
@@ -14,6 +14,7 @@ import {
 } from './parts';
 import type { ChipOption, Period } from './parts';
 import { SPEED_COLLAPSED_CHARTS, SpeedSeriesPanel } from './SpeedSeriesPanel';
+import { TokenUsagePanel } from '../usage/TokenUsagePanel';
 import {
   EMPTY_FILTERS, RATE_LABEL, RATE_TITLE, SPEED_GRID_COLUMNS_LANDSCAPE, SPEED_GRID_COLUMNS_PORTRAIT,
   SPEED_GRID_ROWS, agentTokenShares, breakdownBy, contextRows, costSampleForScope, filterAgents,
@@ -67,6 +68,7 @@ export function Performance() {
   const rollups = useDashboard((state) => state.snapshot?.rollups ?? EMPTY_ROLLUPS);
   const projects = useDashboard((state) => state.snapshot?.projects ?? EMPTY_PROJECTS);
   const workSession = useDashboard((state) => state.snapshot?.workSession ?? null);
+  const asOf = useDashboard((state) => state.snapshot?.asOf ?? null);
   const hasSnapshot = useDashboard((state) => state.snapshot !== null);
   const snapshotMode = useDashboard((state) => state.snapshot?.mode ?? null);
   const seriesIndex = useDashboard((state) => state.series);
@@ -276,6 +278,15 @@ export function Performance() {
               byProvider={providerRows}
               shares={shares}
               nameOf={nameOf}
+            />
+
+            <TokenUsagePanel
+              agents={agentsAll}
+              rollups={rollups}
+              workSession={workSession}
+              nameOf={nameOf}
+              projectNameOf={(projectId) => projectDisplayName(projectId, projects, privacyMode)}
+              {...(asOf ? { now: Date.parse(asOf) } : {})}
             />
 
             <ContextOccupancyPanel rows={contexts} nameOf={nameOf} />
