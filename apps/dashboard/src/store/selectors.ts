@@ -191,7 +191,7 @@ export function workSessionRollup(state: DashboardStore): MetricRollup | null {
 }
 
 export function selectActiveAgentCount(state: DashboardStore): number {
-  return (state.snapshot?.agents ?? []).filter((agent) => isBusyStatus(agent.status)).length;
+  return (state.snapshot?.agents ?? []).filter((agent) => isBusyStatus(agent.effectiveStatus ?? agent.status)).length;
 }
 
 export function selectAgents(state: DashboardStore): AgentInstance[] {
@@ -486,7 +486,7 @@ function autoRank(
   nowMs: number,
 ): number {
   const role = agentRole(agent, agentIntegrationId(snapshot, agent), { agentRoles: roles });
-  const busy = isBusyStatus(agent.status);
+  const busy = isBusyStatus(agent.effectiveStatus ?? agent.status);
   if (role === 'Orchestrator' && (busy || observedWithin(agent, nowMs, ORCHESTRATOR_WINDOW_MS))) return 0;
   if (busy && observedWithin(agent, nowMs, RECENT_BUSY_WINDOW_MS)) return 1;
   if (busy) return 2;
@@ -536,7 +536,7 @@ function groupCandidates(snapshot: DashboardSnapshot): GroupCandidate[] {
       const workers = group.agentIds.filter((id) => (children.get(id) ?? 0) === 0).length;
       const live = group.agentIds.filter((id) => {
         const agent = byId.get(id);
-        return agent ? isLiveStatus(agent.status) : false;
+        return agent ? isLiveStatus(agent.effectiveStatus ?? agent.status) : false;
       }).length;
       return { group, parentId, workers, live };
     })
@@ -591,7 +591,7 @@ export function autoPanelCandidates(
   }
 
   for (const agent of snapshot.agents) {
-    const live = isLiveStatus(agent.status);
+    const live = isLiveStatus(agent.effectiveStatus ?? agent.status);
     const rank = autoRank(agent, snapshot, roles, nowMs);
     // Only a live orchestrator may be reserved; a historical one scores zero so it
     // cannot outrank live work and fills slots only after them.
@@ -869,7 +869,7 @@ export function selectLiveOverflow(
       for (const id of group?.agentIds ?? []) shown.add(id);
     }
   }
-  const agents = snapshot.agents.filter((agent) => isLiveStatus(agent.status) && !shown.has(agent.id));
+  const agents = snapshot.agents.filter((agent) => isLiveStatus(agent.effectiveStatus ?? agent.status) && !shown.has(agent.id));
   return { count: agents.length, agents };
 }
 
