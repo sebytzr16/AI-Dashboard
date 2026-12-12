@@ -1,7 +1,7 @@
 import fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import { CAPABILITY_KEYS } from '@aidash/contracts';
-import { mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -19,6 +19,7 @@ import { IntegrationEnablement } from '../../src/observers/IntegrationEnablement
 import { IntegrationSupervisor } from '../../src/observers/IntegrationSupervisor.js';
 import { WorkSessionManager } from '../../src/privacy/WorkSessionManager.js';
 import { SettingsService } from '../../src/settings/SettingsService.js';
+import { atomicTempPath } from '../../src/settings/storage.js';
 import { Projection } from '../../src/state/Projection.js';
 import { adapterEvent, statusProvenance } from '../core/helpers.js';
 
@@ -439,6 +440,20 @@ describe('persisted integration enablement bounds', () => {
       expect(errors).toHaveBeenCalled();
     } finally {
       errors.mockRestore();
+      cleanup(dir, file);
+    }
+  });
+
+  it('recovers a completed write from a leftover temp file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aidash-enablement-recover-'));
+    const file = join(dir, 'integrations.json');
+    writeFileSync(atomicTempPath(file), JSON.stringify({ claude: { enabled: true } }));
+    try {
+      const enablement = new IntegrationEnablement('live', file);
+      expect(enablement.get('claude')?.enabled).toBe(true);
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ claude: { enabled: true } });
+      expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+    } finally {
       cleanup(dir, file);
     }
   });

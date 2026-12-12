@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsService } from '../../src/settings/SettingsService.js';
 import { SettingsValidationError, defaultSettings } from '../../src/settings/schema.js';
+import { atomicTempPath } from '../../src/settings/storage.js';
 
 let dataDir: string;
 let service: SettingsService;
@@ -117,6 +118,23 @@ describe('SettingsService', () => {
     await expect(service.update({ port: -1 })).rejects.toBeInstanceOf(SettingsValidationError);
     expect(listener).not.toHaveBeenCalled();
     expect(service.read().port).toBe(4317);
+  });
+
+  it('recovers a completed write from a leftover temp file', () => {
+    const document = JSON.stringify({ ...defaultSettings(), privacyMode: true });
+    writeFileSync(atomicTempPath(service.filePath), document, 'utf8');
+    const recovered = new SettingsService({ dataDir });
+    expect(recovered.read()).toMatchObject({ privacyMode: true });
+    expect(JSON.parse(readFileSync(recovered.filePath, 'utf8'))).toMatchObject({ privacyMode: true });
+    expect(readdirSync(dataDir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('discards a partial leftover temp file and keeps the committed settings', () => {
+    writeFileSync(service.filePath, JSON.stringify({ ...defaultSettings(), privacyMode: true }), 'utf8');
+    writeFileSync(atomicTempPath(service.filePath), '{ partially written', 'utf8');
+    const recovered = new SettingsService({ dataDir });
+    expect(recovered.read()).toMatchObject({ privacyMode: true });
+    expect(readdirSync(dataDir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
   });
 
   it('recovers from an unreadable settings file without losing writability', async () => {

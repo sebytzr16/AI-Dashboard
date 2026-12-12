@@ -5,7 +5,7 @@ import type {
   Id, PairBeginRequest, PairBeginResponse, PairCompleteRequest, PairCompleteResponse,
   PairedDeviceSummary, PairRevokeRequest, PairRevokeResponse, RotateDeviceResponse, Timestamp,
 } from '@aidash/contracts';
-import { readJsonIfExists, resolveDataDir, writeJsonAtomic } from '../settings/storage.js';
+import { readJsonIfExists, recoverAtomicWrite, resolveDataDir, writeJsonAtomic } from '../settings/storage.js';
 import { isLanAddress } from '../settings/LanInterfaces.js';
 import { AuthError } from './errors.js';
 import { SlidingWindowLimiter } from './rateLimit.js';
@@ -485,6 +485,7 @@ export class AuthService {
 
   private loadDevices(): Map<string, StoredDevice> {
     try {
+      recoverAtomicWrite(this.filePath);
       const raw = readJsonIfExists(this.filePath);
       if (raw === undefined) return new Map();
       if (!isRecord(raw) || !Array.isArray(raw.devices)) return new Map();

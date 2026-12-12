@@ -8,7 +8,7 @@ import {
   addressForInterface, interfaceNameForAddress, isLanAddress, listLanInterfaces, primaryLanAddress,
 } from './LanInterfaces.js';
 import type { LanInterface } from './LanInterfaces.js';
-import { readJsonIfExists, resolveDataDir, writeJsonAtomic } from './storage.js';
+import { readJsonIfExists, recoverAtomicWrite, resolveDataDir, writeJsonAtomic } from './storage.js';
 
 export { listLanInterfaces, primaryLanAddress } from './LanInterfaces.js';
 export type { LanInterface } from './LanInterfaces.js';
@@ -88,6 +88,11 @@ export class SettingsService {
 
   read(): HostSettings {
     return structuredClone(this.current);
+  }
+
+  /** Wait for any in-flight persisted write to settle; used on shutdown. */
+  flush(): Promise<void> {
+    return this.writeChain;
   }
 
   /**
@@ -263,6 +268,7 @@ export class SettingsService {
 
   private static load(path: string): HostSettings {
     try {
+      recoverAtomicWrite(path);
       const raw = readJsonIfExists(path);
       if (raw === undefined) return defaultSettings();
       return sanitizePersistedSettings(raw);

@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { catalogIntegrationId } from '@aidash/contracts';
 import type { AdapterEvent, Connection, Id } from '@aidash/contracts';
 import { TOOL_CATALOG } from '../discovery/catalog.js';
-import { readJsonIfExists, writeJsonAtomic } from '../settings/storage.js';
+import { MAX_PERSISTED_BYTES, readJsonIfExists, recoverAtomicWrite, writeJsonAtomic } from '../settings/storage.js';
 
 interface PersistedEnablement {
   enabled: boolean;
@@ -21,7 +21,6 @@ export const DEMO_INTEGRATIONS: ReadonlyMap<Id, Id> = new Map([
   ['demo-opencode', 'opencode'],
 ]);
 
-const MAX_PERSISTED_BYTES = 64 * 1024;
 const MAX_PERSISTED_ENTRIES = 128;
 const MAX_LABEL_LENGTH = 128;
 
@@ -169,6 +168,11 @@ export class IntegrationEnablement {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
+
+  /** Wait for any in-flight persisted write to settle; used on shutdown. */
+  flush(): Promise<void> {
+    return this.writeChain;
+  }
 }
 
 function persistedState(enabled: boolean, label?: string): PersistedEnablement {
@@ -177,6 +181,7 @@ function persistedState(enabled: boolean, label?: string): PersistedEnablement {
 
 function loadStates(filePath: string): Map<Id, IntegrationEnablementState> {
   try {
+    recoverAtomicWrite(filePath);
     if (statSync(filePath).size > MAX_PERSISTED_BYTES) return new Map();
     const raw = readJsonIfExists(filePath);
     if (!isRecord(raw)) return new Map();
