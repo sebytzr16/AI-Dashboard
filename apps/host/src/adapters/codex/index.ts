@@ -122,7 +122,11 @@ export class CodexAdapter implements Adapter {
   private readFailures = 0;
 
   constructor(options: PassiveAdapterOptions = {}) {
-    this.rootDir = join(options.homeDir ?? homedir(), '.codex', 'sessions');
+    // CODEX_HOME points at the .codex directory itself; an explicit test home wins.
+    const codexHome = process.env.CODEX_HOME?.trim();
+    this.rootDir = options.homeDir !== undefined
+      ? join(options.homeDir, '.codex', 'sessions')
+      : codexHome ? join(codexHome, 'sessions') : join(homedir(), '.codex', 'sessions');
     this.discoveryIntervalMs = Math.max(0, options.discoveryIntervalMs ?? 5000);
     this.chunkBytes = Math.max(1, options.chunkBytes ?? DEFAULT_READ_CHUNK_BYTES);
     this.maxTailers = Math.max(1, options.maxTailers ?? 200);

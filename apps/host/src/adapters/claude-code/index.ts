@@ -116,7 +116,11 @@ export class ClaudeCodeAdapter implements Adapter {
   private readFailures = 0;
 
   constructor(options: PassiveAdapterOptions = {}) {
-    this.rootDir = join(options.homeDir ?? homedir(), '.claude', 'projects');
+    // CLAUDE_CONFIG_DIR points at the .claude directory itself; an explicit test home wins.
+    const configDir = process.env.CLAUDE_CONFIG_DIR?.trim();
+    this.rootDir = options.homeDir !== undefined
+      ? join(options.homeDir, '.claude', 'projects')
+      : configDir ? join(configDir, 'projects') : join(homedir(), '.claude', 'projects');
     this.discoveryIntervalMs = Math.max(0, options.discoveryIntervalMs ?? 5000);
     this.chunkBytes = Math.max(1, options.chunkBytes ?? DEFAULT_READ_CHUNK_BYTES);
     this.maxTailers = Math.max(1, options.maxTailers ?? 200);
