@@ -161,7 +161,8 @@ export class CodexAdapter implements Adapter {
   private readFailures = 0;
 
   constructor(options: PassiveAdapterOptions = {}) {
-    const configDir = options.homeDir ? join(options.homeDir, '.codex')
+    // CODEX_HOME points at the .codex directory itself; an explicit test home wins.
+    const configDir = options.homeDir !== undefined ? join(options.homeDir, '.codex')
       : process.env.CODEX_HOME?.trim() || join(homedir(), '.codex');
     this.rootDir = resolve(configDir, 'sessions');
     this.discoveryIntervalMs = Math.max(0, options.discoveryIntervalMs ?? 5000);

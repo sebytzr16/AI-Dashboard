@@ -23,9 +23,15 @@
     "build": "npm run build -w @aidash/contracts && npm run build -w @aidash/dashboard && npm run build -w @aidash/host",
     "start": "npm run build && npm run start -w @aidash/host",
     "test": "npm test --workspaces",
-    "typecheck": "npm run typecheck --workspaces"
+    "load": "node --import tsx scripts/load/runner.ts",
+    "typecheck": "npm run typecheck --workspaces && npm run typecheck:load",
+    "typecheck:load": "tsc -p scripts/load/tsconfig.json"
   },
   "devDependencies": {
-    "concurrently": "^9.2.1"
+    "@types/ws": "^8.5.0",
+    "concurrently": "^9.2.1",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "ws": "^8.18.0"
   }
 }

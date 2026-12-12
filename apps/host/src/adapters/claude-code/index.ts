@@ -200,7 +200,8 @@ export class ClaudeCodeAdapter implements Adapter {
   private readFailures = 0;
 
   constructor(options: PassiveAdapterOptions = {}) {
-    const configDir = options.homeDir ? join(options.homeDir, '.claude')
+    // CLAUDE_CONFIG_DIR points at the .claude directory itself; an explicit test home wins.
+    const configDir = options.homeDir !== undefined ? join(options.homeDir, '.claude')
       : process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), '.claude');
     this.rootDir = resolve(configDir, 'projects');
     this.discoveryIntervalMs = Math.max(0, options.discoveryIntervalMs ?? 5000);
