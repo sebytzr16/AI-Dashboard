@@ -95,6 +95,18 @@ function timestampMs(value: Timestamp | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/**
+ * The event's own timestamp when it carries a parseable one, else the time the host
+ * read it. Backfilling old logs must not make historical agents look freshly active.
+ */
+function eventTimestamp(event: NormalizedEvent): Timestamp {
+  const source = timestampMs(event.sourceTimestamp);
+  const observed = timestampMs(event.observedTimestamp);
+  // A source clock ahead of the host must not keep an agent "active" into the future.
+  if (source !== null && (observed === null || source <= observed)) return event.sourceTimestamp as Timestamp;
+  return event.observedTimestamp;
+}
+
 function qualityRank(quality: Quality): number {
   switch (quality) {
     case 'exact': return 0;
@@ -632,6 +644,10 @@ export class Projection {
     const previousEvidence = previous?.liveness?.evidence;
     const evidence = previousEvidence && !isLogEvidence(previousEvidence) && isLogEvidence(event.source.method)
       ? previousEvidence : event.source.method;
+    const candidateAt = eventTimestamp(event);
+    const previousAt = previous?.liveness?.lastEventAt;
+    // Out-of-order events must not move liveness backwards.
+    const lastEventAt = previousAt && (timestampMs(previousAt) ?? 0) > (timestampMs(candidateAt) ?? 0) ? previousAt : candidateAt;
     const agent: AgentInstance = {
       id,
       workSessionId: event.workSessionId,
@@ -640,11 +656,11 @@ export class Projection {
       runtimeSessionIds: [...runtimeSessionIds],
       parentAgentId: parentId,
       status: previous?.status ?? 'unknown',
-      liveness: { evidence, lastEventAt: event.observedTimestamp },
+      liveness: { evidence, lastEventAt },
       statusProvenance: previous?.statusProvenance ?? {
         quality: 'unavailable', method: 'unknown', note: 'no status reported', asOf: event.observedTimestamp,
       },
-      lastObservedAt: event.observedTimestamp,
+      lastObservedAt: lastEventAt,
       ...(event.parentAgentId && !previous?.parentAgentId
         ? { parentProvenance: { quality: 'exact' as const, method: 'reported' as const, note: 'reported parent/child edge', asOf: event.observedTimestamp } }
         : previous?.parentProvenance ? { parentProvenance: previous.parentProvenance } : {}),

@@ -58,6 +58,7 @@ const responses: RestResponseByKind = {
     maskCode: false,
     captureContent: false,
     retainAnonymousAggregates: false,
+    aggregateRetentionDays: 14,
     autoDeleteHours: null,
     maxContentMB: 256,
     theme: 'dark',

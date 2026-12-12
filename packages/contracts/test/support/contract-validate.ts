@@ -107,7 +107,7 @@ type _PanelSlotsComplete = Assert<Equal<(typeof PANEL_SLOTS)[number], DashboardP
 const LISTENER_KINDS = ['loopback', 'lan'] as const satisfies readonly ListenerStatus['kind'][];
 type _ListenerKindsComplete = Assert<Equal<(typeof LISTENER_KINDS)[number], ListenerStatus['kind']>>;
 
-const LISTENER_PROTOCOLS = ['http'] as const satisfies readonly ListenerStatus['protocol'][];
+const LISTENER_PROTOCOLS = ['http', 'https'] as const satisfies readonly ListenerStatus['protocol'][];
 type _ListenerProtocolsComplete = Assert<Equal<(typeof LISTENER_PROTOCOLS)[number], ListenerStatus['protocol']>>;
 
 type LanInterfaceFamily = SettingsResponse['lanInterfaces'][number]['family'];

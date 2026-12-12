@@ -60,6 +60,26 @@ it('streams liveness transitions without events and recovers on the next log eve
   expect(batches().at(-1)).toMatchObject({ throughHostSequence: 2, state: { agents: { upsert: [{ effectiveStatus: 'active' }] } } });
 });
 
+it('uses the source timestamp for liveness so backfilled events are stale at once', () => {
+  const projection = new Projection();
+  projection.reset('ws-1');
+  const event = normalizedEvent('agent.started', { status: 'active', statusProvenance: statusProvenance() }, {
+    agentId: 'a:old', workSessionId: 'ws-1', hostSequence: 1,
+    sourceTimestamp: '2026-11-28T10:00:00.000Z',
+    observedTimestamp: '2026-11-28T12:00:00.000Z',
+  });
+  event.source.method = 'jsonl';
+  projection.apply(event);
+  projection.tick(Date.parse('2026-11-28T12:00:00.000Z'));
+  expect(projection.snapshot(null, []).agents[0]).toMatchObject({
+    id: 'a:old',
+    status: 'active',
+    effectiveStatus: 'stale',
+    liveness: { lastEventAt: '2026-11-28T10:00:00.000Z' },
+    lastObservedAt: '2026-11-28T10:00:00.000Z',
+  });
+});
+
 it('reports rejected observations when every agent and task slot is live', () => {
   const projection = new Projection();
   projection.reset('ws-1');
