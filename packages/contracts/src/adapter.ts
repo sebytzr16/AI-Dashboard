@@ -33,6 +33,15 @@ export interface AdapterBackfill {
   hasMore: boolean;
 }
 
+/** Optional host-admission hint an adapter attaches to the events it emits. */
+export interface EventAdmission {
+  /**
+   * Historic/backfill observation from a startup read. The host waits for queue
+   * space instead of rejecting it as an overload; live floods still report overload.
+   */
+  backfill?: boolean;
+}
+
 export interface ConversationMessage {
   id: Id;
   kind: 'prompt' | 'response';
@@ -59,7 +68,7 @@ export interface Adapter {
   listSessions(): Promise<readonly RuntimeSession[]>;
   backfill(sinceCursor: string | null, limit: number): Promise<AdapterBackfill>;
   /** Returns an unsubscribe callback. All emitted events belong to the captured boundary. */
-  subscribe(onEvent: (event: AdapterEvent) => void): Promise<() => void>;
+  subscribe(onEvent: (event: AdapterEvent, admission?: EventAdmission) => void): Promise<() => void>;
   /** Optionally flag the next passive read to reconcile status after a host ingestion gap. */
   requestReconciliation?(source: EventSource, lastCommittedCursor: string | null): void;
   getCapabilities(): AdapterCapabilities;

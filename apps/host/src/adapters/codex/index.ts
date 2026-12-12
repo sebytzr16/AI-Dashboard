@@ -6,8 +6,8 @@ import { basename, join, relative, resolve } from 'node:path';
 import { CAPABILITY_KEYS } from '@aidash/contracts';
 import type {
   Adapter, AdapterBackfill, AdapterCapabilities, AdapterDetection, AdapterEvent, AdapterHealthPayload,
-  AgentStatus, ConnectionOptions, ConversationPage, EventPayloads, EventType, Id, RuntimeSession, Timestamp,
-  UsagePayload,
+  AgentStatus, ConnectionOptions, ConversationPage, EventAdmission, EventPayloads, EventType, Id, RuntimeSession,
+  Timestamp, UsagePayload,
 } from '@aidash/contracts';
 import {
   BoundedContentBuffer, BoundedIdSet, REPORTED_PROVENANCE, addUsage, contentFingerprint, makeEvent, projectIdFor,
@@ -202,6 +202,7 @@ export class CodexAdapter implements Adapter {
   private sourceVersion: string | null = null;
   private boundaryMs = Number.NaN;
   private lastFullScanAt = 0;
+  private startupRead = false;
   private quota: CodexQuotaSnapshot | null = null;
   private outOfBoundaryLines = 0;
   private invalidLines = 0;
@@ -247,6 +248,7 @@ export class CodexAdapter implements Adapter {
     this.resetConnection();
     this.connection = options;
     this.connectedAtMs = Date.now();
+    this.startupRead = true;
     const generation = this.generation;
     this.boundaryMs = Date.parse(options.boundary.startedAt);
     this.health = { status: 'connecting', lastEventAt: null };
@@ -280,6 +282,7 @@ export class CodexAdapter implements Adapter {
     this.scanPending = false;
     this.watchedDirectories.clear();
     this.lastFullScanAt = 0;
+    this.startupRead = false;
     this.pendingStartup = [];
     this.hydrationQueue = [];
     this.startupFiles.clear();
@@ -327,7 +330,7 @@ export class CodexAdapter implements Adapter {
     return { events: [], nextCursor: null, hasMore: false };
   }
 
-  async subscribe(onEvent: (event: AdapterEvent) => void): Promise<() => void> {
+  async subscribe(onEvent: (event: AdapterEvent, admission?: EventAdmission) => void): Promise<() => void> {
     const connection = this.connection;
     if (!connection || connection.signal.aborted) throw new Error('Codex adapter is not connected');
     if (this.stopSubscription) throw new Error('Adapter already has a subscription');
@@ -336,10 +339,14 @@ export class CodexAdapter implements Adapter {
     this.scheduler = scheduler;
     const stop = scheduler.start(async () => {
       const events = await this.collect();
+      // The first poll re-reads session files at startup; admit it as backfill so a
+      // burst waits for queue space instead of tripping the live-overload guard.
+      const admission = this.startupRead ? { backfill: true } : undefined;
+      this.startupRead = false;
       for (const event of events) {
         if (!this.isCurrent(generation) || this.scheduler !== scheduler) break;
         try {
-          onEvent(event);
+          onEvent(event, admission);
         } catch {
           // A consumer failure must never break tailing or the coding tool.
         }

@@ -1,8 +1,8 @@
 import { isEventType, isQuality, SCHEMA_VERSION } from '@aidash/contracts';
-import type { AdapterEvent, EventType, NormalizedEvent, Quality } from '@aidash/contracts';
+import type { AdapterEvent, EventAdmission, EventType, NormalizedEvent, Quality } from '@aidash/contracts';
 
 export type EnqueueResult =
-  | 'queued' | 'duplicate' | 'semantic_duplicate' | 'inactive' | 'sensitive' | 'too_large' | 'invalid' | 'overloaded';
+  | 'queued' | 'deferred' | 'duplicate' | 'semantic_duplicate' | 'inactive' | 'sensitive' | 'too_large' | 'invalid' | 'overloaded';
 
 export type AdmissionOutcome = 'accepted' | 'duplicate' | 'overloaded';
 
@@ -149,10 +149,10 @@ export class EventBus {
   }
 
   /** Overloaded observations are retained for retry; coalescible samples keep only the newest value per key. */
-  enqueueBatch(events: readonly AdapterEvent[]): AdmissionOutcome[] {
+  enqueueBatch(events: readonly AdapterEvent[], admission: EventAdmission = {}): AdmissionOutcome[] {
     return events.map((event) => {
-      const result = this.enqueue(event);
-      if (result === 'queued') return 'accepted';
+      const result = this.enqueue(event, admission);
+      if (result === 'queued' || result === 'deferred') return 'accepted';
       if (result === 'duplicate' || result === 'semantic_duplicate') return 'duplicate';
       // The detailed rejection reason is retained in diagnostics.
       return 'overloaded';
@@ -160,7 +160,7 @@ export class EventBus {
   }
 
   /** Accepts trusted, normalized adapter output. Adapter boundaries must validate raw input. */
-  enqueue(event: AdapterEvent): EnqueueResult {
+  enqueue(event: AdapterEvent, admission: EventAdmission = {}): EnqueueResult {
     if (!this.validate(event)) return this.reject('invalid');
     if (!this.acceptEvent(event.workSessionId, event)) return this.reject('inactive');
     if (event.containsSensitiveContent) return this.reject('sensitive');
@@ -176,8 +176,10 @@ export class EventBus {
     const source = sourceKey(fitted);
     const key = coalescingKey(fitted, source);
     if (!this.retrySources.has(source) && this.tryAdmit(fitted, key)) return 'queued';
-    this.defer(source, fitted);
-    return this.reject('overloaded');
+    // A startup backfill burst waits in the bounded retry buffer for queue space
+    // instead of counting as a live overload. A genuine flood still reports overload.
+    const retained = this.defer(source, fitted);
+    return retained && admission.backfill ? 'deferred' : this.reject('overloaded');
   }
 
   private tryAdmit(event: AdapterEvent, key: string | null = null): boolean {
@@ -198,7 +200,8 @@ export class EventBus {
     return true;
   }
 
-  private defer(source: string, event: AdapterEvent): void {
+  /** Returns true when the event was retained in the bounded retry buffer. */
+  private defer(source: string, event: AdapterEvent): boolean {
     // Production sources are fixed connections. Drain synchronously if additional sources
     // ever exhaust the global bound, so each connection still gets its own gap marker.
     while (!this.retrySources.has(source) && this.retrySources.size >= MAX_RETRY_SOURCES) this.flush();
@@ -207,7 +210,7 @@ export class EventBus {
       retry = { events: new Map(), coalescibleIds: new Map(), gap: null };
       this.retrySources.set(source, retry);
     }
-    if (retry.gap) return;
+    if (retry.gap) return false;
     const key = coalescingKey(event, source);
     if (key !== null) {
       const previous = retry.coalescibleIds.get(key);
@@ -223,15 +226,17 @@ export class EventBus {
       retry.events.set(event.eventId, event);
       this.retryIds.add(event.eventId);
       if (key !== null) retry.coalescibleIds.set(key, event.eventId);
-    } else {
-      retry.gap = {
-        type: 'ingestion.gap', payload: { reason: 'retry_capacity' }, eventId: `host:ingestion-gap:${++this.gapId}`,
-        workSessionId: event.workSessionId, schemaVersion: SCHEMA_VERSION,
-        source: { ...event.source, sourceSessionId: null, method: 'derived' },
-        quality: 'exact', severity: 'warning', containsSensitiveContent: false,
-      };
+      this.scheduleFlush();
+      return true;
     }
+    retry.gap = {
+      type: 'ingestion.gap', payload: { reason: 'retry_capacity' }, eventId: `host:ingestion-gap:${++this.gapId}`,
+      workSessionId: event.workSessionId, schemaVersion: SCHEMA_VERSION,
+      source: { ...event.source, sourceSessionId: null, method: 'derived' },
+      quality: 'exact', severity: 'warning', containsSensitiveContent: false,
+    };
     this.scheduleFlush();
+    return false;
   }
 
   private dropRetry(retry: RetrySource, source: string, id: string, event: AdapterEvent): void {

@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CAPABILITY_KEYS, SCHEMA_VERSION } from '@aidash/contracts';
 import type {
   Adapter, AdapterBackfill, AdapterCapabilities, AdapterDetection, AdapterEvent, AdapterHealthPayload, AgentStatus,
-  ConnectionOptions, ConversationMessage, ConversationPage, EventPayloads, EventType, Id, Quality,
+  ConnectionOptions, ConversationMessage, ConversationPage, EventAdmission, EventPayloads, EventType, Id, Quality,
   RuntimeSession, Severity, UsagePayload,
 } from '@aidash/contracts';
 import { worktreeIdFor } from '../../git/worktreeId.js';
@@ -205,12 +205,13 @@ export class OpenCodeAdapter implements Adapter {
     CAPABILITY_KEYS.map((key) => [key, false]),
   ) as AdapterCapabilities;
 
-  private readonly listeners = new Set<(event: AdapterEvent) => void>();
+  private readonly listeners = new Set<(event: AdapterEvent, admission?: EventAdmission) => void>();
   private abort = new AbortController();
   private detachAbort: (() => void) | null = null;
   private loop: Promise<void> | null = null;
 
   private boundaryMs = 0;
+  private startupRead = false;
   private watermarkMs = 0;
   private sessionCursor: CursorState = { v: 1, t: 0, id: '' };
   private messageCursor: CursorState = { v: 1, t: 0, id: '' };
@@ -263,6 +264,7 @@ export class OpenCodeAdapter implements Adapter {
     this.messageCursor = this.sessionCursor;
     this.partCursor = this.sessionCursor;
     this.health = { status: 'connecting', lastEventAt: null };
+    this.startupRead = true;
     this.capabilities = Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])) as AdapterCapabilities;
 
     this.abort = new AbortController();
@@ -310,6 +312,7 @@ export class OpenCodeAdapter implements Adapter {
     this.projects.clear();
     this.connection = null;
     this.sourceVersion = null;
+    this.startupRead = false;
     this.health = { status: 'disconnected', lastEventAt: null };
   }
 
@@ -355,7 +358,7 @@ export class OpenCodeAdapter implements Adapter {
     return { events, nextCursor, hasMore: messages.length >= bounded || timedParts.length >= bounded };
   }
 
-  async subscribe(onEvent: (event: AdapterEvent) => void): Promise<() => void> {
+  async subscribe(onEvent: (event: AdapterEvent, admission?: EventAdmission) => void): Promise<() => void> {
     const reader = this.reader;
     const connection = this.connection;
     if (!reader || !connection) return () => undefined;
@@ -454,10 +457,13 @@ export class OpenCodeAdapter implements Adapter {
 
   private async runLoop(reader: OpenCodeReader, connection: ConnectionOptions): Promise<void> {
     let interval = this.activePollMs;
+    // The first scan re-reads session files at startup; admit it as backfill so a
+    // burst waits for queue space instead of tripping the live-overload guard.
+    let admission: EventAdmission | undefined = this.startupRead ? { backfill: true } : undefined;
     while (!this.abort.signal.aborted) {
       let produced = 0;
       try {
-        produced = await this.scanOnce(reader, connection);
+        produced = await this.scanOnce(reader, connection, admission);
         if (produced > 0) {
           this.health = { status: 'healthy', lastEventAt: this.health.lastEventAt };
           interval = this.activePollMs;
@@ -468,6 +474,7 @@ export class OpenCodeAdapter implements Adapter {
         interval = this.maxPollMs;
         this.health = { status: 'degraded', lastEventAt: this.health.lastEventAt, reason: 'OpenCode polling failed' };
       }
+      admission = undefined;
       try {
         await delay(interval, undefined, { signal: this.abort.signal });
       } catch {
@@ -476,7 +483,9 @@ export class OpenCodeAdapter implements Adapter {
     }
   }
 
-  private async scanOnce(reader: OpenCodeReader, connection: ConnectionOptions): Promise<number> {
+  private async scanOnce(
+    reader: OpenCodeReader, connection: ConnectionOptions, admission?: EventAdmission,
+  ): Promise<number> {
     this.refreshProjects(reader);
     const floor = Math.max(this.boundaryMs, this.watermarkMs - this.overlapMs);
     // Advance session rows independently of messages, even when the overlap is full.
@@ -494,7 +503,7 @@ export class OpenCodeAdapter implements Adapter {
     const overlappingParts = reader.listParts(floor, this.scanLimit);
 
     let produced = 0;
-    const emit = (event: AdapterEvent): void => { produced += this.deliver(event); };
+    const emit = (event: AdapterEvent): void => { produced += this.deliver(event, admission); };
     for (const row of [...sessions, ...recentSessions]) {
       if (this.abort.signal.aborted) return produced;
       this.processSession(row, reader.schema === 'v2', connection, emit);
@@ -863,13 +872,13 @@ export class OpenCodeAdapter implements Adapter {
     } as AdapterEvent;
   }
 
-  private deliver(event: AdapterEvent): number {
+  private deliver(event: AdapterEvent, admission?: EventAdmission): number {
     const observedAt = event.sourceTimestamp ?? new Date().toISOString();
     if (this.health.status !== 'degraded') this.health = { status: 'healthy', lastEventAt: observedAt };
     else this.health = { status: 'degraded', lastEventAt: observedAt, ...(this.health.reason ? { reason: this.health.reason } : {}) };
     for (const listener of [...this.listeners]) {
       try {
-        listener(event);
+        listener(event, admission);
       } catch {
         this.health = { status: 'degraded', lastEventAt: observedAt, reason: 'OpenCode event delivery failed' };
       }

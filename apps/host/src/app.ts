@@ -6,7 +6,7 @@ import websocket from '@fastify/websocket';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { CAPABILITY_KEYS, STREAM_PATH } from '@aidash/contracts';
 import type {
-  AdapterCapabilities, AdapterEvent, AdapterHealthPayload, Alert, Connection, DashboardSettings, Id,
+  AdapterCapabilities, AdapterEvent, AdapterHealthPayload, Alert, Connection, DashboardSettings, EventAdmission, Id,
   IntegrationDetectionView, MetricSample, StartWorkSessionRequest, ToolIntegration,
 } from '@aidash/contracts';
 import { AuthService, requireAuth } from './auth/AuthService.js';
@@ -237,11 +237,11 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     supervisor.onCommitted(event);
   });
 
-  function ingest(event: AdapterEvent): void {
+  function ingest(event: AdapterEvent, admission?: EventAdmission): void {
     // Any observed or synthetic event means the host is not idle; VACUUM must wait.
     lastActivityAt = Date.now();
     const overloaded = bus.overloadCount();
-    const [outcome] = bus.enqueueBatch([event]);
+    const [outcome] = bus.enqueueBatch([event], admission);
     if (outcome === 'overloaded' && bus.overloadCount() > overloaded) diagnostics.noteIngestionOverload();
   }
 
@@ -254,7 +254,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
 
   const supervisor = new IntegrationSupervisor(
     registry, integrationEnablement,
-    (event) => { if (integrationEnablement.acceptsEvent(event)) ingest(event); },
+    (event, admission) => { if (integrationEnablement.acceptsEvent(event)) ingest(event, admission); },
     (connectionId) => publishResolvedHealth(alerts.resolveAdapterHealth((id) => id === connectionId)),
   );
   const integrationGenerations = new Map<string, number>();

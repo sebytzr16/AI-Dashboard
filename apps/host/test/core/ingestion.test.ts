@@ -97,6 +97,24 @@ describe('event ingestion integrity', () => {
     expect(bus.statsSnapshot()).toMatchObject({ coalesced: 1, retried: 2, gap: 0 });
   });
 
+  it('buffers a startup backfill burst instead of rejecting it as an overload', () => {
+    const { bus, delivered } = inbox(128);
+    const events = Array.from({ length: 384 }, () => critical());
+    expect(bus.enqueueBatch(events, { backfill: true })).toEqual(Array(384).fill('accepted'));
+    for (let index = 0; index < 4; index++) bus.flush();
+    expect(bus.overloadCount()).toBe(0);
+    expect(delivered.map((event) => event.eventId)).toEqual(events.map((event) => event.eventId));
+  });
+
+  it('still reports a live flood beyond the queue limit as overloaded', () => {
+    const { bus, delivered } = inbox(8);
+    const events = Array.from({ length: 24 }, () => critical());
+    expect(bus.enqueueBatch(events)).toContain('overloaded');
+    for (let index = 0; index < 5; index++) bus.flush();
+    expect(bus.overloadCount()).toBeGreaterThan(0);
+    expect(delivered.map((event) => event.eventId)).toEqual(events.map((event) => event.eventId));
+  });
+
   it('does not let a critical event overtake a retained usage delta from its source', () => {
     const { bus, delivered } = inbox(2);
     const usage = () => adapterEvent('metric.usage', {

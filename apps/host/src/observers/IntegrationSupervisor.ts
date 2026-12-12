@@ -1,4 +1,4 @@
-import type { Adapter, AdapterEvent } from '@aidash/contracts';
+import type { Adapter, AdapterEvent, EventAdmission } from '@aidash/contracts';
 import type { AdapterRegistry } from '../adapters/registry.js';
 import type { IntegrationEnablement } from './IntegrationEnablement.js';
 
@@ -31,7 +31,7 @@ export class IntegrationSupervisor {
   constructor(
     private readonly registry: AdapterRegistry,
     private readonly enablement: IntegrationEnablement,
-    private readonly onEvent: (event: AdapterEvent) => void,
+    private readonly onEvent: (event: AdapterEvent, admission?: EventAdmission) => void,
     private readonly onStop?: (connectionId: string) => void,
   ) {}
 
@@ -77,8 +77,8 @@ export class IntegrationSupervisor {
         });
         controller.signal.throwIfAborted();
         supervision.adapter = adapter;
-        return await adapter.subscribe((event) => {
-          if (accepting && !controller.signal.aborted) this.onEvent(event);
+        return await adapter.subscribe((event, admission) => {
+          if (accepting && !controller.signal.aborted) this.onEvent(event, admission);
         });
       } catch (error) {
         accepting = false;
