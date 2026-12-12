@@ -5,7 +5,7 @@ import { isIPv4, isIPv6 } from 'node:net';
 import { networkInterfaces, platform } from 'node:os';
 import { join } from 'node:path';
 
-const VIRTUAL_INTERFACE_NAME = /nordlynx|openvpn|tap|tun|wireguard|wintun|vethernet|virtualbox|vmware|hyper-v|loopback|local area connection|bluetooth|wsl|docker|tailscale|zerotier|wi-fi direct|netextender|globalprotect|^(?:br-|virbr|zt|wg|ppp|vboxnet|vmnet|lxdbr|cni|feth|utun)/i;
+const VIRTUAL_INTERFACE_NAME = /nordlynx|openvpn|tap|tun|wireguard|wintun|vethernet|virtualbox|vmware|hyper-v|loopback|local area connection\*|bluetooth|wsl|docker|tailscale|zerotier|wi-fi direct|netextender|globalprotect|^(?:br-|virbr|zt|wg|ppp|vboxnet|vmnet|lxdbr|cni|feth|utun)/i;
 const WI_FI_INTERFACE_NAME = /^(?:wi[- ]?fi\b|wlan|en0$)/i;
 const ETHERNET_INTERFACE_NAME = /^(?:ethernet\b|eth|en)/i;
 const TAILSCALE_ULA_PREFIX = /^fd7a:115c:a1e0:/i;
@@ -25,13 +25,27 @@ export interface LanInterface {
   virtual: boolean;
 }
 
-/** Private, non-internal interface addresses. */
-export function listLanInterfaces(): LanInterface[] {
+/** One OS enumeration with adapter presence kept separate from eligible addresses. */
+export interface LanInterfaceSnapshot {
+  /** Every adapter the OS reports, including ones with no private address right now. */
+  names: ReadonlySet<string>;
+  interfaces: LanInterface[];
+}
+
+/**
+ * Enumerate private interface addresses plus the raw adapter names. Passing
+ * `classifyVirtual: false` keeps the Linux sysfs probe out of the 10 s watcher
+ * path, where the OS adapter list is enough to follow a selected interface.
+ */
+export function lanInterfaceSnapshot(options: { classifyVirtual?: boolean } = {}): LanInterfaceSnapshot {
   const os = platform();
+  const raw = networkInterfaces();
+  const names = new Set(Object.keys(raw));
+  const classifyVirtual = options.classifyVirtual ?? true;
   const result: LanInterface[] = [];
-  for (const [name, entries] of Object.entries(networkInterfaces())) {
+  for (const [name, entries] of Object.entries(raw)) {
     const virtual = VIRTUAL_INTERFACE_NAME.test(name) ||
-      (os === 'linux' && existsSync(join('/sys/devices/virtual/net', name)));
+      (classifyVirtual && os === 'linux' && existsSync(join('/sys/devices/virtual/net', name)));
     for (const entry of entries ?? []) {
       if (entry.internal || !isLanAddress(entry.address)) continue;
       result.push({
@@ -46,7 +60,12 @@ export function listLanInterfaces(): LanInterface[] {
       });
     }
   }
-  return result;
+  return { names, interfaces: result };
+}
+
+/** Private, non-internal interface addresses. */
+export function listLanInterfaces(): LanInterface[] {
+  return lanInterfaceSnapshot().interfaces;
 }
 
 /**
@@ -61,7 +80,13 @@ export function ipv4AddressForInterface(
 ): string | null {
   const matching = interfaces.filter((entry) => entry.name === name && entry.family === 'IPv4');
   if (preferred !== null && matching.some(({ address }) => address === preferred)) return preferred;
-  return matching[0]?.address ?? null;
+  // Reordering OS records must not change which replacement address is chosen.
+  const [replacement] = [...matching].sort((left, right) => ipv4Value(left.address) - ipv4Value(right.address));
+  return replacement?.address ?? null;
+}
+
+function ipv4Value(address: string): number {
+  return address.split('.').reduce((value, octet) => value * 256 + Number(octet), 0);
 }
 
 /** Current IPv4 of one interface; null when it has no private IPv4. */

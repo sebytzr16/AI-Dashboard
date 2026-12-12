@@ -9,9 +9,9 @@ import { NotificationsCard } from '../../src/screens/settings/cards/Notification
 import { PairedDeviceRow, WifiCard } from '../../src/screens/settings/cards/WifiCard';
 import {
   IDLE_REVOKE_FLOW, applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary,
-  confirmRevoke, listenerAddress, listenerChip, maxStorageOptions, needsLanTroubleshooting, nextWizardStep,
-  previousWizardStep, reduceRevokeFlow, requestRevoke, requiresCaptureConfirmation, shouldAutoOpenSetup,
-  thresholdPatch, wizardProgress, workSessionStatusLabel,
+  confirmRevoke, listenerAddress, listenerChip, maxStorageOptions, mergeNetworkSnapshot, needsLanTroubleshooting,
+  nextWizardStep, previousWizardStep, reduceRevokeFlow, requestRevoke, requiresCaptureConfirmation,
+  shouldAutoOpenSetup, thresholdPatch, wizardProgress, workSessionStatusLabel,
 } from '../../src/screens/settings/logic';
 import { rebaseSettingsPatch } from '../../src/screens/settings/useSettingsSave';
 import {
@@ -305,6 +305,55 @@ describe('LAN listener truth', () => {
     expect(html).not.toContain('The tablet may not reach this computer');
   });
 
+  it('renders Unknown when a supported Windows host returns an empty profile list', () => {
+    const html = renderWifi([loopback, lan('listening', '192.168.1.42', null)], []);
+    expect(html).toContain('Network profile: Wi-Fi — Unknown');
+  });
+
+  it('does not claim Unknown when the host cannot report network profiles', () => {
+    // A host that omits the field is unsupported, distinct from Windows returning [].
+    const html = renderToStaticMarkup(
+      <WifiCard
+        settings={{
+          ...settingsFixture,
+          lanEnabled: true,
+          lanInterface: 'Wi-Fi',
+          lanInterfaces: [{ name: 'Wi-Fi', address: '192.168.1.42', family: 'IPv4' }],
+          listeners: [loopback, lan('listening', '192.168.1.42', null)],
+        }}
+        hostname="127.0.0.1"
+        onSaved={noop}
+      />,
+    );
+    expect(html).toContain('http://192.168.1.42:4317');
+    expect(html).not.toContain('Network profile');
+    expect(html).not.toContain('— Unknown');
+  });
+
+  it('keeps the attempted interface profile when an Automatic bind fails', () => {
+    const failedAutomatic: ListenerStatus = {
+      kind: 'lan', address: '192.168.1.42', port: 4317, protocol: 'http', state: 'failed',
+      error: 'EADDRINUSE', savedInterface: null, appliedInterface: null, appliedAddress: null,
+      lastAddressChange: null,
+    };
+    const html = renderToStaticMarkup(
+      <WifiCard
+        settings={{
+          ...settingsFixture,
+          lanEnabled: true,
+          lanInterface: null,
+          lanInterfaces: [{ name: 'Wi-Fi', address: '192.168.1.42', family: 'IPv4' }],
+          listeners: [loopback, failedAutomatic],
+          networkProfiles: [{ interfaceAlias: 'Wi-Fi', category: 'Public' }],
+        }}
+        hostname="127.0.0.1"
+        onSaved={noop}
+      />,
+    );
+    expect(html).toContain('Network profile: Wi-Fi — Public');
+    expect(html).toContain('The tablet may not reach this computer');
+  });
+
   it('does not show troubleshooting for a listening Private network', () => {
     expect(needsLanTroubleshooting(false, lan('failed', null, 'EADDRNOTAVAIL'), publicProfile)).toBe(false);
     expect(needsLanTroubleshooting(true, undefined, publicProfile)).toBe(false);
@@ -479,6 +528,24 @@ describe('settings save merging', () => {
   it('passes scalar patches through unchanged', () => {
     const rebased = rebaseSettingsPatch(settingsFixture, settingsFixture, { privacyMode: true });
     expect(rebased).toEqual({ privacyMode: true });
+  });
+
+  it('merges a stale listener refresh without rolling back saved choices', () => {
+    const latest = { ...settingsFixture, lanEnabled: false, lanInterface: 'Ethernet' };
+    const refreshed = {
+      ...settingsFixture,
+      lanEnabled: true,
+      lanInterface: null,
+      lanLastAddress: '192.168.1.43',
+      listeners: [],
+      networkProfiles: [],
+    };
+    const merged = mergeNetworkSnapshot(latest, refreshed);
+    expect(merged.lanEnabled).toBe(false);
+    expect(merged.lanInterface).toBe('Ethernet');
+    expect(merged.listeners).toBe(refreshed.listeners);
+    expect(merged.networkProfiles).toEqual([]);
+    expect(merged.lanLastAddress).toBe('192.168.1.43');
   });
 });
 

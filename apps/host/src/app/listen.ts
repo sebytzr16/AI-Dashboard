@@ -13,6 +13,7 @@ export function createHostListeners(app: FastifyInstance, lan: LanListener) {
   let target: LanTarget = { enabled: false, savedInterface: null, watchInterface: null, address: null };
   let loopbackState: LanListenerState = 'off';
   let loopbackError: string | null = null;
+  let requestedPort: number | null = null;
   function track(socket: Socket): void {
     if (closing) {
       socket.destroy();
@@ -22,10 +23,17 @@ export function createHostListeners(app: FastifyInstance, lan: LanListener) {
     socket.once('close', () => sockets.delete(socket));
   }
   app.server.on('connection', track);
+  // The underlying socket state, not the last successful listen(), is the truth.
+  app.server.on('close', () => {
+    loopbackState = 'off';
+    loopbackError = null;
+  });
 
   function loopbackStatus(): ListenerStatus {
     const listening = app.server.address();
-    const port = typeof listening === 'object' && listening !== null ? listening.port : null;
+    const port = typeof listening === 'object' && listening !== null
+      ? listening.port
+      : loopbackState === 'failed' && requestedPort !== null && requestedPort > 0 ? requestedPort : null;
     return {
       kind: 'loopback',
       address: DEFAULT_BIND_ADDRESS,
@@ -48,6 +56,7 @@ export function createHostListeners(app: FastifyInstance, lan: LanListener) {
       return [loopbackStatus(), lan.status()];
     },
     async listen(port: number): Promise<string> {
+      requestedPort = port > 0 ? port : null;
       let address: string;
       try {
         address = await app.listen({ host: DEFAULT_BIND_ADDRESS, port });

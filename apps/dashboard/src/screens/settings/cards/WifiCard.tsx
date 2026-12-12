@@ -1,12 +1,12 @@
 import { QrCode, WifiOff } from 'lucide-react';
-import { useEffect, useReducer, useRef, useState } from 'react';
-import type { PairedDeviceSummary, SettingsResponse } from '@aidash/contracts';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import type { PairedDeviceSummary, SettingsResponse, UpdateSettingsRequest } from '@aidash/contracts';
 import { ConfirmDialog, Panel, StatusChip, Tag, formatRelativeAge } from '../../../components/ui';
 import { beginPairing, loadPairedDevices, loadSettings, revokePairedDevice } from '../api';
 import {
   CONNECTION_NOTICE, IDLE_REVOKE_FLOW, LAN_STATUS_REFRESH_MS, PAIRING_QR_TARGET_PX, confirmRevoke, deviceCountLabel,
-  errorText, formatCountdown, formatTimestamp, isHostDevice, listenerAddress, listenerChip, needsLanTroubleshooting,
-  pairingQrWidth, reduceRevokeFlow, remainingSeconds, renderPairingQr, requestRevoke,
+  errorText, formatCountdown, formatTimestamp, isHostDevice, listenerAddress, listenerChip, mergeNetworkSnapshot,
+  needsLanTroubleshooting, pairingQrWidth, reduceRevokeFlow, remainingSeconds, renderPairingQr, requestRevoke,
 } from '../logic';
 import { useNow } from '../useNow';
 import { useSettingsSave } from '../useSettingsSave';
@@ -83,8 +83,18 @@ export function PairingQr({ url, svg, availableWidth = PAIRING_QR_TARGET_PX }: P
 }
 
 export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardProps) {
-  const { savingKey, error, save } = useSettingsSave(settings, onSaved);
+  const { savingKey, error, save: saveConfirmed } = useSettingsSave(settings, onSaved);
   const refreshSettings = onRefreshed ?? onSaved;
+  // The newest settings document, so a delayed poll merges into it instead of
+  // replacing a value the user just saved.
+  const latestSettings = useRef(settings);
+  latestSettings.current = settings;
+  const saveEpoch = useRef(0);
+  const save = useCallback((key: string, patch: UpdateSettingsRequest) => {
+    // A poll already in flight when a save starts is stale; discard its response.
+    saveEpoch.current += 1;
+    return saveConfirmed(key, patch);
+  }, [saveConfirmed]);
   const host = isHostDevice(hostname);
   const [devices, setDevices] = useState<readonly PairedDeviceSummary[] | null>(null);
   const [devicesError, setDevicesError] = useState<string | null>(null);
@@ -131,22 +141,35 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
   }, [host, devicesTick]);
 
   // The host rebinds LAN after a DHCP change; follow it without a save or reload.
+  // Keep polling while LAN is saved on or any LAN listener survives: a listener that
+  // is failed or between binds still represents a socket that may recover, and one
+  // left over from a previous setting remains active until the host restarts.
+  const lanListenerAlive = settings.listeners?.some((listener) =>
+    listener.kind === 'lan' && listener.state !== 'off') ?? false;
+  const lanPolling = settings.lanEnabled || settings.restartRequired === true || lanListenerAlive;
   useEffect(() => {
-    if (!settings.lanEnabled) return;
+    if (!lanPolling) return;
     let cancelled = false;
+    let inFlight = false;
     const timer = setInterval(() => {
+      // One poll at a time; the next tick waits for this request to settle.
+      if (inFlight) return;
+      const epoch = saveEpoch.current;
+      inFlight = true;
       // A transient failure keeps the last confirmed listener state; the next tick retries.
       loadSettings()
         .then((next) => {
-          if (!cancelled) refreshSettings(next);
+          if (cancelled || epoch !== saveEpoch.current) return;
+          refreshSettings(mergeNetworkSnapshot(latestSettings.current, next));
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => { inFlight = false; });
     }, LAN_STATUS_REFRESH_MS);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [settings.lanEnabled, refreshSettings]);
+  }, [lanPolling, refreshSettings]);
 
   async function startPairing(): Promise<void> {
     setPairingBusy(true);
@@ -212,17 +235,24 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
   const appliedInterface = lanListener?.appliedInterface
     ?? settings.lanInterfaces.find(({ address }) => address === lanListener?.appliedAddress)?.name
     ?? null;
-  const profileInterface = appliedInterface ?? selectedInterface;
+  // A failed bind still names the adapter it attempted, so its profile stays visible.
+  const attemptedInterface = lanListener?.appliedInterface
+    ?? settings.lanInterfaces.find(({ address }) => address === lanListener?.address)?.name
+    ?? null;
+  const profileInterface = appliedInterface ?? selectedInterface ?? attemptedInterface;
   const networkProfile = profileInterface === null
     ? undefined
     : settings.networkProfiles?.find(({ interfaceAlias }) => interfaceAlias === profileInterface);
-  const hasProfiles = (settings.networkProfiles?.length ?? 0) > 0;
+  // An empty Windows profile list still means the host can answer: render Unknown.
+  const profilesAvailable = settings.networkProfiles !== undefined;
   const profileLabel = profileInterface === null
     ? null
     : networkProfile
       ? `${networkProfile.interfaceAlias} — ${networkProfile.category}`
       : `${profileInterface} — Unknown`;
-  const showTroubleshooting = needsLanTroubleshooting(settings.lanEnabled, lanListener, networkProfile);
+  // Troubleshooting follows the socket actually serving LAN, not the saved toggle.
+  const lanServing = settings.lanEnabled || lanListener?.state === 'listening';
+  const showTroubleshooting = needsLanTroubleshooting(lanServing, lanListener, networkProfile);
   const interfaceChoices = settings.lanInterfaces.filter((entry, index, all) =>
     all.findIndex(({ name }) => name === entry.name) === index);
 
@@ -308,7 +338,7 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
                 {`LAN address changed automatically at ${formatTimestamp(lanListener.lastAddressChange)}.`}
               </span>
             ) : null}
-            {hasProfiles && profileLabel ? (
+            {profilesAvailable && profileLabel ? (
               <span className="settings-row-help">{`Network profile: ${profileLabel}`}</span>
             ) : null}
           </div>

@@ -2,7 +2,10 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces, platform } from 'node:os';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { isLanAddress, listLanInterfaces, primaryLanAddress, sortLanInterfacesForPicker } from '../../src/settings/LanInterfaces.js';
+import {
+  ipv4AddressForInterface, isLanAddress, lanInterfaceSnapshot, listLanInterfaces, primaryLanAddress,
+  sortLanInterfacesForPicker,
+} from '../../src/settings/LanInterfaces.js';
 
 const { routeCommand } = vi.hoisted(() => ({
   routeCommand: vi.fn<(file: string, args: string[], options: unknown) => Promise<string>>(),
@@ -256,5 +259,45 @@ describe('private LAN addresses', () => {
 
     expect(await primaryLanAddress()).toBe('192.168.1.10');
     expect(await primaryLanAddress()).toBe('192.168.1.10');
+  });
+
+  it('treats only Local Area Connection* adapters as virtual', () => {
+    vi.mocked(platform).mockReturnValue('win32');
+    vi.mocked(networkInterfaces).mockReturnValue({
+      'Local Area Connection': [ipv4('192.168.1.10')],
+      'Local Area Connection 2': [ipv4('192.168.1.11')],
+      'Local Area Connection* 12': [ipv4('192.168.2.1')],
+    });
+
+    const entries = listLanInterfaces();
+    expect(entries.find(({ name }) => name === 'Local Area Connection')).toMatchObject({ virtual: false });
+    expect(entries.find(({ name }) => name === 'Local Area Connection 2')).toMatchObject({ virtual: false });
+    expect(entries.find(({ name }) => name === 'Local Area Connection* 12')).toMatchObject({ virtual: true });
+  });
+
+  it('keeps raw adapter presence when an interface only has a link-local address', () => {
+    vi.mocked(platform).mockReturnValue('linux');
+    vi.mocked(networkInterfaces).mockReturnValue({
+      wlan0: [ipv4('169.254.10.20')],
+      eth0: [ipv4('192.168.1.10')],
+    });
+
+    const snapshot = lanInterfaceSnapshot({ classifyVirtual: false });
+    expect(snapshot.names.has('wlan0')).toBe(true);
+    expect(snapshot.interfaces.map(({ name }) => name)).toEqual(['eth0']);
+    // The watcher path must not perform the Linux sysfs probe per adapter.
+    expect(existsSync).not.toHaveBeenCalled();
+  });
+
+  it('keeps the preferred IPv4 and chooses a stable replacement when it disappears', () => {
+    const wifi = (addresses: readonly string[]) =>
+      addresses.map((address) => ({ ...ipv4(address), name: 'Wi-Fi', virtual: false }));
+    expect(ipv4AddressForInterface('Wi-Fi', wifi(['192.168.1.30', '192.168.1.20']), '192.168.1.20'))
+      .toBe('192.168.1.20');
+    // Order of the OS records must not pick the replacement.
+    expect(ipv4AddressForInterface('Wi-Fi', wifi(['192.168.1.30', '192.168.1.20']), '192.168.1.99'))
+      .toBe('192.168.1.20');
+    expect(ipv4AddressForInterface('Wi-Fi', wifi(['192.168.1.20', '192.168.1.30']), '192.168.1.99'))
+      .toBe('192.168.1.20');
   });
 });

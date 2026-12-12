@@ -3,8 +3,12 @@ import { platform } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import type { NetworkCategory, NetworkProfile } from '@aidash/contracts';
 
-/** A read-only Windows query; it never touches the network or changes state. */
-export const PROFILE_COMMAND = 'Get-NetConnectionProfile | Select-Object InterfaceAlias,NetworkCategory | ConvertTo-Json';
+/**
+ * A read-only Windows query; it never touches the network or changes state.
+ * The console output encoding is forced to UTF-8 so non-ASCII interface aliases
+ * survive the pipe and still match the adapter names in Settings.
+ */
+export const PROFILE_COMMAND = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-NetConnectionProfile | Select-Object InterfaceAlias,NetworkCategory | ConvertTo-Json';
 export const PROFILE_TIMEOUT_MS = 3_000;
 export const PROFILE_TTL_MS = 60_000;
 
@@ -70,10 +74,14 @@ function queryProfiles(): Promise<readonly NetworkProfile[]> {
   });
 }
 
-/** Windows network categories, cached for 60 s; resolves [] on any failure. */
-export function readNetworkProfiles(): Promise<readonly NetworkProfile[]> {
+/**
+ * Windows network categories, cached for 60 s. Resolves [] on a failed query and
+ * undefined on a platform that cannot report them, so the settings field is omitted
+ * instead of being mistaken for "supported but empty".
+ */
+export function readNetworkProfiles(): Promise<readonly NetworkProfile[] | undefined> {
   try {
-    if (platform() !== 'win32') return Promise.resolve([]);
+    if (platform() !== 'win32') return Promise.resolve(undefined);
     // A monotonic clock: forwarding the wall clock must not shorten the cache.
     const now = performance.now();
     if (cache !== undefined && now < cache.expiresAt) return cache.value;

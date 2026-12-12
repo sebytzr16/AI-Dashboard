@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import type { Server } from 'node:http';
 import { createConnection, createServer as createTcpServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,29 @@ let dataDir: string;
 let settings: SettingsService;
 const sockets = new Set<WebSocket>();
 
+interface FakeLanServer extends EventEmitter {
+  listening: boolean;
+  listen(options: { host: string; port: number }): FakeLanServer;
+  close(callback?: () => void): FakeLanServer;
+}
+
+/** A LAN socket that reports listening without owning a real private address. */
+function createFakeLanServer(): Server {
+  const server = new EventEmitter() as FakeLanServer;
+  server.listening = false;
+  server.listen = () => {
+    server.listening = true;
+    server.emit('listening');
+    return server;
+  };
+  server.close = (callback) => {
+    server.listening = false;
+    callback?.();
+    return server;
+  };
+  return server as unknown as Server;
+}
+
 vi.mock('../src/settings/LanInterfaces.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/settings/LanInterfaces.js')>(),
   primaryLanAddress: vi.fn(async (): Promise<string | null> => LAN_ADDRESS),
@@ -35,8 +59,12 @@ beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'aidash-app-'));
   settings = new SettingsService({ dataDir });
   await settings.update({ lanEnabled: true, lanInterface: LAN_ADDRESS });
-  app = await buildApp({ allowedOrigins: [allowedOrigin], mode: 'demo', demoScenario: 'solo', settings, dataDir });
-  base = await app.listen({ host: '127.0.0.1', port: 0 });
+  app = await buildApp({
+    allowedOrigins: [allowedOrigin], mode: 'demo', demoScenario: 'solo', settings, dataDir,
+    port: 0, bindAddress: LAN_ADDRESS, createLanListener: createFakeLanServer,
+  });
+  // Start the LAN listener too: pairing only advertises a confirmed listening socket.
+  base = await app.listenHost();
 });
 
 afterEach(async () => {
@@ -466,18 +494,40 @@ it.each([false, true])('gates Vite origins on dev=%s and refuses pairing without
   }
 });
 
+it('does not advertise a startup LAN candidate before the LAN socket binds', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'aidash-lan-prebind-'));
+  const host = await buildApp({ mode: 'demo', dataDir: directory, bindAddress: LAN_ADDRESS });
+  try {
+    // The candidate is assigned to an interface but not yet listening.
+    expect((await host.inject('/api/v1/capabilities')).json()).toMatchObject({ lan: false });
+    const begin = await host.inject({ method: 'POST', url: '/api/v1/pair/begin', payload: {} });
+    expect(begin.statusCode).toBe(409);
+    expect(begin.json()).toMatchObject({ code: 'lan_unavailable' });
+    expect(begin.json()).not.toHaveProperty('pairingUrl');
+  } finally {
+    await host.close();
+    removeDataDir(directory);
+  }
+});
+
 it('validates the configured LAN Host header', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'aidash-lan-host-'));
   const lanSettings = new SettingsService({ dataDir: directory });
   let host: Awaited<ReturnType<typeof buildApp>> | undefined;
   try {
     await lanSettings.update({ lanEnabled: true, lanInterface: LAN_ADDRESS });
-    host = await buildApp({ mode: 'demo', dataDir: directory, settings: lanSettings });
+    host = await buildApp({
+      mode: 'demo', dataDir: directory, settings: lanSettings,
+      port: 0, bindAddress: LAN_ADDRESS, createLanListener: createFakeLanServer,
+    });
+    // Host validation follows the confirmed listening socket, so start it first.
+    const base = await host.listenHost();
+    const port = new URL(base).port;
     const request = { url: '/api/v1/health', remoteAddress: LAN_CLIENT };
-    const allowed = await host.inject({ ...request, headers: { host: `${formatUrlHost(LAN_ADDRESS)}:4317` } });
+    const allowed = await host.inject({ ...request, headers: { host: `${formatUrlHost(LAN_ADDRESS)}:${port}` } });
     expect(allowed.statusCode).toBe(200);
     expect(Object.keys(allowed.json()).sort()).toEqual(['schemaVersion', 'status', 'version']);
-    for (const rejectedHost of ['127.0.0.1:4317', `${formatUrlHost(LAN_CLIENT)}:4317`]) {
+    for (const rejectedHost of [`127.0.0.1:${port}`, `${formatUrlHost(LAN_CLIENT)}:${port}`]) {
       const rejected = await host.inject({ ...request, headers: { host: rejectedHost } });
       expect(rejected.statusCode).toBe(403);
     }
