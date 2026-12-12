@@ -71,7 +71,7 @@ export function originMatchesHost(origin: string, host: ParsedHost): boolean {
   return normalizeOrigin(origin) === serializeOrigin(host);
 }
 
-function serializeOrigin(host: ParsedHost): string {
+export function serializeOrigin(host: ParsedHost): string {
   const port = host.port === (host.protocol === 'https:' ? 443 : 80) ? '' : `:${host.port}`;
   return `${host.protocol}//${formatUrlHost(host.hostname)}${port}`;
 }

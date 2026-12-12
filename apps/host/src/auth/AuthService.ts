@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type {
@@ -37,6 +38,7 @@ export interface AuthServiceOptions {
   allowLoopbackWithoutToken?: () => boolean;
   /** Address advertised for pairing; must be the LAN interface the host binds to. */
   lanAddress?: () => string | null;
+  lanProtocol?: () => 'http' | 'https';
   /** Invalidate streams immediately after a credential change is committed. */
   onDeviceInvalidated?: (deviceId: Id) => void;
   /** Clock override for tests. */
@@ -55,6 +57,8 @@ interface Invitation {
   expiresAtMs: number;
   failedCodes: number;
   reservedAtMs: number | null;
+  usbOrigin: string | null;
+  pending?: { device: StoredDevice; deviceToken: string };
 }
 
 const admittedContexts = new WeakMap<FastifyRequest, AuthContext>();
@@ -69,6 +73,19 @@ interface StoredDevice {
   tokenDigest: string;
   createdAt: Timestamp;
   lastSeen: Timestamp | null;
+  model: string | null;
+  lastAddress: string | null;
+}
+
+interface Handoff {
+  deviceId: string;
+  tokenDigest: string;
+  code: string;
+  codeDigest: string;
+  source: string;
+  origin: string;
+  expires: number;
+  replacement: string | null;
 }
 
 interface DevicesFile {
@@ -87,6 +104,7 @@ const MAX_INVITATION_FAILURES = 3;
 const AUTH_FAILURE_LIMIT = 10;
 const AUTH_FAILURE_WINDOW_MS = 60_000;
 const LAST_SEEN_PERSIST_MS = 5_000;
+const HANDOFF_TTL_MS = 45_000;
 const SECRET_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const DIGEST_HEX_PATTERN = /^[0-9a-f]{64}$/;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -106,6 +124,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function validText(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= maxLength &&
     !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function deviceModel(userAgent?: string, modelHint?: string): string | null {
+  const hint = /^"([^"]*)"$/.exec(modelHint ?? '')?.[1];
+  const android = /\bAndroid [^;()]+;\s*([^;()]+?)\s+Build\//i.exec(userAgent ?? '')?.[1];
+  const model = hint || android;
+  return typeof model === 'string' && validText(model, 64) && model !== 'K' ? model.trim() : null;
+}
+
+function observedAddress(address: string | undefined): string | null {
+  const normalized = normalizeRemoteAddress(address);
+  return isIP(normalized) ? normalized : null;
 }
 
 
@@ -128,7 +158,11 @@ export class AuthService {
   private pairingWindowEndsAt = Number.NEGATIVE_INFINITY;
   private pairingAttempts = 0;
   private readonly failureLimiter: SlidingWindowLimiter;
+  private readonly handoffLimiter: SlidingWindowLimiter;
+  private readonly handoffDeviceLimiter: SlidingWindowLimiter;
   private readonly invitations = new Map<string, Invitation>();
+  private readonly pairedInvitations = new Map<string, { deviceId: string; expires: number }>();
+  private readonly handoffs = new Map<string, Handoff>();
   private devices = new Map<string, StoredDevice>();
   private mutationChain: Promise<void> = Promise.resolve();
   private lastSeenTimer: NodeJS.Timeout | undefined;
@@ -146,6 +180,8 @@ export class AuthService {
     this.now = options.now ?? Date.now;
     this.pairingLimiter = new SlidingWindowLimiter(PAIRING_LIMIT, PAIRING_WINDOW_MS, 1024, this.now);
     this.failureLimiter = new SlidingWindowLimiter(AUTH_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_MS, 1024, this.now);
+    this.handoffLimiter = new SlidingWindowLimiter(PAIRING_LIMIT, PAIRING_WINDOW_MS, 1024, this.now);
+    this.handoffDeviceLimiter = new SlidingWindowLimiter(12, PAIRING_WINDOW_MS, this.maxDevices * 3, this.now);
     const dataDir = resolveDataDir(options.dataDir);
     this.filePath = join(dataDir, 'devices.json');
     this.devices = this.loadDevices();
@@ -163,6 +199,16 @@ export class AuthService {
    * enforced here as defense in depth and again in the route.
    */
   async begin(request: PairBeginRequest = {}, remoteAddress?: string): Promise<PairBeginResponse> {
+    const { pairingUrl, secret, ...invitation } = this.createInvitation(request, remoteAddress);
+    return { ...invitation, pairingUrl: `${pairingUrl}#${secret}` };
+  }
+
+  beginUsb(remoteAddress?: string): PairBeginResponse & { secret: string } {
+    return this.createInvitation({}, remoteAddress, true);
+  }
+
+  private createInvitation(request: PairBeginRequest, remoteAddress?: string, usb = false):
+    PairBeginResponse & { secret: string } {
     if (remoteAddress !== undefined && !isLoopbackAddress(remoteAddress)) {
       throw new AuthError('loopback_only', 403, 'Pairing may only be started from the host');
     }
@@ -183,18 +229,19 @@ export class AuthService {
     const secret = randomBytes(16).toString('base64url');
     const digestHex = sha256Hex(secret);
     const expiresAtMs = now + this.invitationTtlMs;
+    const configuredPort = this.options.port;
+    const port = typeof configuredPort === 'function' ? configuredPort() : configuredPort ?? 4317;
+    const origin = `${this.options.lanProtocol?.() ?? 'http'}://${formatUrlHost(lanAddress)}:${port}`;
     const invitation: Invitation = {
       confirmationCode: randomInt(0, 1_000_000).toString().padStart(6, '0'),
       expiresAtMs,
       failedCodes: 0,
       reservedAtMs: null,
+      usbOrigin: usb ? origin : null,
     };
     this.invitations.set(digestHex, invitation);
-    const configuredPort = this.options.port;
-    const port = typeof configuredPort === 'function' ? configuredPort() : configuredPort ?? 4317;
-    // The secret travels only in the fragment; fragments are never sent to servers or logged.
-    const pairingUrl = `http://${formatUrlHost(lanAddress)}:${port}/pair#${secret}`;
-    return { code: invitation.confirmationCode, pairingUrl, expiresAt: new Date(expiresAtMs).toISOString() };
+    const pairingUrl = `${origin}/pair`;
+    return { code: invitation.confirmationCode, secret, pairingUrl, expiresAt: new Date(expiresAtMs).toISOString() };
   }
 
   /**
@@ -202,7 +249,8 @@ export class AuthService {
    * URL fragment secret from the QR code; it is compared through its SHA-256
    * digest. A reservation excludes concurrent replays during persistence.
    */
-  async complete(request: CompletePairingInput, remoteAddress: string): Promise<PairCompleteResponse> {
+  async complete(request: CompletePairingInput, remoteAddress: string,
+    userAgent?: string, modelHint?: string, tabletOrigin?: string): Promise<PairCompleteResponse> {
     if (!this.consumePairingAttempt(remoteAddress)) {
       throw new AuthError('rate_limited', 429, 'Too many pairing attempts; try again later');
     }
@@ -219,7 +267,8 @@ export class AuthService {
     // or retained; the lookup is a hash-table hit, not a byte comparison oracle.
     const invitation = this.invitations.get(digestHex);
     const now = this.now();
-    if (invitation === undefined || invitation.reservedAtMs !== null || now >= invitation.expiresAtMs) {
+    if (invitation === undefined || invitation.reservedAtMs !== null || now >= invitation.expiresAtMs ||
+        (invitation.usbOrigin !== null && invitation.usbOrigin !== tabletOrigin)) {
       throw new AuthError('invalid_invitation', 400, 'Pairing invitation is invalid');
     }
     if (!/^\d{6}$/.test(request.confirmationCode) ||
@@ -235,7 +284,14 @@ export class AuthService {
       tokenDigest: sha256Hex(deviceToken),
       createdAt: new Date(now).toISOString(),
       lastSeen: new Date(now).toISOString(),
+      model: deviceModel(userAgent, modelHint),
+      lastAddress: observedAddress(remoteAddress),
     };
+    if (invitation.usbOrigin) {
+      invitation.pending ??= { device, deviceToken };
+      return { deviceId: invitation.pending.device.deviceId, deviceToken: invitation.pending.deviceToken,
+        confirmationRequired: true };
+    }
     invitation.reservedAtMs = now;
     try {
       return await this.mutate(async () => {
@@ -250,13 +306,100 @@ export class AuthService {
         next.set(device.deviceId, device);
         await this.writeDevices(next);
         this.devices = next;
-        this.invitations.delete(digestHex);
+        this.recordPairedInvitation(digestHex, device.deviceId, now);
         return { deviceId: device.deviceId, deviceToken };
       });
     } catch (error) {
       invitation.reservedAtMs = null;
       throw error;
     }
+  }
+
+  private recordPairedInvitation(digest: string, deviceId: string, now: number): void {
+    this.invitations.delete(digest);
+    if (this.pairedInvitations.size >= this.maxDevices) {
+      const oldest = this.pairedInvitations.keys().next().value;
+      if (oldest !== undefined) this.pairedInvitations.delete(oldest);
+    }
+    this.pairedInvitations.set(digest, { deviceId, expires: now + 180_000 });
+  }
+
+  pairedInvitation(digest: string): string | null {
+    const receipt = this.pairedInvitations.get(digest);
+    return receipt && receipt.expires > this.now() && this.devices.has(receipt.deviceId)
+      ? receipt.deviceId : null;
+  }
+
+  private checkHandoffProof(address: string, action: string, device?: StoredDevice): void {
+    const allowed = device
+      ? this.handoffDeviceLimiter.consume(`${action}:${device.deviceId}`)
+      : this.handoffLimiter.consume(`${action}:${normalizeRemoteAddress(address)}`);
+    if (!allowed) throw new AuthError('rate_limited', 429, 'Too many handoff attempts');
+    if (!device) throw new AuthError('unauthorized', 401, 'Authentication required');
+  }
+
+  offerHandoff(token: string | null, origin: string, source: string, address: string): Promise<{ code: string }> {
+    return this.mutate(async () => {
+      const device = token ? this.findDeviceForToken(token) : undefined;
+      this.checkHandoffProof(address, 'offer', device);
+      if (!device) throw new AuthError('unauthorized', 401, 'Authentication required');
+      const prior = this.handoffs.get(device.deviceId);
+      if (prior && prior.expires > this.now() && prior.origin === origin && prior.source === source) {
+        return { code: prior.code };
+      }
+      const code = randomBytes(32).toString('base64url');
+      this.handoffs.set(device.deviceId, {
+        deviceId: device.deviceId, tokenDigest: device.tokenDigest, codeDigest: sha256Hex(code),
+        code, source, origin, expires: this.now() + HANDOFF_TTL_MS, replacement: null,
+      });
+      return { code };
+    });
+  }
+
+  redeemHandoff(code: string, origin: string, source: string, address: string):
+    Promise<RotateDeviceResponse & { source: string }> {
+    return this.mutate(async () => {
+      const digest = sha256Hex(code);
+      const handoff = [...this.handoffs.values()].find((entry) => entry.codeDigest === digest);
+      const device = handoff ? this.devices.get(handoff.deviceId) : undefined;
+      const valid = handoff && device && handoff.origin === origin && handoff.source === source &&
+        handoff.expires > this.now() && handoff.tokenDigest === device.tokenDigest;
+      this.checkHandoffProof(address, 'redeem', valid ? device : undefined);
+      if (!valid) throw new AuthError('unauthorized', 401, 'Authentication required');
+      handoff.replacement ??= randomBytes(32).toString('base64url');
+      return { deviceId: device.deviceId, deviceToken: handoff.replacement, source: handoff.source };
+    });
+  }
+
+  confirmHandoff(token: string, origin: string, address: string): Promise<void> {
+    return this.mutate(async () => {
+      const current = this.findDeviceForToken(token);
+      if (current) return; // Confirmation may have committed before its response was lost.
+      const digest = sha256(token);
+      const usb = [...this.invitations].find(([, invitation]) =>
+        invitation.usbOrigin === origin && invitation.expiresAtMs > this.now() && invitation.pending &&
+        timingSafeEqual(Buffer.from(invitation.pending.device.tokenDigest, 'hex'), digest));
+      if (usb) {
+        const [invitationDigest, invitation] = usb;
+        const device = invitation.pending!.device;
+        this.checkHandoffProof(address, 'confirm', device);
+        if (this.devices.size >= this.maxDevices) throw new AuthError('device_limit', 409, 'The maximum number of paired devices is reached');
+        const next = new Map(this.devices);
+        next.set(device.deviceId, device);
+        await this.writeDevices(next);
+        this.devices = next;
+        this.recordPairedInvitation(invitationDigest, device.deviceId, this.now());
+        return;
+      }
+      const handoff = [...this.handoffs.values()].find((entry) => entry.replacement &&
+        timingSafeEqual(sha256(entry.replacement), digest));
+      const device = handoff ? this.devices.get(handoff.deviceId) : undefined;
+      const valid = handoff && device && handoff.origin === origin && handoff.expires > this.now() &&
+        handoff.tokenDigest === device.tokenDigest;
+      this.checkHandoffProof(address, 'confirm', valid ? device : undefined);
+      if (!valid) throw new AuthError('unauthorized', 401, 'Authentication required');
+      await this.replaceToken(device, observedAddress(address), token);
+    });
   }
 
   /** Apply both pairing budgets, including payloads rejected by the pairing handler. */
@@ -286,6 +429,7 @@ export class AuthService {
         next.delete(deviceId);
         await this.writeDevices(next);
         this.devices = next;
+        this.handoffs.delete(deviceId);
         this.options.onDeviceInvalidated?.(deviceId);
       }
       return { deviceId, revoked: true };
@@ -300,6 +444,8 @@ export class AuthService {
       await this.writeDevices(new Map());
       const revoked = this.devices.keys();
       this.devices = new Map();
+      this.handoffs.clear();
+      this.pairedInvitations.clear();
       for (const id of revoked) this.options.onDeviceInvalidated?.(id);
     });
   }
@@ -312,31 +458,44 @@ export class AuthService {
     return this.mutate(async () => {
       const existing = this.devices.get(deviceId);
       if (existing === undefined) throw new AuthError('unknown_device', 404, 'Device is not paired');
-      const deviceToken = randomBytes(32).toString('base64url');
-      const updated: StoredDevice = {
-        ...existing,
-        tokenDigest: sha256Hex(deviceToken),
-        lastSeen: new Date(this.now()).toISOString(),
-      };
-      const next = new Map(this.devices);
-      next.set(deviceId, updated);
-      await this.writeDevices(next);
-      this.devices = next;
-      this.options.onDeviceInvalidated?.(deviceId);
-      return { deviceId, deviceToken };
+      return this.replaceToken(existing, existing.lastAddress);
     });
+  }
+
+  private async replaceToken(device: StoredDevice, lastAddress: string | null,
+    deviceToken = randomBytes(32).toString('base64url')): Promise<RotateDeviceResponse> {
+    const { deviceId } = device;
+    const next = new Map(this.devices);
+    next.set(deviceId, {
+      ...device, tokenDigest: sha256Hex(deviceToken),
+      lastSeen: new Date(this.now()).toISOString(), lastAddress,
+    });
+    await this.writeDevices(next);
+    this.devices = next;
+    this.handoffs.delete(deviceId);
+    this.options.onDeviceInvalidated?.(deviceId);
+    return { deviceId, deviceToken };
   }
 
   /** Device summaries for the local operator; token digests are never returned. */
   listDevices(): PairedDeviceSummary[] {
-    return [...this.devices.values()].map(({ deviceId, name, createdAt, lastSeen }) => ({
-      deviceId, name, createdAt, lastSeen,
+    return [...this.devices.values()].map(({ deviceId, name, createdAt, lastSeen, model, lastAddress }) => ({
+      deviceId, name, createdAt, lastSeen, model, lastAddress,
     }));
   }
 
   /** Constant-time digest comparison for an HTTP/WEB client bearer token. */
-  verifyToken(token: string): AuthContext | null {
-    if (typeof token !== 'string' || token.length === 0 || token.length > 512) return null;
+  verifyToken(token: string, address?: string): AuthContext | null {
+    const matched = this.findDeviceForToken(token);
+    if (matched === undefined) return null;
+    matched.lastSeen = new Date(this.now()).toISOString();
+    if (address !== undefined) matched.lastAddress = observedAddress(address);
+    this.scheduleLastSeenPersist();
+    return { role: 'device', transport: 'lan-http', deviceId: matched.deviceId };
+  }
+
+  private findDeviceForToken(token: string): StoredDevice | undefined {
+    if (typeof token !== 'string' || token.length === 0 || token.length > 512) return undefined;
     const candidate = sha256(token);
     let matched: StoredDevice | undefined;
     for (const device of this.devices.values()) {
@@ -345,10 +504,18 @@ export class AuthService {
       // Equal-length (32 byte) digests; compare every record to avoid early-exit leakage.
       if (stored.length === candidate.length && timingSafeEqual(stored, candidate)) matched = device;
     }
-    if (matched === undefined) return null;
-    matched.lastSeen = new Date(this.now()).toISOString();
-    this.scheduleLastSeenPersist();
-    return { role: 'device', transport: 'lan-http', deviceId: matched.deviceId };
+    return matched;
+  }
+
+  /** The TLS socket and the active listener define the destination for discovery and handoff. */
+  tabletOrigin(request: FastifyRequest): ParsedHost | null {
+    if (request.protocol !== 'https') return null;
+    const host = parseHostHeader(request.headers.host, true);
+    const configuredPort = this.options.port;
+    const port = typeof configuredPort === 'function' ? configuredPort() : configuredPort ?? 4317;
+    if (!host || isIP(host.hostname) !== 4 || host.port !== port ||
+        !this.hostAllowed(host, false)) return null;
+    return host;
   }
 
   /**
@@ -419,7 +586,7 @@ export class AuthService {
 
     if (credential.present) {
       if (credential.token === null) return this.recordFailure(address);
-      const context = this.verifyToken(credential.token);
+      const context = this.verifyToken(credential.token, address);
       if (context === null) return this.recordFailure(address);
       return { ok: true, context: { ...context, transport: local ? 'loopback' : https ? 'lan-tls' : 'lan-http' } };
     }
@@ -492,7 +659,7 @@ export class AuthService {
       for (const entry of raw.devices) {
         if (loaded.size >= this.maxDevices) break;
         if (!isRecord(entry)) continue;
-        const { deviceId, name, tokenDigest, createdAt, lastSeen } = entry;
+        const { deviceId, name, tokenDigest, createdAt, lastSeen, model, lastAddress } = entry;
         if (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId)) continue;
         if (!validText(name, 64)) continue;
         if (typeof tokenDigest !== 'string' || !DIGEST_HEX_PATTERN.test(tokenDigest)) continue;
@@ -505,6 +672,8 @@ export class AuthService {
           tokenDigest,
           createdAt,
           lastSeen: lastSeen ?? null,
+          model: typeof model === 'string' && validText(model, 64) ? model : null,
+          lastAddress: typeof lastAddress === 'string' ? observedAddress(lastAddress) : null,
         });
       }
       return loaded;

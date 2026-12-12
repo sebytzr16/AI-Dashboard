@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { createServer as createSecureServer, Server as SecureServer } from 'node:https';
 import { isIP } from 'node:net';
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -8,6 +9,7 @@ import {
   interfaceNameForAddress, ipv4AddressForInterface, listLanInterfaces, sortLanInterfacesForPicker,
 } from '../settings/LanInterfaces.js';
 import type { LanInterface } from '../settings/LanInterfaces.js';
+import type { TabletTlsMaterial } from '../tls/TabletTls.js';
 
 export interface LanListenerTarget {
   /** Whether the LAN listener should run at all. */
@@ -33,6 +35,7 @@ export interface LanListenerOptions {
   onAddressObserved?: (interfaceName: string, address: string) => void | Promise<void>;
   /** Live persisted interface choice; lets a deferred migration replace a legacy address. */
   savedInterface?: () => string | null;
+  tlsMaterial?: (address: string) => TabletTlsMaterial | null;
   /** Watcher cadence; cheap os network enumeration only. Defaults to 10 s. */
   watchIntervalMs?: number;
   now?: () => number;
@@ -59,7 +62,8 @@ export class LanListener {
   private readonly options: LanListenerOptions;
   private readonly watchIntervalMs: number;
   private readonly now: () => number;
-  private server: Server | null = null;
+  private server: Server | SecureServer | null = null;
+  private tlsMaterial: TabletTlsMaterial | null = null;
   private readonly sockets = new Set<Socket>();
   private timer: NodeJS.Timeout | undefined;
   private target: LanListenerTarget | null = null;
@@ -93,7 +97,7 @@ export class LanListener {
       kind: 'lan',
       address: this.state === 'off' ? null : listening ? this.boundAddress : this.attemptAddress,
       port: this.port,
-      protocol: 'http',
+      protocol: this.server instanceof SecureServer ? 'https' : 'http',
       state: this.state,
       error: this.error,
       savedInterface: this.target?.savedInterface ?? null,
@@ -160,6 +164,10 @@ export class LanListener {
     });
   }
 
+  refresh(): Promise<void> {
+    return this.enqueue(() => this.reconcile());
+  }
+
   private enqueue(task: () => Promise<void>): Promise<void> {
     const run = this.lifecycle.then(task, task);
     // Keep the chain usable after a failed task without hiding it from callers.
@@ -213,12 +221,18 @@ export class LanListener {
       this.setState('failed', null, ADDRESS_UNAVAILABLE);
       return;
     }
-    await this.bind(address);
+    try {
+      await this.bind(address, this.options.tlsMaterial?.(address) ?? null);
+    } catch {
+      this.setState('failed', address, 'ETLS');
+    }
   }
 
-  private bind(address: string): Promise<boolean> {
+  private bind(address: string, material: TabletTlsMaterial | null): Promise<boolean> {
     return new Promise((resolve) => {
-      const server = (this.options.createListener ?? createServer)(this.options.dispatchRequest);
+      const server = material
+        ? createSecureServer({ ...material, minVersion: 'TLSv1.2' }, this.options.dispatchRequest)
+        : (this.options.createListener ?? createServer)(this.options.dispatchRequest);
       server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
         this.options.dispatchUpgrade(request, socket, head);
       });
@@ -247,6 +261,7 @@ export class LanListener {
           return;
         }
         this.server = server;
+        this.tlsMaterial = material;
         server.on('error', (error: NodeJS.ErrnoException) => this.onServerError(error));
         this.boundAddress = address;
         this.appliedInterface = this.watchInterface;
@@ -285,6 +300,7 @@ export class LanListener {
     this.sockets.clear();
     const server = this.server;
     this.server = null;
+    this.tlsMaterial = null;
     this.boundAddress = null;
     this.appliedInterface = null;
     if (server === null) return;
@@ -330,7 +346,21 @@ export class LanListener {
     const resolved = this.resolveWatched(interfaces);
     this.observe(resolved.name, resolved.address);
     // Retry a failed bind on every tick, including the same address.
-    if (this.state === 'listening' && resolved.address !== null && this.boundAddress === resolved.address) return;
+    if (this.state === 'listening' && resolved.address !== null && this.boundAddress === resolved.address) {
+      try {
+        const material = this.options.tlsMaterial?.(resolved.address) ?? null;
+        if (material === this.tlsMaterial) return;
+        if (material && this.server instanceof SecureServer) {
+          this.server.setSecureContext({ ...material, minVersion: 'TLSv1.2' });
+          this.tlsMaterial = material;
+          return;
+        }
+      } catch {
+        this.setState('failed', resolved.address, 'ETLS');
+        await this.closeServer();
+        return;
+      }
+    }
     // Stop advertising the old address before the socket closes.
     this.setState('failed', resolved.address, null);
     await this.closeServer();

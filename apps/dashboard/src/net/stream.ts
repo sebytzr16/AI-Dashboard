@@ -1,6 +1,7 @@
 import { STREAM_PATH } from '@aidash/contracts';
 import type { ClientMessage, ServerMessage } from '@aidash/contracts';
 import { readDeviceToken, setUnauthorizedListener } from './api';
+import type { TabletRecovery } from './tabletLink';
 import { useDashboard } from '../store';
 import {
   PAIR_ONBOARDING_PATH, requirePairing, shouldStartStream, unauthorizedPairPath,
@@ -112,7 +113,7 @@ async function tokenWasRejected(token: string | null, controller: AbortControlle
 }
 
 /** One connection per app instance. Resumes from the last cursor applied to memory. */
-export function startStream(): () => void {
+export function startStream(recoverTablet?: TabletRecovery): () => void {
   if (activeStreamStop) return activeStreamStop;
 
   let socket: WebSocket | null = null;
@@ -253,7 +254,10 @@ export function startStream(): () => void {
       // a rejected upgrade only surfaces as an abnormal close.
       const controller = new AbortController();
       probeController = controller;
-      const rejected = await tokenWasRejected(token, controller);
+      const recovery = recoverTablet ? await recoverTablet(controller.signal) : 'reachable';
+      if (recovery === 'navigating') return;
+      const rejected = recovery === 'reachable' && !controller.signal.aborted &&
+        await tokenWasRejected(token, controller);
       if (probeController === controller) probeController = null;
       if (stopped || paused || terminal) return;
       // A newer attempt owns the current state; its own close handler will decide.
@@ -270,16 +274,33 @@ export function startStream(): () => void {
     }
     if (stopped || paused || terminal) return;
     if (attempt !== attemptSeq || socket) return;
-    scheduleReconnect(deadline);
+    scheduleReconnect(recoverTablet ? Math.max(deadline, Date.now() + 500) : deadline);
   }
 
   function connect(): void {
-    if (stopped || paused || terminal || socket) return;
+    if (stopped || paused || terminal || socket || (recoverTablet && probeController)) return;
     clearRetry();
     pendingImmediate = false;
     // A probe belongs to the attempt that started it; a new attempt supersedes it.
     cancelProbe();
     const attempt = ++attemptSeq;
+    if (!recoverTablet) {
+      openSocket(attempt);
+      return;
+    }
+    const controller = new AbortController();
+    probeController = controller;
+    useDashboard.getState().setConnection(everConnected ? 'reconnecting' : 'connecting');
+    void recoverTablet(controller.signal).then((recovery) => {
+      if (probeController !== controller) return;
+      probeController = null;
+      if (stopped || paused || terminal || controller.signal.aborted) return;
+      if (recovery === 'reachable') openSocket(attempt);
+      if (recovery === 'unreachable') scheduleReconnect();
+    });
+  }
+
+  function openSocket(attempt: number): void {
     const address = new URL(STREAM_PATH, window.location.href);
     address.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const create = (protocols: string[]): WebSocket | null => {

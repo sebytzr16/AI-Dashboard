@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
@@ -14,6 +14,8 @@ import { DEFAULT_PORT, resolveLanTarget, resolveMode } from './app/config.js';
 import type { AppConfig } from './app/config.js';
 import { createHostListeners } from './app/listen.js';
 import { LanListener } from './network/LanListener.js';
+import { TabletTls } from './tls/TabletTls.js';
+import { resolveDataDir } from './settings/storage.js';
 import { AdapterRegistry, registerBuiltInAdapters } from './adapters/registry.js';
 import { DEMO_INTEGRATIONS, IntegrationEnablement, adapterServesIntegration, integrationLabelFor } from './observers/IntegrationEnablement.js';
 import { IntegrationSupervisor } from './observers/IntegrationSupervisor.js';
@@ -33,7 +35,7 @@ import { AggregateHistory } from './db/AggregateHistory.js';
 import { DiagnosticsService } from './diagnostics/DiagnosticsService.js';
 import { RealtimeHub } from './realtime/RealtimeHub.js';
 import { MockSource } from './mock/MockSource.js';
-import { registerHealthRoutes } from './app/routes/health.js';
+import { HEALTH_PATH, registerHealthRoutes } from './app/routes/health.js';
 import { registerSnapshotRoutes } from './app/routes/snapshot.js';
 import { registerTelemetryRoutes } from './app/routes/telemetry.js';
 import { registerWorkSessionRoutes } from './app/routes/work-sessions.js';
@@ -41,16 +43,24 @@ import { registerIntegrationRoutes } from './app/routes/integrations.js';
 import { registerConversationRoutes } from './app/routes/conversations.js';
 import { registerConversationRoutes as registerAgentConversationRoutes } from './app/routes/conversation.js';
 import { registerSettingsRoutes } from './app/routes/settings.js';
-import { registerPairingRoutes } from './app/routes/pairing.js';
+import { CONFIRM_HANDOFF_PATH, HANDOFF_PATH, REDEEM_HANDOFF_PATH, registerPairingRoutes } from './app/routes/pairing.js';
+import { registerTabletRoutes } from './app/routes/tablet.js';
 import { registerStreamRoutes } from './app/routes/stream.js';
 
 const ALERT_SWEEP_MS = 15_000;
 const GIT_SYNC_MS = 5_000;
 /** Routes that must work before a device is paired. */
-const PUBLIC_API_PATHS = new Set(['/api/v1/health', '/api/v1/pair/complete']);
+const SELF_VALIDATING_API_PATHS = new Set([
+  HEALTH_PATH, '/api/v1/pair/complete', HANDOFF_PATH, REDEEM_HANDOFF_PATH, CONFIRM_HANDOFF_PATH,
+]);
 const NO_CAPABILITIES: AdapterCapabilities = Object.freeze(
   Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])) as AdapterCapabilities,
 );
+
+function pathInside(directory: string, target: string): boolean {
+  const fromDirectory = relative(directory, target);
+  return !isAbsolute(fromDirectory) && fromDirectory !== '..' && !fromDirectory.startsWith(`..${sep}`);
+}
 
 export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance & { listenHost(): Promise<string> }> {
   const mode = config.mode ?? resolveMode();
@@ -66,12 +76,14 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   // Kept in sync with the listener so Host validation and pairing URLs follow
   // an automatic rebind. The startup target is also the pre-listen answer.
   let currentLanAddress = lanTarget.address;
+  const tls = new TabletTls(config.dataDir);
   if (startupSettings.lanEnabled && lanTarget.address === null) {
     console.warn('LAN access is enabled, but no LAN listener address resolved at startup. Restart the host with an available LAN interface.');
   }
   const lanListener = new LanListener({
     dispatchRequest: (request, response) => app.server.emit('request', request, response),
     dispatchUpgrade: (request, socket, head) => app.server.emit('upgrade', request, socket, head),
+    tlsMaterial: (address) => tls.materialFor(address),
     onStatus: (status) => {
       if (status.state === 'listening') currentLanAddress = status.address;
       else if (status.state === 'failed') currentLanAddress = null;
@@ -92,6 +104,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     },
     allowLoopbackWithoutToken: () => settingsService.read().allowLoopbackWithoutToken,
     lanAddress: () => currentLanAddress,
+    lanProtocol: () => lanListener.status().protocol,
     onDeviceInvalidated: (deviceId) => hub?.closeDevice(deviceId),
   });
   const authenticate = requireAuth(auth);
@@ -398,7 +411,8 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     // Keep authentication on unknown API URLs that fall through to static or 404 handling.
     const isApi = path?.startsWith('/api/') || request.url.startsWith('/api/');
     if (isApi) reply.header('Cache-Control', 'no-store');
-    if (!isApi || (path !== undefined && PUBLIC_API_PATHS.has(path))) {
+    if (path !== undefined && SELF_VALIDATING_API_PATHS.has(path)) return;
+    if (!isApi) {
       if (!auth.checkRequestOrigin(request)) {
         return reply.code(403).send({ code: 'forbidden', message: 'Request not authorized' });
       }
@@ -529,6 +543,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       if (!request.routeOptions.url?.startsWith('/api/')) {
         reply.header('X-Frame-Options', 'DENY');
         reply.header('Content-Security-Policy', "frame-ancestors 'none'");
+        if (request.protocol === 'https') reply.header('Accept-CH', 'Sec-CH-UA-Model');
       }
       return payload;
     });
@@ -538,7 +553,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       lan: () => currentLanAddress !== null,
       resourceSampling: () => currentSettings.resourceSampling,
       aggregateHistory: aggregateHistory.enabled,
-    });
+    }, { auth, tls });
     app.get('/api/v1/diagnostics', () => ({ ingestion: diagnostics.ingestion(bus) }));
     registerSnapshotRoutes(app, snapshot);
     registerTelemetryRoutes(app, store, snapshot);
@@ -561,12 +576,28 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       listeners: () => listeners.status(),
       ...(config.networkProfiles === undefined ? {} : { networkProfiles: config.networkProfiles }),
     });
-    registerPairingRoutes(app, { auth });
+    registerPairingRoutes(app, { auth, discoveryPin: () => tls.discoveryPin() });
+    registerTabletRoutes(app, auth, lanListener, tls);
     registerStreamRoutes(app, hub, auth);
 
     const staticRoot = config.staticRoot;
     const serveDashboard = staticRoot !== undefined && existsSync(join(staticRoot, 'index.html'));
-    if (serveDashboard) await app.register(fastifyStatic, { root: staticRoot });
+    if (serveDashboard) {
+      const privateTlsDirectory = join(resolveDataDir(config.dataDir), 'tls');
+      await app.register(fastifyStatic, {
+        root: staticRoot,
+        allowedPath: (pathname, root) => {
+          const target = join(root, pathname);
+          if (pathInside(privateTlsDirectory, target)) return false;
+          try {
+            if (!existsSync(privateTlsDirectory)) return true;
+            return !pathInside(realpathSync(privateTlsDirectory), realpathSync(target));
+          } catch (error) {
+            return (error as NodeJS.ErrnoException).code === 'ENOENT';
+          }
+        },
+      });
+    }
     app.setNotFoundHandler((request, reply) => {
       if (serveDashboard && request.method === 'GET' && !request.url.startsWith('/api/')) return reply.sendFile('index.html');
       return reply.code(404).send({ code: 'not_found', message: 'Route not found' });

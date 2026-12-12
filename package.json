@@ -15,6 +15,7 @@
     "predev": "npm run build -w @aidash/contracts",
     "dev": "node scripts/dev.mjs",
     "demo": "node scripts/dev.mjs demo",
+    "tablet:setup": "node scripts/tablet-setup.mjs",
     "predev:stack": "npm run build -w @aidash/contracts",
     "dev:stack": "concurrently --kill-others --names host,dashboard \"npm run dev -w @aidash/host\" \"npm run dev -w @aidash/dashboard\"",
     "dev:host": "npm run build -w @aidash/contracts && npm run dev -w @aidash/host",

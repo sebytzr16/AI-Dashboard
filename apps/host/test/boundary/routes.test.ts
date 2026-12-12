@@ -51,6 +51,14 @@ const ALLOWED_ROUTES = [
   'POST /api/v1/pair/complete',
   'POST /api/v1/pair/revoke',
   'POST /api/v1/pair/rotate',
+  'OPTIONS /api/v1/health',
+  'OPTIONS /api/v1/pair/handoff',
+  'POST /api/v1/pair/handoff',
+  'POST /api/v1/pair/handoff/redeem',
+  'POST /api/v1/pair/handoff/confirm',
+  'POST /api/v1/tablet/tls',
+  'POST /api/v1/tablet/invitation',
+  'POST /api/v1/tablet/status',
 ].sort();
 
 const FORBIDDEN_ROUTE_PATH =

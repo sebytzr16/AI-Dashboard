@@ -363,7 +363,8 @@ describe('revoke requires confirmation', () => {
     const html = renderToStaticMarkup(<PairedDeviceRow device={device} onRevoke={onRevoke} />);
     expect(html).toContain('Galaxy Tab S5e');
     expect(html).toContain('Revoke');
-    expect(html).toContain('Last seen never');
+    expect(html).toContain('Last seen unknown');
+    expect(html).toContain('Last address unknown');
     expect(onRevoke).not.toHaveBeenCalled();
   });
 
