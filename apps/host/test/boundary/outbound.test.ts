@@ -1,0 +1,374 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import type { DashboardSnapshot, ServerMessage } from '@aidash/contracts';
+
+interface NetworkAttempt {
+  api: string;
+  host: string;
+  port: number | null;
+}
+
+interface ChildAttempt {
+  command: string;
+  args: string[];
+}
+
+const boundary = vi.hoisted(() => {
+  const network: NetworkAttempt[] = [];
+  const children: ChildAttempt[] = [];
+  const dgram: string[] = [];
+
+  function splitHostPort(raw: string): string {
+    if (raw.startsWith('[')) {
+      const end = raw.indexOf(']');
+      return end > 0 ? raw.slice(1, end) : raw;
+    }
+    return raw.split(':').length === 2 ? raw.replace(/:\d+$/, '') : raw;
+  }
+
+  function normalizeHost(host: unknown): string {
+    const value = typeof host === 'string' && host.length > 0 ? host : 'localhost';
+    return splitHostPort(value).replace(/^\[|\]$/g, '').toLowerCase();
+  }
+
+  /** Only real loopback destinations: 127.0.0.0/8, ::1 and IPv4-mapped loopback. */
+  function isLoopbackHost(host: string): boolean {
+    const value = normalizeHost(host);
+    if (value === 'localhost' || value === '::1') return true;
+    if (value.startsWith('::ffff:127.')) return true;
+    const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+    return match !== null && match.slice(1).every((octet) => Number(octet) <= 255);
+  }
+
+  function optionPort(options: Record<string, unknown>): number | null {
+    const raw = options.port;
+    if (typeof raw === 'number') return raw;
+    return typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : null;
+  }
+
+  function optionHost(options: Record<string, unknown>): string {
+    const raw = typeof options.hostname === 'string'
+      ? options.hostname
+      : typeof options.host === 'string' ? options.host : 'localhost';
+    return normalizeHost(raw);
+  }
+
+  function recordNetwork(api: string, host: unknown, port: unknown): void {
+    const parsedPort = typeof port === 'number' ? port : typeof port === 'string' && /^\d+$/.test(port) ? Number(port) : null;
+    network.push({ api, host: normalizeHost(host), port: parsedPort });
+  }
+
+  function parseHttpTarget(args: unknown[]): { host: string; port: number | null } {
+    const first = args[0];
+    if (first instanceof URL) return { host: normalizeHost(first.hostname), port: first.port ? Number(first.port) : null };
+    if (typeof first === 'string') {
+      if (first.startsWith('http://') || first.startsWith('https://')) {
+        const url = new URL(first);
+        return { host: normalizeHost(url.hostname), port: url.port ? Number(url.port) : null };
+      }
+      const options = (args[1] ?? {}) as Record<string, unknown>;
+      return { host: optionHost(options), port: optionPort(options) };
+    }
+    if (first !== null && typeof first === 'object') {
+      const options = first as Record<string, unknown>;
+      return { host: optionHost(options), port: optionPort(options) };
+    }
+    return { host: 'localhost', port: null };
+  }
+
+  function parseNetTarget(args: unknown[]): { host: string; port: number | null } {
+    const first = args[0];
+    if (typeof first === 'number') {
+      return { host: normalizeHost(typeof args[1] === 'string' ? args[1] : 'localhost'), port: first };
+    }
+    if (typeof first === 'string') return { host: 'localhost', port: null };
+    if (first !== null && typeof first === 'object') {
+      const options = first as Record<string, unknown>;
+      return { host: optionHost(options), port: optionPort(options) };
+    }
+    return { host: 'localhost', port: null };
+  }
+
+  function baseName(command: string): string {
+    const parts = command.replaceAll('\\', '/').split('/');
+    return (parts[parts.length - 1] ?? '').toLowerCase();
+  }
+
+  /** Enumerated read-only Git forms only; an unlisted subcommand or argument fails. */
+  function isReadOnlyGit(args: readonly string[]): boolean {
+    if (args[0] !== '-C' || args.length < 4) return false;
+    if (typeof args[1] !== 'string' || args[1].length === 0) return false;
+    const form = args.slice(2).join(' ');
+    return form === 'status --porcelain=v2 --branch' ||
+      form === 'diff --numstat' ||
+      form === 'diff --numstat --cached' ||
+      form === 'worktree list --porcelain';
+  }
+
+  function isAllowedCommand(command: string, args: readonly string[]): boolean {
+    const name = baseName(command);
+    if (name === 'git') return isReadOnlyGit(args);
+    if (name === 'route' || name === 'route.exe') {
+      const joined = args.join(' ');
+      return joined === 'print -4' || joined === '-n get default';
+    }
+    if (name === 'nvidia-smi') {
+      return args.length === 2 &&
+        args[0] === '--query-gpu=utilization.gpu,memory.used' &&
+        args[1] === '--format=csv,noheader,nounits';
+    }
+    return false;
+  }
+
+  return { network, children, dgram, isLoopbackHost, recordNetwork, parseHttpTarget, parseNetTarget, isAllowedCommand };
+});
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+
+  function blocked(command: string): NodeJS.ErrnoException {
+    const error = new Error(`Blocked outbound child process: ${command}`) as NodeJS.ErrnoException;
+    error.code = 'EACCES';
+    return error;
+  }
+
+  const execFile = ((...args: unknown[]) => {
+    const command = String(args[0] ?? '');
+    const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
+    boundary.children.push({ command, args: argv });
+    if (boundary.isAllowedCommand(command, argv)) {
+      return (actual.execFile as (...callArgs: unknown[]) => unknown)(...args);
+    }
+    const callback = typeof args[2] === 'function' ? args[2] : args[3];
+    if (typeof callback === 'function') {
+      queueMicrotask(() => (callback as (error: Error, stdout: string, stderr: string) => void)(blocked(command), '', ''));
+    }
+    return null;
+  }) as unknown as typeof actual.execFile;
+
+  const spawn = ((...args: unknown[]) => {
+    const command = String(args[0] ?? '');
+    const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
+    boundary.children.push({ command, args: argv });
+    if (!boundary.isAllowedCommand(command, argv)) throw blocked(command);
+    return (actual.spawn as (...callArgs: unknown[]) => unknown)(...args);
+  }) as unknown as typeof actual.spawn;
+
+  const exec = ((...args: unknown[]) => {
+    const command = String(args[0] ?? '');
+    boundary.children.push({ command, args: [] });
+    if (!boundary.isAllowedCommand(command, [])) throw blocked(command);
+    return (actual.exec as (...callArgs: unknown[]) => unknown)(...args);
+  }) as unknown as typeof actual.exec;
+
+  const fork = ((...args: unknown[]) => {
+    const command = String(args[0] ?? '');
+    boundary.children.push({
+      command, args: Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [],
+    });
+    throw blocked(command);
+  }) as unknown as typeof actual.fork;
+
+  return { ...actual, execFile, spawn, exec, fork };
+});
+
+vi.mock('node:net', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:net')>();
+  const guard = (api: string, original: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+    const target = boundary.parseNetTarget(args);
+    boundary.recordNetwork(api, target.host, target.port);
+    if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound ${api} to ${target.host}`);
+    return original(...args);
+  };
+  return {
+    ...actual,
+    connect: guard('net.connect', actual.connect as unknown as (...args: unknown[]) => unknown) as unknown as typeof actual.connect,
+    createConnection: guard(
+      'net.createConnection', actual.createConnection as unknown as (...args: unknown[]) => unknown,
+    ) as unknown as typeof actual.createConnection,
+  };
+});
+
+vi.mock('node:tls', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:tls')>();
+  const connect = ((...args: unknown[]) => {
+    const target = boundary.parseNetTarget(args);
+    boundary.recordNetwork('tls.connect', target.host, target.port);
+    if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound tls.connect to ${target.host}`);
+    return (actual.connect as (...callArgs: unknown[]) => unknown)(...args);
+  }) as unknown as typeof actual.connect;
+  return { ...actual, connect };
+});
+
+vi.mock('node:dgram', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:dgram')>();
+  const createSocket = ((...args: unknown[]) => {
+    boundary.dgram.push(String(args[0] ?? ''));
+    return (actual.createSocket as (...callArgs: unknown[]) => unknown)(...args);
+  }) as unknown as typeof actual.createSocket;
+  return { ...actual, createSocket };
+});
+
+vi.mock('node:http', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:http')>();
+  const guard = (api: string, original: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+    const target = boundary.parseHttpTarget(args);
+    boundary.recordNetwork(api, target.host, target.port);
+    if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound ${api} to ${target.host}`);
+    return original(...args);
+  };
+  return {
+    ...actual,
+    request: guard('http.request', actual.request as unknown as (...args: unknown[]) => unknown) as unknown as typeof actual.request,
+    get: guard('http.get', actual.get as unknown as (...args: unknown[]) => unknown) as unknown as typeof actual.get,
+  };
+});
+
+vi.mock('node:https', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:https')>();
+  const guard = (api: string, original: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+    const target = boundary.parseHttpTarget(args);
+    boundary.recordNetwork(api, target.host, target.port);
+    if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound ${api} to ${target.host}`);
+    return original(...args);
+  };
+  return {
+    ...actual,
+    request: guard('https.request', actual.request as unknown as (...args: unknown[]) => unknown) as unknown as typeof actual.request,
+    get: guard('https.get', actual.get as unknown as (...args: unknown[]) => unknown) as unknown as typeof actual.get,
+  };
+});
+
+import { buildApp } from '../../src/app.js';
+
+const allowedOrigin = 'http://127.0.0.1:5173';
+const DEMO_RUN_MS = 3_000;
+
+interface GetRoute {
+  path: string;
+  status: number;
+}
+
+/**
+ * Every allowlisted GET route and the status it must answer. The conversation
+ * paths are parameterized below with real ids from the running demo snapshot.
+ * `/api/v1/stream` is a WebSocket upgrade route exercised over a real socket.
+ */
+const GET_ROUTES: ReadonlyArray<GetRoute> = [
+  { path: '/api/v1/health', status: 200 },
+  { path: '/api/v1/capabilities', status: 200 },
+  { path: '/api/v1/snapshot', status: 200 },
+  { path: '/api/v1/projects', status: 200 },
+  { path: '/api/v1/events', status: 200 },
+  { path: '/api/v1/metrics', status: 200 },
+  { path: '/api/v1/integrations', status: 200 },
+  { path: '/api/v1/conversations/:runtimeSessionId', status: 200 },
+  { path: '/api/v1/agents/:agentId/conversation', status: 200 },
+  { path: '/api/v1/work-sessions/current', status: 200 },
+  { path: '/api/v1/settings', status: 200 },
+  { path: '/api/v1/pair/devices', status: 200 },
+];
+
+let app: Awaited<ReturnType<typeof buildApp>>;
+let base: string;
+let dataDir: string;
+let originalFetch: typeof fetch;
+let inference: ReturnType<typeof createServer> | undefined;
+let inferenceRequests = 0;
+
+beforeAll(async () => {
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const url = typeof input === 'string'
+      ? new URL(input)
+      : input instanceof URL ? input : new URL(input.url);
+    boundary.recordNetwork('fetch', url.hostname, url.port === '' ? null : Number(url.port));
+    if (!boundary.isLoopbackHost(url.hostname)) {
+      return Promise.reject(new Error(`Blocked outbound fetch to ${url.host}`));
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  inference = createServer((_request, response) => {
+    inferenceRequests += 1;
+    response.statusCode = 503;
+    response.end('inference is not available from the observer');
+  });
+  await new Promise<void>((resolve) => inference?.listen(0, '127.0.0.1', resolve));
+
+  dataDir = mkdtempSync(join(tmpdir(), 'aidash-boundary-outbound-'));
+  app = await buildApp({ allowedOrigins: [allowedOrigin], mode: 'demo', demoScenario: 'swarm20', dataDir });
+  base = await app.listen({ host: '127.0.0.1', port: 0 });
+});
+
+afterAll(async () => {
+  globalThis.fetch = originalFetch;
+  await app?.close();
+  if (inference) {
+    await new Promise<void>((resolve, reject) => inference?.close((error) => error ? reject(error) : resolve()));
+  }
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+async function exerciseStreamRoute(): Promise<void> {
+  const socket = new WebSocket(
+    `${base.replace('http:', 'ws:')}/api/v1/stream`, ['aidash.v1'], { origin: base },
+  );
+  try {
+    await once(socket, 'open');
+    expect(socket.protocol).toBe('aidash.v1');
+    socket.send(JSON.stringify({ type: 'hello', workSessionId: null, lastHostSequence: null }));
+    const hello = await new Promise<ServerMessage>((resolve, reject) => {
+      socket.once('message', (data) => resolve(JSON.parse(data.toString()) as ServerMessage));
+      socket.once('error', reject);
+    });
+    expect(hello).toMatchObject({ type: 'hello', schemaVersion: 1 });
+  } finally {
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
+    socket.once('error', () => {});
+    socket.terminate();
+    await closed;
+  }
+}
+
+describe('observer-only outbound boundary', () => {
+  it('runs the swarm20 demo with no network egress, inference calls or unknown child processes', async () => {
+    await new Promise((resolve) => setTimeout(resolve, DEMO_RUN_MS));
+
+    const health = await fetch(`${base}/api/v1/health`);
+    expect(health.status).toBe(200);
+    await health.json();
+
+    const snapshot = (await app.inject('/api/v1/snapshot')).json<DashboardSnapshot>();
+    const agent = snapshot.agents[0];
+    if (!agent) throw new Error('demo scenario produced no agents to exercise the conversation routes');
+    const runtimeSessionId = agent.runtimeSessionIds[0];
+    if (!runtimeSessionId) throw new Error('demo agent produced no runtime session to exercise the conversation route');
+
+    for (const { path, status } of GET_ROUTES) {
+      const url = path
+        .replace(':agentId', encodeURIComponent(agent.id))
+        .replace(':runtimeSessionId', encodeURIComponent(runtimeSessionId));
+      const response = await app.inject({ method: 'GET', url });
+      expect(response.statusCode, `${url} should answer ${status}`).toBe(status);
+    }
+
+    // /api/v1/stream only answers a WebSocket upgrade; exercise the allowlisted route for real.
+    await exerciseStreamRoute();
+
+    expect(inferenceRequests).toBe(0);
+    // Prove the recorder is actually wired to the request path rather than passing vacuously.
+    expect(boundary.network).toContainEqual(expect.objectContaining({ api: 'fetch', host: '127.0.0.1' }));
+    if (process.platform === 'win32') {
+      expect(boundary.children.some((attempt) => attempt.command.toLowerCase().endsWith('route.exe'))).toBe(true);
+    }
+    expect(boundary.network.filter((attempt) => !boundary.isLoopbackHost(attempt.host))).toEqual([]);
+    expect(boundary.children.filter((attempt) => !boundary.isAllowedCommand(attempt.command, attempt.args))).toEqual([]);
+    expect(boundary.dgram).toEqual([]);
+  });
+});
