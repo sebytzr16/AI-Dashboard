@@ -2,11 +2,12 @@ import { QrCode, WifiOff } from 'lucide-react';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import type { PairedDeviceSummary, SettingsResponse } from '@aidash/contracts';
 import { ConfirmDialog, Panel, StatusChip, Tag, formatRelativeAge } from '../../../components/ui';
-import { beginPairing, loadPairedDevices, loadSettings, revokePairedDevice } from '../api';
+import { beginPairing, loadPairedDevices, loadSettings, revokePairedDevice, rotatePairedDevice } from '../api';
 import {
-  CONNECTION_NOTICE, IDLE_REVOKE_FLOW, LAN_STATUS_REFRESH_MS, PAIRING_QR_TARGET_PX, confirmRevoke, deviceCountLabel,
-  errorText, formatCountdown, formatTimestamp, isHostDevice, listenerAddress, listenerChip, needsLanTroubleshooting,
-  pairingQrWidth, reduceRevokeFlow, remainingSeconds, renderPairingQr, requestRevoke,
+  CONNECTION_NOTICE, IDLE_REVOKE_FLOW, IDLE_ROTATE_FLOW, LAN_STATUS_REFRESH_MS, PAIRING_QR_TARGET_PX,
+  confirmRevoke, deviceCountLabel, errorText, formatCountdown, formatTimestamp, isHostDevice, listenerAddress,
+  listenerChip, needsLanTroubleshooting, pairingQrWidth, reduceRevokeFlow, reduceRotateFlow, remainingSeconds,
+  renderPairingQr, requestRevoke, requestRotate, rotationDueNotice,
 } from '../logic';
 import { useNow } from '../useNow';
 import { useSettingsSave } from '../useSettingsSave';
@@ -31,9 +32,13 @@ export interface PairedDeviceRowProps {
   device: PairedDeviceSummary;
   /** Opens the confirmation dialog; it must never revoke directly. */
   onRevoke: (device: PairedDeviceSummary) => void;
+  /** Issues a new token for this device; the old one stops working immediately. */
+  onRotate: (device: PairedDeviceSummary) => void;
+  /** True while this device's token is being rotated. */
+  rotating?: boolean;
 }
 
-export function PairedDeviceRow({ device, onRevoke }: PairedDeviceRowProps) {
+export function PairedDeviceRow({ device, onRevoke, onRotate, rotating = false }: PairedDeviceRowProps) {
   return (
     <li className="pairing-device">
       <span className="pairing-device-text">
@@ -42,9 +47,14 @@ export function PairedDeviceRow({ device, onRevoke }: PairedDeviceRowProps) {
           {`Paired ${formatTimestamp(device.createdAt)} · Last seen ${device.lastSeen ? `${formatRelativeAge(device.lastSeen)} ago` : 'never'}`}
         </span>
       </span>
-      <button type="button" className="btn btn-quiet" onClick={() => onRevoke(device)}>
-        Revoke
-      </button>
+      <span className="row">
+        <button type="button" className="btn btn-quiet" onClick={() => onRotate(device)} disabled={rotating}>
+          Rotate now
+        </button>
+        <button type="button" className="btn btn-quiet" onClick={() => onRevoke(device)}>
+          Revoke
+        </button>
+      </span>
     </li>
   );
 }
@@ -94,6 +104,8 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
   const [pairingError, setPairingError] = useState<string | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [revoke, dispatchRevoke] = useReducer(reduceRevokeFlow, IDLE_REVOKE_FLOW);
+  const [rotate, dispatchRotate] = useReducer(reduceRotateFlow, IDLE_ROTATE_FLOW);
+  const [tokenCopy, setTokenCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const now = useNow(invite ? 1000 : null);
   const layoutRef = useRef<HTMLDivElement>(null);
   const [qrAvailable, setQrAvailable] = useState<number | null>(null);
@@ -194,8 +206,34 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
     }
   }
 
+  async function handleRotate(): Promise<void> {
+    const target = rotate.target;
+    if (!target || rotate.rotating) return;
+    dispatchRotate({ type: 'confirm' });
+    setTokenCopy('idle');
+    try {
+      const result = await rotatePairedDevice(target.deviceId);
+      dispatchRotate({ type: 'success', deviceToken: result.deviceToken });
+      setDevicesTick((tick) => tick + 1);
+    } catch (caught) {
+      dispatchRotate({ type: 'failure', message: errorText(caught, 'The device token could not be rotated.') });
+    }
+  }
+
+  async function copyToken(): Promise<void> {
+    if (!rotate.token) return;
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(rotate.token);
+      setTokenCopy('copied');
+    } catch {
+      setTokenCopy('failed');
+    }
+  }
+
   const remaining = invite ? remainingSeconds(invite.expiresAt, now) : null;
   const deviceCount = devices === null ? null : devices.length;
+  const dueNotice = devices === null ? null : rotationDueNotice(devices);
   const saving = savingKey !== null;
   const selectedInterface = settings.lanInterface;
   const automaticInterface = settings.automaticLanAddress === null
@@ -406,6 +444,14 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
           <div className="pairing-devices">
             <span className="settings-row-title">Paired devices</span>
             {devicesError ? <SettingsError message={devicesError} /> : null}
+            {dueNotice ? (
+              <div className="settings-notice" role="note">
+                <span className="settings-notice-text">
+                  <span className="settings-row-title">Rotation due</span>
+                  <span className="settings-row-help">{dueNotice}</span>
+                </span>
+              </div>
+            ) : null}
             {devices === null ? (
               <span className="xs muted">Loading paired devices…</span>
             ) : devices.length === 0 ? (
@@ -416,7 +462,9 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
                   <PairedDeviceRow
                     key={device.deviceId}
                     device={device}
+                    rotating={rotate.rotating && rotate.target?.deviceId === device.deviceId}
                     onRevoke={(target) => requestRevoke(dispatchRevoke, target)}
+                    onRotate={(target) => requestRotate(dispatchRotate, target)}
                   />
                 ))}
               </ul>
@@ -443,6 +491,45 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
         {revoke.target
           ? `${revoke.target.name || 'This device'} loses access immediately and must pair again with a new code. Its already-received plaintext stays in that browser until it is closed.`
           : null}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={rotate.target !== null}
+        title="Rotate this device token?"
+        confirmLabel="Rotate token"
+        busy={rotate.rotating}
+        error={rotate.error}
+        success={rotate.token ? 'New token issued. The previous token no longer works.' : null}
+        onConfirm={() => void handleRotate()}
+        onClose={() => {
+          dispatchRotate({ type: 'close' });
+        }}
+      >
+        {rotate.token ? (
+          <span className="settings-stack">
+            <span className="settings-row-help">
+              Copy this token now — it is shown once and cannot be recovered. Configure the device with it; its previous
+              credential already stopped working.
+            </span>
+            <input
+              className="pairing-url break-anywhere"
+              type="text"
+              readOnly
+              aria-label="New device token"
+              value={rotate.token}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+            <span className="row">
+              <button type="button" className="btn btn-quiet" onClick={() => void copyToken()}>
+                Copy token
+              </button>
+              {tokenCopy === 'copied' ? <span className="xs" role="status">Copied to the clipboard.</span> : null}
+              {tokenCopy === 'failed' ? <span className="xs" role="status">Clipboard unavailable — select the token manually.</span> : null}
+            </span>
+          </span>
+        ) : rotate.target ? (
+          `${rotate.target.name || 'This device'} gets a new token. The current token stops working immediately and the device disconnects until it is configured with the new one. This host cannot install the token on the device for you.`
+        ) : null}
       </ConfirmDialog>
     </Panel>
   );

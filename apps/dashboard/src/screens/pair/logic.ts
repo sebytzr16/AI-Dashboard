@@ -1,5 +1,5 @@
 import type { PairCompleteRequest, PairCompleteResponse } from '@aidash/contracts';
-import { ApiRequestError, TOKEN_STORAGE_KEY, completePairing } from '../../net/api';
+import { ApiRequestError, TOKEN_STORAGE_KEY, completePairing, saveDeviceCredential } from '../../net/api';
 
 export const PAIR_INVALID_MESSAGE =
   'Check the 6-digit confirmation code, or create a fresh invitation on the host PC if this link expired or was already used.';
@@ -167,8 +167,8 @@ export function validatePairingForm({ deviceName, confirmationCode }: PairingFor
   return null;
 }
 
-function saveDeviceToken(token: string): void {
-  window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+function saveDeviceToken(result: PairCompleteResponse): void {
+  saveDeviceCredential(result.deviceId, result.deviceToken);
 }
 
 const STORAGE_PROBE_KEY = `${TOKEN_STORAGE_KEY}.probe`;
@@ -233,7 +233,7 @@ export async function submitPairing(
     throw new Error(message);
   });
   try {
-    saveDeviceToken(result.deviceToken);
+    saveDeviceToken(result);
   } catch {
     throw new PairingRestartError(TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE);
   }

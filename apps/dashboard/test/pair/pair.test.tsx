@@ -132,7 +132,7 @@ describe('pairing submission', () => {
     expect(String(call?.[0])).not.toContain('fragment-secret');
   });
 
-  it('stores the device token only under aidash.token', async () => {
+  it('stores the device token only under aidash.token with rotation metadata', async () => {
     const storage = stubBrowser();
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(
       { deviceId: 'dev-1', deviceToken: 'token-value' },
@@ -141,9 +141,16 @@ describe('pairing submission', () => {
 
     await submitPairing({ secret: 'fragment-secret', confirmationCode: '654321', deviceName: 'Tablet' });
 
-    expect(storage.length).toBe(1);
+    // The credential itself appears under exactly one key; the id and issue time let
+    // the tablet rotate that credential later without recovering the token from disk.
+    const values = Array.from({ length: storage.length }, (_, index) => {
+      const key = storage.key(index);
+      return key === null ? null : storage.getItem(key);
+    });
+    expect(values.filter((value) => value === 'token-value')).toHaveLength(1);
     expect(storage.getItem('aidash.token')).toBe('token-value');
-    expect(storage.key(0)).toBe('aidash.token');
+    expect(storage.getItem('aidash.deviceId')).toBe('dev-1');
+    expect(Number(storage.getItem('aidash.tokenIssuedAt'))).not.toBeNaN();
   });
 
   it('keeps the redeemed token when the invitation is replaced after the request was sent', async () => {

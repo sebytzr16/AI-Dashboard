@@ -42,6 +42,8 @@ export class RealtimeHub {
     private readonly acceptsSample: ((sample: MetricSample) => boolean) | null = null,
     private readonly acceptsAlert: ((alert: Alert) => boolean) | null = null,
     private readonly projection?: Pick<Projection, 'revision' | 'tick'>,
+    /** Re-checked per send so a rotated or revoked device stops receiving even if its close failed. */
+    private readonly isCredentialCurrent?: (auth: AuthContext) => boolean,
   ) {
     this.flushTimer = setInterval(() => this.flush(), batchMs).unref();
     this.heartbeatTimer = setInterval(() => this.heartbeat(), heartbeatMs).unref();
@@ -248,10 +250,19 @@ export class RealtimeHub {
     this.sendSnapshot(socket, peer, current);
   }
 
+  /** A rotated or revoked credential must not keep receiving, even if its close failed. */
+  private isPeerAuthorized(peer: Peer): boolean {
+    return this.isCredentialCurrent === undefined || this.isCredentialCurrent(peer.auth);
+  }
+
   private flush(): void {
     if (this.isClosing()) return;
     let current: DashboardSnapshot | undefined;
     for (const [socket, peer] of this.peers) {
+      if (!this.isPeerAuthorized(peer)) {
+        this.drop(socket);
+        continue;
+      }
       if (!peer.cursor) {
         if (Date.now() >= peer.deadline) socket.close(1008, 'Hello required');
         continue;
@@ -313,6 +324,10 @@ export class RealtimeHub {
   private heartbeat(): void {
     if (this.isClosing()) return;
     for (const [socket, peer] of this.peers) {
+      if (!this.isPeerAuthorized(peer)) {
+        this.drop(socket);
+        continue;
+      }
       if (peer.cursor) this.send(socket, { type: 'heartbeat', sentAt: new Date().toISOString() });
       this.drain(socket, peer);
     }
@@ -330,6 +345,10 @@ export class RealtimeHub {
   private send(socket: WebSocket, message: ServerMessage): void {
     const peer = this.peers.get(socket);
     if (!peer || socket.readyState !== 1) return;
+    if (!this.isPeerAuthorized(peer)) {
+      this.drop(socket);
+      return;
+    }
     if (peer.queue.length >= MAX_SEND_QUEUE) {
       this.drop(socket);
       return;

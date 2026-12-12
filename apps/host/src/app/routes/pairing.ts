@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PairBeginRequest, PairCompleteRequest, PairDevicesResponse } from '@aidash/contracts';
-import { requireAuth } from '../../auth/AuthService.js';
+import { admittedContext, requireAuth } from '../../auth/AuthService.js';
 import type { AuthService } from '../../auth/AuthService.js';
 import { AuthError } from '../../auth/errors.js';
 import { normalizeRemoteAddress } from '../../auth/request.js';
@@ -45,6 +45,7 @@ function fail(reply: FastifyReply, error: unknown): FastifyReply {
 
 export function registerPairingRoutes(app: FastifyInstance, { auth }: PairingRouteOptions): void {
   const localOnly = requireAuth(auth, true);
+  const authenticate = requireAuth(auth);
 
   app.post('/api/v1/pair/begin', { onRequest: localOnly, bodyLimit: 2_048 }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -109,6 +110,24 @@ export function registerPairingRoutes(app: FastifyInstance, { auth }: PairingRou
       }
     });
   }
+
+  // A paired device may rotate only its own credential; the host may rotate any device.
+  app.post('/api/v1/pair/devices/:id/rotate', { onRequest: authenticate, bodyLimit: 2_048 }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const { id } = request.params as { id?: unknown };
+    if (typeof id !== 'string' || id.length === 0 || id.length > 64) {
+      return fail(reply, new BadRequest());
+    }
+    const context = admittedContext(request);
+    if (context === undefined || (context.role !== 'local' && context.deviceId !== id)) {
+      return reply.code(403).send({ code: 'forbidden', message: 'Request not authorized' });
+    }
+    try {
+      return reply.send(await auth.rotate(id));
+    } catch (error) {
+      return fail(reply, error);
+    }
+  });
 
   app.get('/api/v1/pair/devices', { onRequest: localOnly }, async (_request, reply) => {
     reply.header('Cache-Control', 'no-store');

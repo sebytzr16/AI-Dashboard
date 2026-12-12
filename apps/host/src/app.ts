@@ -193,6 +193,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     acceptsSample,
     acceptsAlert,
     projection,
+    (context) => auth.isContextCurrent(context),
   );
 
   let sourceAbort: AbortController | undefined;

@@ -1,7 +1,13 @@
-import type { ApiError, PairCompleteRequest, PairCompleteResponse } from '@aidash/contracts';
+import type { ApiError, PairCompleteRequest, PairCompleteResponse, RotateDeviceResponse } from '@aidash/contracts';
 
 /** Paired-device credential written by the pairing flow. Never log or render it. */
 export const TOKEN_STORAGE_KEY = 'aidash.token';
+/** Device id issued at pairing; needed to rotate this device's own credential. */
+export const DEVICE_ID_STORAGE_KEY = 'aidash.deviceId';
+/** Epoch-ms issue time of the stored credential, so the dashboard can rotate itself. */
+export const TOKEN_ISSUED_AT_STORAGE_KEY = 'aidash.tokenIssuedAt';
+/** Device credentials are rotated on this cadence. */
+export const TOKEN_ROTATION_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export function readDeviceToken(): string | null {
   try {
@@ -10,6 +16,40 @@ export function readDeviceToken(): string | null {
   } catch {
     return null;
   }
+}
+
+function readStorageItem(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** The device id this dashboard was paired as; null when unpaired or paired before tracking. */
+export function readDeviceId(): string | null {
+  const value = readStorageItem(DEVICE_ID_STORAGE_KEY);
+  return value !== null && value.length > 0 ? value : null;
+}
+
+/** Issue time of the stored credential, or null when it predates this tracking. */
+export function readTokenIssuedAt(): number | null {
+  const value = readStorageItem(TOKEN_ISSUED_AT_STORAGE_KEY);
+  if (value === null) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Persist the one-time credential together with the metadata a later rotation needs. */
+export function saveDeviceCredential(deviceId: string, token: string, issuedAt = Date.now()): void {
+  window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
+  window.localStorage.setItem(TOKEN_ISSUED_AT_STORAGE_KEY, String(issuedAt));
+}
+
+/** True when the stored credential has reached the rotation limit. */
+export function isTokenRotationDue(issuedAt: number | null, now = Date.now()): boolean {
+  return issuedAt !== null && now - issuedAt >= TOKEN_ROTATION_INTERVAL_MS;
 }
 
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -105,4 +145,36 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
 
 export function completePairing(request: PairCompleteRequest): Promise<PairCompleteResponse> {
   return postJson<PairCompleteResponse>('/api/v1/pair/complete', request);
+}
+
+export type OwnRotationOutcome = 'unpaired' | 'not-due' | 'rotated' | 'failed';
+
+let rotationInFlight: Promise<OwnRotationOutcome> | null = null;
+
+/**
+ * Rotates this dashboard's own device credential once it reaches the 30-day limit.
+ * Only the calling device can receive and persist the one-time replacement, so the
+ * dashboard rotates itself; remote devices in the host's list stay operator-driven.
+ * A failure leaves the current credential in place and is retried on the next check.
+ */
+export function rotateOwnTokenIfDue(now = Date.now()): Promise<OwnRotationOutcome> {
+  if (rotationInFlight) return rotationInFlight;
+  const deviceId = readDeviceId();
+  const token = readDeviceToken();
+  if (deviceId === null || token === null) return Promise.resolve('unpaired');
+  if (!isTokenRotationDue(readTokenIssuedAt(), now)) return Promise.resolve('not-due');
+  rotationInFlight = (async (): Promise<OwnRotationOutcome> => {
+    try {
+      const rotated = await postJson<RotateDeviceResponse>(
+        `/api/v1/pair/devices/${encodeURIComponent(deviceId)}/rotate`, {},
+      );
+      saveDeviceCredential(rotated.deviceId, rotated.deviceToken);
+      return 'rotated';
+    } catch {
+      return 'failed';
+    }
+  })().finally(() => {
+    rotationInFlight = null;
+  });
+  return rotationInFlight;
 }

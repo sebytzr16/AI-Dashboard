@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppShell } from './app/AppShell';
 import { bootPairingPath, startStream, shouldOpenStreamForCurrentPage } from './net/stream';
-import { readDeviceToken } from './net/api';
+import { readDeviceToken, rotateOwnTokenIfDue } from './net/api';
 import { readPath } from './app/router';
 import 'uplot/dist/uPlot.min.css';
 import './styles/tokens.css';
@@ -20,5 +20,11 @@ if (pairingStart) window.history.replaceState(null, '', pairingStart);
 
 createRoot(root).render(<StrictMode><AppShell /></StrictMode>);
 
-const stopStream = shouldOpenStreamForCurrentPage(readPath()) ? startStream() : () => {};
-if (import.meta.hot) import.meta.hot.dispose(stopStream);
+// Rotate this tablet's own credential before a stream can open with a stale one.
+let stopStream: (() => void) | null = null;
+async function bootLiveStream(): Promise<void> {
+  await rotateOwnTokenIfDue().catch(() => 'failed');
+  if (shouldOpenStreamForCurrentPage(readPath())) stopStream = startStream();
+}
+void bootLiveStream();
+if (import.meta.hot) import.meta.hot.dispose(() => stopStream?.());

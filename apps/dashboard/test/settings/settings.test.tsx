@@ -8,10 +8,11 @@ import { IntegrationsCard } from '../../src/screens/settings/cards/IntegrationsC
 import { NotificationsCard } from '../../src/screens/settings/cards/NotificationsCard';
 import { PairedDeviceRow, WifiCard } from '../../src/screens/settings/cards/WifiCard';
 import {
-  IDLE_REVOKE_FLOW, applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary,
-  confirmRevoke, listenerAddress, listenerChip, maxStorageOptions, needsLanTroubleshooting, nextWizardStep,
-  previousWizardStep, reduceRevokeFlow, requestRevoke, requiresCaptureConfirmation, shouldAutoOpenSetup,
-  thresholdPatch, wizardProgress, workSessionStatusLabel,
+  IDLE_REVOKE_FLOW, TOKEN_ROTATION_INTERVAL_MS, applySettingsChange, autoDeleteOptions, buildIntegrationRows,
+  capabilitySummary, confirmRevoke, devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions,
+  needsLanTroubleshooting, nextWizardStep, previousWizardStep, reduceRevokeFlow, requestRevoke,
+  requiresCaptureConfirmation, shouldAutoOpenSetup, thresholdPatch, tokenRotationDue, wizardProgress,
+  workSessionStatusLabel,
 } from '../../src/screens/settings/logic';
 import { rebaseSettingsPatch } from '../../src/screens/settings/useSettingsSave';
 import {
@@ -358,13 +359,18 @@ describe('revoke requires confirmation', () => {
     expect(reduceRevokeFlow(requested, { type: 'close' }).target).toBeNull();
   });
 
-  it('renders a paired device row whose Revoke action is never fired by rendering', () => {
+  it('renders a paired device row whose actions are never fired by rendering', () => {
     const onRevoke = vi.fn();
-    const html = renderToStaticMarkup(<PairedDeviceRow device={device} onRevoke={onRevoke} />);
+    const onRotate = vi.fn();
+    const html = renderToStaticMarkup(
+      <PairedDeviceRow device={device} onRevoke={onRevoke} onRotate={onRotate} />,
+    );
     expect(html).toContain('Galaxy Tab S5e');
+    expect(html).toContain('Rotate now');
     expect(html).toContain('Revoke');
     expect(html).toContain('Last seen never');
     expect(onRevoke).not.toHaveBeenCalled();
+    expect(onRotate).not.toHaveBeenCalled();
   });
 
   it('row click handler only selects the target and never revokes', () => {
@@ -408,6 +414,44 @@ describe('revoke requires confirmation', () => {
     const revoke = vi.fn(async (_deviceId: string): Promise<void> => undefined);
     await expect(confirmRevoke(null, revoke)).resolves.toBe(false);
     expect(revoke).not.toHaveBeenCalled();
+  });
+});
+
+describe('device token rotation', () => {
+  const base = Date.parse('2026-11-01T00:00:00.000Z');
+  const day = 24 * 60 * 60 * 1000;
+  const device = (overrides: Partial<PairedDeviceSummary> = {}): PairedDeviceSummary => ({
+    deviceId: 'device-1',
+    name: 'Galaxy Tab S5e',
+    createdAt: new Date(base).toISOString(),
+    tokenIssuedAt: new Date(base).toISOString(),
+    lastSeen: null,
+    ...overrides,
+  });
+
+  it('is not due before the 30-day limit and is due exactly at it', () => {
+    expect(tokenRotationDue(device(), base + TOKEN_ROTATION_INTERVAL_MS - 1)).toBe(false);
+    expect(tokenRotationDue(device(), base + TOKEN_ROTATION_INTERVAL_MS)).toBe(true);
+  });
+
+  it('counts from the latest issuance and falls back to pairing time on older hosts', () => {
+    const issued = base + 20 * day;
+    expect(tokenRotationDue(device({ tokenIssuedAt: new Date(issued).toISOString() }), base + 31 * day)).toBe(false);
+    const legacy = device();
+    delete legacy.tokenIssuedAt;
+    expect(tokenRotationDue(legacy, base + 31 * day)).toBe(true);
+  });
+
+  it('selects only the devices whose credential is due', () => {
+    const devices = [
+      device({ deviceId: 'fresh', tokenIssuedAt: new Date(base + 20 * day).toISOString() }),
+      device({ deviceId: 'stale', tokenIssuedAt: new Date(base).toISOString() }),
+    ];
+    expect(devicesDueForRotation(devices, base + 31 * day).map((entry) => entry.deviceId)).toEqual(['stale']);
+  });
+
+  it('never treats an unparseable issuance timestamp as due', () => {
+    expect(tokenRotationDue(device({ tokenIssuedAt: 'not-a-date' }), base + 31 * day)).toBe(false);
   });
 });
 

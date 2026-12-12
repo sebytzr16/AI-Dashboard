@@ -225,4 +225,50 @@ describe('pairing routes', () => {
     expect(devices.statusCode).toBe(403);
     expect(devices.json()).toMatchObject({ code: 'loopback_only' });
   });
+
+  it('rotates a token only for the calling device or the host', async () => {
+    const { app, auth } = await makeApp();
+    const inviteA = await auth.begin();
+    const deviceA = await auth.complete({
+      code: secretFrom(inviteA.pairingUrl), confirmationCode: inviteA.code, deviceName: 'Tab A',
+    }, FAKE_LAN);
+    const inviteB = await auth.begin();
+    const deviceB = await auth.complete({
+      code: secretFrom(inviteB.pairingUrl), confirmationCode: inviteB.code, deviceName: 'Tab B',
+    }, FAKE_LAN);
+    const headersA = {
+      host: LAN_HOST, origin: `http://${LAN_HOST}`, authorization: `Bearer ${deviceA.deviceToken}`,
+    };
+
+    const cross = await app.inject({
+      method: 'POST', url: `/api/v1/pair/devices/${deviceB.deviceId}/rotate`, remoteAddress: FAKE_LAN, headers: headersA,
+    });
+    expect(cross.statusCode).toBe(403);
+    expect(cross.json()).toMatchObject({ code: 'forbidden' });
+
+    const self = await app.inject({
+      method: 'POST', url: `/api/v1/pair/devices/${deviceA.deviceId}/rotate`, remoteAddress: FAKE_LAN, headers: headersA,
+    });
+    expect(self.statusCode).toBe(200);
+    const rotated = self.json() as { deviceId: string; deviceToken: string };
+    expect(rotated.deviceId).toBe(deviceA.deviceId);
+    expect(rotated.deviceToken).not.toBe(deviceA.deviceToken);
+
+    const stale = await app.inject({
+      method: 'GET', url: '/probe', remoteAddress: FAKE_LAN, headers: headersA,
+    });
+    expect(stale.statusCode).toBe(401);
+    const current = await app.inject({
+      method: 'GET', url: '/probe', remoteAddress: FAKE_LAN,
+      headers: { ...headersA, authorization: `Bearer ${rotated.deviceToken}` },
+    });
+    expect(current.statusCode).toBe(200);
+
+    const host = await app.inject({
+      method: 'POST', url: `/api/v1/pair/devices/${deviceB.deviceId}/rotate`, remoteAddress: '127.0.0.1',
+      headers: { host: LOOPBACK_HOST },
+    });
+    expect(host.statusCode).toBe(200);
+    expect(host.json()).toMatchObject({ deviceId: deviceB.deviceId, deviceToken: expect.any(String) });
+  });
 });

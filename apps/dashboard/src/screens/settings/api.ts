@@ -1,7 +1,7 @@
 import type {
   ApiError, ConnectIntegrationRequest, ConnectIntegrationResponse, CurrentWorkSessionResponse, EndWorkSessionRequest,
   EndWorkSessionResponse, IntegrationsResponse, PairBeginResponse, PairDevicesResponse,
-  PairRevokeResponse, SettingsResponse, UpdateSettingsRequest,
+  PairRevokeResponse, RotateDeviceResponse, SettingsResponse, UpdateSettingsRequest,
 } from '@aidash/contracts';
 import { ApiRequestError, apiFetch, getJson, postJson } from '../../net/api';
 
@@ -50,6 +50,11 @@ export function loadPairedDevices(): Promise<PairDevicesResponse> {
 
 export function revokePairedDevice(deviceId: string): Promise<PairRevokeResponse> {
   return postJson<PairRevokeResponse>('/api/v1/pair/revoke', { deviceId });
+}
+
+/** Issue a fresh token for one device; the previous token stops working immediately. */
+export function rotatePairedDevice(deviceId: string): Promise<RotateDeviceResponse> {
+  return postJson<RotateDeviceResponse>(`/api/v1/pair/devices/${encodeURIComponent(deviceId)}/rotate`, {});
 }
 
 export function loadCurrentWorkSession(): Promise<CurrentWorkSessionResponse> {
