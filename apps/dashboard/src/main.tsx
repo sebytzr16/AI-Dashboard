@@ -14,6 +14,7 @@ import './styles/base.css';
 import './styles/components.css';
 import './styles/charts.css';
 import './styles/overview.css';
+import './styles/attention.css';
 
 async function boot(): Promise<void> {
   const root = document.getElementById('root');

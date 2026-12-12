@@ -22,6 +22,7 @@ import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson, rotateOwnTokenIfDue } from '../net/api';
 import { requestReconnect } from '../net/stream';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
+import { AttentionAlerts } from '../components/AttentionAlerts';
 import { ConfirmDialog, EmptyState, ErrorBoundary, IconButton, formatRelativeAge } from '../components/ui';
 import { NoProjectsNote } from '../components/states/EmptyStates';
 import { useNow } from '../screens/settings/useNow';
@@ -275,6 +276,7 @@ export function AppShell() {
 
   return (
     <div className="app-shell" data-orientation={orientation}>
+      <AttentionAlerts />
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="shell-top">
         <a className="shell-brand" href="/overview" onClick={follow}>
