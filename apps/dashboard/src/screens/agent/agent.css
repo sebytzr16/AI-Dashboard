@@ -457,6 +457,68 @@
 .dr-group-summary { display: flex; flex-direction: column; gap: var(--space-2); }
 .dr-resource-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--space-2); margin-bottom: var(--space-2); }
 
+/* ---------- status timeline ---------- */
+
+.dr-status-strip {
+  display: flex;
+  gap: 1px;
+  width: 100%;
+  min-height: 34px;
+  padding: 1px;
+  border: 1px solid var(--outline-soft);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+}
+.dr-status-slot { display: flex; flex: 1 1 0; min-width: 4px; }
+.dr-status-slot > .tooltip { display: flex; width: 100%; align-items: stretch; }
+.dr-status-seg {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  border-radius: 1px;
+  background: var(--status-unknown);
+  opacity: .9;
+  transition: opacity var(--motion-fast) ease;
+}
+.dr-status-slot:hover .dr-status-seg,
+.dr-status-slot:focus-within .dr-status-seg { opacity: 1; }
+.dr-status-seg[data-status="connecting"] { background: var(--status-connecting); }
+.dr-status-seg[data-status="active"] { background: var(--status-active); }
+.dr-status-seg[data-status="awaiting_tool"] { background: var(--status-awaiting-tool); }
+.dr-status-seg[data-status="awaiting_other_agent"] { background: var(--status-awaiting-other-agent); }
+.dr-status-seg[data-status="idle"] { background: var(--status-idle); }
+.dr-status-seg[data-status="completed"] { background: var(--status-completed); }
+.dr-status-seg[data-status="blocked"] { background: var(--status-blocked); }
+.dr-status-seg[data-status="failed"] { background: var(--status-failed); }
+.dr-status-seg[data-status="disconnected"] { background: var(--status-disconnected); }
+.dr-status-seg[data-status="cancelled"],
+.dr-status-seg[data-status="unknown"],
+.dr-status-seg[data-status="stale"] { background: var(--status-unknown); }
+/* Unobserved spans carry a hatch instead of a guessed status color. */
+.dr-status-seg[data-unknown="true"] {
+  background: repeating-linear-gradient(135deg,
+    rgba(175, 189, 210, .32) 0 4px,
+    rgba(175, 189, 210, .08) 4px 8px);
+}
+.dr-status-tip { display: flex; flex-direction: column; gap: 2px; font-size: var(--text-xs); }
+.dr-status-legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin-top: var(--space-2); }
+.dr-status-legend li { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-muted); font-size: var(--text-xs); }
+.dr-status-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--status-unknown); }
+.dr-status-swatch[data-status="connecting"] { background: var(--status-connecting); }
+.dr-status-swatch[data-status="active"] { background: var(--status-active); }
+.dr-status-swatch[data-status="awaiting_tool"] { background: var(--status-awaiting-tool); }
+.dr-status-swatch[data-status="awaiting_other_agent"] { background: var(--status-awaiting-other-agent); }
+.dr-status-swatch[data-status="idle"] { background: var(--status-idle); }
+.dr-status-swatch[data-status="completed"] { background: var(--status-completed); }
+.dr-status-swatch[data-status="blocked"] { background: var(--status-blocked); }
+.dr-status-swatch[data-status="failed"] { background: var(--status-failed); }
+.dr-status-swatch[data-status="disconnected"] { background: var(--status-disconnected); }
+.dr-status-swatch[data-unknown="true"] {
+  background: repeating-linear-gradient(135deg,
+    rgba(175, 189, 210, .32) 0 3px,
+    rgba(175, 189, 210, .08) 3px 6px);
+}
+
 /* ---------- chat inspector ---------- */
 
 .chat-panel { min-width: 0; }

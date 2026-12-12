@@ -16,6 +16,7 @@ import { ToolIntegrationCard, WorktreeCard } from './cards';
 import { ResourcesCard } from './ResourcesTab';
 import { ToolLog } from './LogsTab';
 import { RecentEvents } from './EventsTab';
+import { StatusTimeline } from './StatusTimeline';
 import {
   ACTIVITY_METRICS, contextFor, rateFor, seriesFor,
 } from './helpers';
@@ -181,6 +182,7 @@ export function OverviewTab({ agent, group, members }: {
     <div className="dr-tab-grid">
       <CurrentTaskCard agent={agent} />
       <ActivityChart agentId={agent.id} />
+      <StatusTimeline agent={agent} />
       <div className="dr-two-col">
         <ToolIntegrationCard agent={agent} />
         <WorktreeCard agent={agent} />
