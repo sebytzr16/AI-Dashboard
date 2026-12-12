@@ -1,6 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppShell } from './app/AppShell';
+import { ErrorBoundary } from './components/ui';
+import { installUnhandledRejectionHandler } from './lib/diagnostics';
 import { bootPairingPath, startStream, shouldOpenStreamForCurrentPage } from './net/stream';
 import { readDeviceToken } from './net/api';
 import { hasPendingTabletHandoff, hasTabletRecoveryState, tabletRecovery } from './net/tabletLink';
@@ -20,13 +22,18 @@ function boot(): void {
   const restoring = shouldStartStream(readPath()) && hasTabletRecoveryState();
   const pairingStart = restoring ? null : bootPairingPath(readPath(), window.location.hostname, readDeviceToken());
   if (pairingStart) window.history.replaceState(null, '', pairingStart);
-  createRoot(root).render(<StrictMode><AppShell /></StrictMode>);
+  const stopRejectionLog = installUnhandledRejectionHandler();
+  createRoot(root).render(
+    <StrictMode>
+      <ErrorBoundary variant="screen"><AppShell /></ErrorBoundary>
+    </StrictMode>,
+  );
 
   if (import.meta.env.PROD && isTabletOrigin(window.location.origin) && 'serviceWorker' in navigator) {
     void navigator.serviceWorker.register('/tablet-sw.js').catch(() => undefined);
   }
   const stopStream = restoring || shouldOpenStreamForCurrentPage(readPath()) ? startStream(tabletRecovery()) : () => {};
-  if (import.meta.hot) import.meta.hot.dispose(stopStream);
+  if (import.meta.hot) import.meta.hot.dispose(() => { stopStream(); stopRejectionLog(); });
 }
 
 void boot();
