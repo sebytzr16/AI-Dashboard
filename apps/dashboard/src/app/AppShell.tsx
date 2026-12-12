@@ -1,11 +1,13 @@
 import {
-  Activity, Bell, Circle, Clock3, Eye, EyeOff, GitFork, LayoutGrid, Loader2, Maximize2, Minimize2, Settings, Wifi, WifiOff,
+  Activity, Bell, Circle, Clock3, Eye, EyeOff, GitFork, LayoutGrid, Loader2, Maximize2, Minimize2, Settings, Stethoscope,
+  Wifi, WifiOff,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { EndWorkSessionRequest, EndWorkSessionResponse, SettingsResponse } from '@aidash/contracts';
 import { DEFAULT_AGENT_ROLES } from '@aidash/contracts';
 import { Agent } from '../screens/agent';
+import { Doctor } from '../screens/doctor';
 import { Overview } from '../screens/overview';
 import { Pair } from '../screens/pair';
 import { Performance } from '../screens/performance';
@@ -85,6 +87,7 @@ function screen(path: string): ReactNode {
     case '/performance': return <Performance />;
     case '/workflow': return <Workflow />;
     case '/timeline': return <Timeline />;
+    case '/doctor': return <Doctor />;
     case '/settings': return <DashboardSettingsScreen />;
     default: {
       const agentId = agentIdFromPath(path);
@@ -264,6 +267,9 @@ export function AppShell() {
           <a className="shell-link shell-bell" href="/timeline" onClick={follow} aria-label={`Alerts${alertCount ? `, ${alertCount} active` : ''}`}>
             <Bell size={19} aria-hidden="true" />
             {alertCount > 0 ? <span className="shell-badge" aria-hidden="true">{alertCount > 99 ? '99+' : alertCount}</span> : null}
+          </a>
+          <a className="shell-link" href="/doctor" onClick={follow} aria-label="Doctor" aria-current={path === '/doctor' ? 'page' : undefined}>
+            <Stethoscope size={19} aria-hidden="true" />
           </a>
           <a className="shell-link" href="/settings" onClick={follow} aria-label="Settings" aria-current={path === '/settings' ? 'page' : undefined}>
             <Settings size={19} aria-hidden="true" />
