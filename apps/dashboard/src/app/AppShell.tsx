@@ -17,10 +17,11 @@ import { connectionPill, projectDisplayName } from '../store/selectors';
 import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson } from '../net/api';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
-import { ConfirmDialog, EmptyState, IconButton } from '../components/ui';
+import { ConfirmDialog, EmptyState, IconButton, ShortcutHelp } from '../components/ui';
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
 } from './router';
+import { useGlobalShortcuts } from './useGlobalShortcuts';
 
 export { navigate } from './router';
 
@@ -112,6 +113,8 @@ export function AppShell() {
   const setPrivacyMode = useDashboard((state) => state.setPrivacyMode);
   const alertCount = useDashboard((state) =>
     (state.snapshot?.alerts ?? []).filter((alert) => alert.state === 'active' && !alert.suppressed).length);
+
+  const shortcuts = useGlobalShortcuts({ enabled: !isPairingPath(path) && !isPairingRequired() });
 
   const [targetSessionId, setTargetSessionId] = useState<string | null>(null);
   const [endOpen, setEndOpen] = useState(false);
@@ -332,6 +335,8 @@ export function AppShell() {
           <Activity size={16} aria-hidden="true" /> Done Working for Today
         </button>
       </nav>
+
+      <ShortcutHelp open={shortcuts.helpOpen} onClose={shortcuts.closeHelp} />
 
       <ConfirmDialog
         open={endOpen}

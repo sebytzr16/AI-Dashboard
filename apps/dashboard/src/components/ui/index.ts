@@ -13,6 +13,8 @@ export type { PanelCollapsible, PanelCollapseContextValue, PanelProps } from './
 export { useCollapsed } from './useCollapsed';
 export { QualityBadge } from './QualityBadge';
 export type { QualityBadgeProps } from './QualityBadge';
+export { ShortcutHelp } from './ShortcutHelp';
+export type { ShortcutHelpProps } from './ShortcutHelp';
 export { Skeleton, SkeletonPanel } from './Skeleton';
 export type { SkeletonProps } from './Skeleton';
 export { StatTile } from './StatTile';
