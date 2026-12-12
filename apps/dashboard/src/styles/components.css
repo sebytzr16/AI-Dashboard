@@ -120,7 +120,9 @@
 .status-chip[data-status="blocked"] { --chip-color: var(--status-blocked); }
 .status-chip[data-status="failed"] { --chip-color: var(--status-failed); }
 .status-chip[data-status="disconnected"] { --chip-color: var(--status-disconnected); }
-.status-chip[data-status="unknown"] { --chip-color: var(--status-unknown); }
+.status-chip[data-status="unknown"],
+.status-chip[data-status="stale"],
+.status-chip[data-status="cancelled"] { --chip-color: var(--status-unknown); }
 
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: 0 0 auto; box-shadow: 0 0 8px currentColor; }
 .status-dot[data-status="connecting"] { background: var(--status-connecting); }
@@ -132,9 +134,13 @@
 .status-dot[data-status="blocked"] { background: var(--status-blocked); }
 .status-dot[data-status="failed"] { background: var(--status-failed); }
 .status-dot[data-status="disconnected"] { background: var(--status-disconnected); }
-.status-dot[data-status="unknown"] { background: var(--status-unknown); }
+.status-dot[data-status="unknown"],
+.status-dot[data-status="stale"],
+.status-dot[data-status="cancelled"] { background: var(--status-unknown); }
 .status-chip[data-status="idle"] .status-dot,
-.status-chip[data-status="unknown"] .status-dot { box-shadow: none; }
+.status-chip[data-status="unknown"] .status-dot,
+.status-chip[data-status="stale"] .status-dot,
+.status-chip[data-status="cancelled"] .status-dot { box-shadow: none; }
 .status-chip[data-compact="true"] { padding: 0 6px; font-size: 11px; }
 
 /* ---------- quality badge ---------- */

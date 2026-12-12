@@ -43,7 +43,7 @@ function AgentMiniRow({ agent, index }: { agent: AgentInstance; index: number })
     <li className="dr-mini-row">
       <span className="dr-mini-icon" aria-hidden="true"><Bot size={14} /></span>
       <a className="dr-mini-name truncate" href={`/agents/${encodeURIComponent(agent.id)}`}>{name}</a>
-      <StatusChip status={agent.status} compact />
+      <StatusChip status={agent.effectiveStatus ?? agent.status} compact />
       <span className="dr-mini-rate tabular">
         <MeasuredValue value={rate} format={formatCompact} unit="t/s" unavailableReason="Throughput not reported" />
       </span>
@@ -65,7 +65,7 @@ function ChildAgentList({ title, agents, pseudonyms }: {
   pseudonyms: PseudonymIndex;
 }) {
   if (agents.length === 0) return null;
-  const busy = agents.filter((agent) => isBusyStatus(agent.status)).length;
+  const busy = agents.filter((agent) => isBusyStatus(agent.effectiveStatus ?? agent.status)).length;
   return (
     <Panel
       title={title}
@@ -141,7 +141,7 @@ export function OverviewTab({ agent, group, members }: {
   const pseudonyms = useMemo(() => buildPseudonymIndex(snapshot), [snapshot]);
 
   if (group) {
-    const busy = members.filter((member) => isBusyStatus(member.status)).length;
+    const busy = members.filter((member) => isBusyStatus(member.effectiveStatus ?? member.status)).length;
     return (
       <div className="dr-tab-grid">
         <Panel title="Group overview" className="dr-card">

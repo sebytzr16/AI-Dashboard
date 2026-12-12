@@ -25,10 +25,31 @@ export type StreamGap = StreamWindow & {
   reason: GapReason;
 };
 
+export interface EntityPatch<T> {
+  upsert: readonly T[];
+  remove: readonly Id[];
+  order?: readonly Id[];
+}
+
+/** Authoritative changes since the snapshot or state patch last sent to this peer. */
+export interface ProjectedStatePatch extends Pick<DashboardSnapshot, 'groups' | 'rollups' | 'asOf' | 'capacity'> {
+  baseRevision: number;
+  revision: number;
+  recentEvents?: DashboardSnapshot['recentEvents'];
+  agents?: EntityPatch<DashboardSnapshot['agents'][number]>;
+  tasks?: EntityPatch<DashboardSnapshot['tasks'][number]>;
+  alerts?: EntityPatch<DashboardSnapshot['alerts'][number]>;
+  worktrees?: EntityPatch<DashboardSnapshot['worktrees'][number]>;
+  connections?: EntityPatch<DashboardSnapshot['connections'][number]>;
+  integrations?: EntityPatch<DashboardSnapshot['integrations'][number]>;
+  projects?: EntityPatch<DashboardSnapshot['projects'][number]>;
+  notes?: EntityPatch<DashboardSnapshot['notes'][number]>;
+}
+
 export type ServerMessage =
   | ({ type: 'hello'; schemaVersion: typeof SCHEMA_VERSION; heartbeatMs: number } & StreamWindow)
   | { type: 'snapshot'; snapshot: DashboardSnapshot }
-  | ({ type: 'event.batch'; events: readonly NormalizedEvent[] } & StreamWindow)
+  | ({ type: 'event.batch'; events: readonly NormalizedEvent[]; state?: ProjectedStatePatch } & StreamWindow)
   | ({ type: 'metric.batch'; samples: readonly MetricSample[] } & StreamWindow)
   | { type: 'alert'; alert: Alert; hostSequence: number }
   | { type: 'adapter.health'; event: NormalizedEvent<'adapter.health'> }

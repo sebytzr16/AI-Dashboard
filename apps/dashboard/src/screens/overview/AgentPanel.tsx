@@ -25,6 +25,7 @@ const STATUS_LABEL: Readonly<Record<string, string>> = {
   failed: 'failed',
   disconnected: 'disconnected',
   unknown: 'unknown',
+  stale: 'stale',
 };
 
 export const AgentPanel = memo(function AgentPanel({ agentId, placement }: { agentId: string; placement?: PanelPlacement }) {
@@ -52,6 +53,8 @@ export const AgentPanel = memo(function AgentPanel({ agentId, placement }: { age
   }
 
   const name = maskAgentName(agent.name, Math.max(agentIndex, 0), privacyMode);
+  const status = agent.effectiveStatus ?? agent.status;
+  const activity = status === 'stale' ? undefined : agent.activity;
   const role = agent.role ?? agent.model ?? agent.provider ?? 'Agent';
   const initials = name.trim().slice(0, 2);
   const context = contextFromRollup(rollup);
@@ -84,7 +87,7 @@ export const AgentPanel = memo(function AgentPanel({ agentId, placement }: { age
           </span>
           <span className="agent-role truncate">{role}</span>
         </div>
-        <StatusChip status={agent.status} />
+        <StatusChip status={status} />
         {placement ? <PanelPinMenu {...placement} target={{ kind: 'agent', id: agentId }} name={name} /> : null}
         <IconButton
           label={`Open ${name} details`}
@@ -101,7 +104,7 @@ export const AgentPanel = memo(function AgentPanel({ agentId, placement }: { age
       <div className="agent-status-row">
         <Activity size={14} aria-hidden="true" />
         <span className="truncate">
-          Status: <strong>{agent.activity ?? STATUS_LABEL[agent.status] ?? agent.status}</strong>
+          Status: <strong>{activity ?? STATUS_LABEL[status] ?? status}</strong>
         </span>
       </div>
 

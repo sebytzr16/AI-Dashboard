@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CAPABILITY_KEYS } from '@aidash/contracts';
 import type {
   AgentGroup, AgentInstance, DashboardSnapshot, Measured, MetricRollup, MetricSample, NormalizedEvent, Quality,
   ToolIntegration,
 } from '@aidash/contracts';
 import { useDashboard } from '../src/store';
+import { Projection } from '../../host/src/state/Projection';
+import { diffProjectedState } from '../../host/src/realtime/projectedState';
 import { maskAgentName, maskPath, maskProjectName, maskWorktreeLabel, PRIVACY_PLACEHOLDER } from '../src/store/privacy';
 import { pointsFromSamples, appendPoints, CHART_WINDOW_MS } from '../src/store/metrics';
 import {
@@ -914,5 +916,45 @@ describe('estimated cost', () => {
     expect(selectWorkSessionCostSample(state)?.measurement.value).toBe(2.46);
     expect(selectWorkSessionCostSample(state)?.measurement.value).toBe(2.46);
     expect(scans).toBe(1);
+  });
+});
+describe('authoritative state batches', () => {
+  beforeEach(() => useDashboard.getState().reset());
+
+  it('applies host group, rollup and freshness changes without replacing untouched agents', () => {
+    const projection = new Projection();
+    projection.reset(WORK_SESSION.id);
+    const parent = { ...agentEvent(1), agentId: 'parent' };
+    const child = { ...agentEvent(2), agentId: 'child', parentAgentId: 'parent' };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(parent.observedTimestamp));
+    let before: DashboardSnapshot;
+    let after: DashboardSnapshot;
+    try {
+      projection.apply(parent);
+      before = projection.snapshot(WORK_SESSION, [parent]);
+      clock.mockReturnValue(Date.parse(child.observedTimestamp) + 1_000);
+      projection.apply(child);
+      after = projection.snapshot(WORK_SESSION, [parent, child]);
+    } finally {
+      clock.mockRestore();
+    }
+    useDashboard.getState().applySnapshot(before);
+    const patch = JSON.parse(JSON.stringify(diffProjectedState(before, after)));
+    expect(after.asOf).not.toBe(before.asOf);
+    expect(after.revision).toBe(before.revision! + 1);
+    const cursor = { workSessionId: WORK_SESSION.id, lastHostSequence: 2 };
+
+    expect(useDashboard.getState().applyEventBatch([child], cursor, patch)).toBe(true);
+    const applied = useDashboard.getState().snapshot;
+    expect(applied?.groups).toEqual(after.groups);
+    expect(applied?.groups[0]?.agentIds).toEqual(['child']);
+    expect(applied?.rollups).toEqual(after.rollups);
+    expect(applied?.asOf).toEqual(after.asOf);
+    expect(applied?.agents[0]).toBe(before.agents[0]);
+    expect(useDashboard.getState().applyEventBatch([], cursor, patch)).toBe(false);
+    expect(useDashboard.getState().applyEventBatch([], { ...cursor, workSessionId: 'other' }, {
+      ...patch, baseRevision: after.revision, revision: after.revision! + 1,
+    })).toBe(false);
+    expect(useDashboard.getState().snapshot).toBe(applied);
   });
 });

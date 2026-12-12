@@ -90,10 +90,15 @@ export function startStream(): () => void {
         attempts = 0;
         return;
       case 'event.batch':
-        state.applyEventBatch(message.events, {
+        if (!state.applyEventBatch(message.events, {
           workSessionId: message.workSessionId,
           lastHostSequence: message.throughHostSequence,
-        });
+        }, message.state)) {
+          // An empty reconnect cursor asks the host for a fresh snapshot.
+          state.reset(true);
+          client.close(1000);
+          return;
+        }
         acknowledge(client);
         return;
       case 'metric.batch':

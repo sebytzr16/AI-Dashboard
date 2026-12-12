@@ -1,4 +1,4 @@
-import type { AgentStatus, Id, Measured, Provenance, Scope, Severity, Timestamp } from './common.js';
+import type { AgentStatus, EventSource, Id, Measured, Provenance, Scope, Severity, Timestamp } from './common.js';
 import type { AdapterCapabilities } from './adapter.js';
 import type { AdapterHealthPayload } from './events.js';
 
@@ -47,6 +47,11 @@ export interface AgentInstance {
   parentAgentId: Id | null;
   parentProvenance?: Provenance;
   status: AgentStatus;
+  effectiveStatus?: AgentStatus;
+  liveness?: {
+    evidence: EventSource['method'];
+    lastEventAt: Timestamp | null;
+  };
   statusProvenance: Provenance;
   lastObservedAt: Timestamp | null;
   projectId?: Id;

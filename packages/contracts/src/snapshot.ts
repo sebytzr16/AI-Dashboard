@@ -47,6 +47,9 @@ export interface DashboardSnapshot {
   schemaVersion: typeof SCHEMA_VERSION;
   mode: 'demo' | 'live';
   asOf: Timestamp;
+  /** Present on hosts that stream authoritative state. Independent of the event cursor. */
+  revision?: number;
+  capacity?: { agentsDropped: number; tasksDropped: number };
   throughHostSequence: number;
   workSession: WorkSession | null;
   integrations: readonly ToolIntegration[];

@@ -370,7 +370,7 @@ function RelationshipNodeRow({
         <span className="truncate" title={name}>{name}</span>
         {node.children.length > 0 ? <Tag tone="iris">{node.children.length} report{node.children.length === 1 ? '' : 's'}</Tag> : null}
         {isReviewer ? <Tag tone="amber">reviewer</Tag> : null}
-        <StatusChip status={node.agent.status} compact />
+        <StatusChip status={node.agent.effectiveStatus ?? node.agent.status} compact />
       </button>
       {renderChildren && node.children.length > 0 ? (
         <ul

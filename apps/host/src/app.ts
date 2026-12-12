@@ -91,6 +91,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     config.stalenessMs,
     acceptsIntegrationSource,
     (integrationId) => describeProjectionIntegration(integrationId),
+    () => config.stallMs ?? currentSettings.thresholds.stallMinutes * 60_000,
   );
   projection.setMode(mode);
   const sessions = new WorkSessionManager();
@@ -173,6 +174,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     acceptsAgent,
     acceptsSample,
     acceptsAlert,
+    projection,
   );
 
   let sourceAbort: AbortController | undefined;
