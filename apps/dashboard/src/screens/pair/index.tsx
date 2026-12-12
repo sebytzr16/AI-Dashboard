@@ -123,12 +123,12 @@ export function PairForm({ secret, signal, blocked = false, onBusyChange, onPair
             className="pair-input"
             type="text"
             value={deviceName}
-            maxLength={64}
+            maxLength={40}
             autoComplete="off"
             aria-describedby="pair-device-help"
             onChange={(event) => setDeviceName(event.target.value)}
           />
-          <span className="pair-hint" id="pair-device-help">Shown in Settings on the host, 1-64 characters.</span>
+          <span className="pair-hint" id="pair-device-help">Shown in Settings on the host, 1-40 characters.</span>
         </div>
 
         <div className="pair-field">
@@ -251,12 +251,12 @@ export function PairOnboarding({
             className="pair-input"
             type="text"
             value={deviceName}
-            maxLength={64}
+            maxLength={40}
             autoComplete="off"
             aria-describedby="pair-device-help"
             onChange={(event) => setDeviceName(event.target.value)}
           />
-          <span className="pair-hint" id="pair-device-help">Shown in Settings on the host, 1-64 characters.</span>
+          <span className="pair-hint" id="pair-device-help">Shown in Settings on the host, 1-40 characters.</span>
         </div>
 
         <div className="pair-field">

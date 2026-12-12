@@ -68,13 +68,17 @@ export function registerHealthRoutes(
     app.options(HEALTH_PATH, (request, reply) => tabletPreflight(request, reply, tablet.auth, 'GET'));
   }
   app.get<{ Querystring: { nonce?: string } }>(HEALTH_PATH, (request, reply) => {
+    // Every liveness answer, including the discovery early returns, identifies the service.
+    reply.header(HEALTH_SERVICE_HEADER, HEALTH_SERVICE_ID);
     const health = diagnostics?.health() ??
       { status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION };
     const warnings = typeof resolved.configWarnings === 'function'
       ? resolved.configWarnings() : resolved.configWarnings ?? [];
     const base: HealthResponse = warnings.length > 0 ? { ...health, configWarnings: warnings } : health;
     // A request from the tablet's own Origin takes the discovery path below.
-    if (tablet && (tablet.auth.checkRequestOrigin(request) || tabletCors(request, reply, tablet.auth))) {
+    const cors = tablet ? tabletCors(request, reply, tablet.auth) : null;
+    if (tablet && (cors || tablet.auth.checkRequestOrigin(request))) {
+      if (cors) reply.header('Access-Control-Expose-Headers', HEALTH_SERVICE_HEADER);
       const target = tablet.auth.tabletOrigin(request);
       if (!target) return reply.send(base);
       const pin = tablet.tls.discoveryPin();
@@ -102,7 +106,6 @@ export function registerHealthRoutes(
         reply.header('Access-Control-Expose-Headers', HEALTH_SERVICE_HEADER);
       }
     }
-    reply.header(HEALTH_SERVICE_HEADER, HEALTH_SERVICE_ID);
     return reply.send(base);
   });
   app.get('/api/v1/capabilities', (): CapabilitiesResponse => ({

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { TOKEN_STORAGE_KEY } from '../../src/net/api';
+import { DEVICE_ID_STORAGE_KEY, TOKEN_ISSUED_AT_STORAGE_KEY, TOKEN_STORAGE_KEY } from '../../src/net/api';
 import { findTabletHost } from '../../src/net/tabletDiscovery';
 import { rememberTabletHost, tabletRecovery } from '../../src/net/tabletLink';
 
@@ -73,6 +73,7 @@ it('resumes confirmation from the staged credential after a lost response and re
   const pendingKey = 'aidash.tabletHandoff';
   const token = 'a'.repeat(43);
   const data = new Map([[pendingKey, JSON.stringify({
+    deviceId: 'dev_handoff',
     deviceToken: token,
     discovery: { installId: 'b'.repeat(43), discoveryKey: 'c'.repeat(122) },
     source: 'https://192.168.1.11:4317',
@@ -101,9 +102,12 @@ it('resumes confirmation from the staged credential after a lost response and re
   expect(confirm).toHaveBeenLastCalledWith('/api/v1/pair/handoff/confirm',
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ deviceToken: token }) }));
   expect(data.get(TOKEN_STORAGE_KEY)).toBe(token);
+  expect(data.get(DEVICE_ID_STORAGE_KEY)).toBe('dev_handoff');
+  expect(Number(data.get(TOKEN_ISSUED_AT_STORAGE_KEY))).toBeGreaterThan(0);
   expect(data.has(pendingKey)).toBe(false);
 
   const stage = (deviceToken: string) => data.set(pendingKey, JSON.stringify({
+    deviceId: 'dev_handoff',
     deviceToken,
     discovery: { installId: 'b'.repeat(43), discoveryKey: 'c'.repeat(122) },
     source: 'https://192.168.1.11:4317',

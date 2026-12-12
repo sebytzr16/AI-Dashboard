@@ -2,16 +2,20 @@
 export const DEVICE_LABEL_MAX_LENGTH = 40;
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+// Bidi overrides/embeddings and zero-width marks can hide or reorder a label.
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
-/** A trimmed, 1-40 character label without control characters. */
+/** A trimmed, 1-40 character label without control or bidi characters. */
 export function validDeviceLabel(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
-  return trimmed.length > 0 && trimmed.length <= DEVICE_LABEL_MAX_LENGTH && !CONTROL_CHARACTERS.test(value);
+  return trimmed.length > 0 && trimmed.length <= DEVICE_LABEL_MAX_LENGTH &&
+    !CONTROL_CHARACTERS.test(value) && !BIDI_CONTROLS.test(value);
 }
 
 function cleanLabelPart(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return value.replace(/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+    .replace(/\s+/g, ' ').trim();
 }
 
 /** Android model/family tokens that identify a device reliably enough to label it. */

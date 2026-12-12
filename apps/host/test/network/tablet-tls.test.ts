@@ -241,7 +241,7 @@ it('serves public TLS and pairing responses through the live host, rebinds and r
     expect(bootstrap.body).not.toContain(code);
     noKeys(bootstrap.body);
     const pending = JSON.parse(/const pending = (.*);/.exec(bootstrap.body)![1]!);
-    expect(pending).toEqual({ deviceToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+    expect(pending).toEqual({ deviceId: initial.deviceId, deviceToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
       source: origin, discovery: initial.discovery });
     const confirmation = await lan('/api/v1/pair/handoff/confirm', 'POST', { ...json, Origin: nextOrigin },
       JSON.stringify({ deviceToken: pending.deviceToken }));

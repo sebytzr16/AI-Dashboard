@@ -319,7 +319,9 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
     const result = await renamePairedDevice(target.deviceId, label);
     setDevices((current) => current === null
       ? current
-      : current.map((device) => (device.deviceId === result.device.deviceId ? result.device : device)));
+      : current.map((device) => (device.deviceId === result.device.deviceId
+        ? { ...device, name: result.device.name }
+        : device)));
   }
 
   async function handleRotate(): Promise<void> {

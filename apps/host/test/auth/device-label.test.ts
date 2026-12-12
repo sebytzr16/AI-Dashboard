@@ -6,6 +6,7 @@ import fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
 import type { PairBeginResponse, PairDeviceRenameResponse, PairDevicesResponse } from '@aidash/contracts';
 import { AuthService } from '../../src/auth/AuthService.js';
+import { defaultDeviceLabel, validDeviceLabel } from '../../src/auth/deviceLabel.js';
 import { registerPairingRoutes } from '../../src/app/routes/pairing.js';
 
 const FAKE_LAN = '192.168.1.10';
@@ -141,6 +142,30 @@ describe('paired device labels', () => {
     expect(auth.listDevices()).toMatchObject([{ deviceId: paired.deviceId, name: 'Paired device' }]);
 
     expect((await rename(app, paired.deviceId, 'x'.repeat(40))).statusCode).toBe(200);
+  });
+
+  it('rejects Unicode bidi control characters when pairing and renaming', async () => {
+    const { app, auth } = await makeApp();
+    const bidiLabels = ['\u202eKitchen', 'Kitchen\u2066', '\u200eTablet', '\u061cTab'];
+    for (const deviceName of bidiLabels) {
+      const response = await app.inject({
+        method: 'POST', url: '/api/v1/pair/complete', remoteAddress: FAKE_LAN,
+        headers: { host: LAN_HOST, origin: `http://${LAN_HOST}` },
+        payload: { code: 'x'.repeat(22), confirmationCode: '123456', deviceName },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({ code: 'invalid_request' });
+    }
+    const paired = await pairDevice(app, auth, { deviceName: 'Tablet' });
+    for (const label of bidiLabels) {
+      expect((await rename(app, paired.deviceId, label)).statusCode).toBe(400);
+    }
+    expect(auth.listDevices()).toMatchObject([{ deviceId: paired.deviceId, name: 'Tablet' }]);
+  });
+
+  it('keeps the default device label valid', () => {
+    expect(validDeviceLabel(defaultDeviceLabel(GALAXY_TAB_UA))).toBe(true);
+    expect(defaultDeviceLabel(`\u202e${GALAXY_TAB_UA}`)).toBe('Galaxy Tab (Chrome)');
   });
 
   it('returns 404 for an unknown device and keeps administration loopback-only', async () => {

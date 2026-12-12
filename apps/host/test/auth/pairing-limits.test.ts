@@ -120,6 +120,24 @@ describe('pairing lockout', () => {
     await expect(auth.complete(WRONG_CODE, address)).rejects.toMatchObject({ code: 'invalid_invitation' });
   });
 
+  it('clears the pairing lockout after a USB handoff is confirmed', async () => {
+    const auth = makeAuth();
+    const usbOrigin = `http://${FAKE_LAN}:4317`;
+    const invitation = auth.beginUsb();
+    const paired = await auth.complete({
+      code: invitation.secret, confirmationCode: invitation.code, deviceName: 'Tablet',
+    }, '198.51.100.40', undefined, undefined, usbOrigin);
+    expect(paired).toMatchObject({ confirmationRequired: true });
+    const { pairingLockout } = auth as unknown as { pairingLockout: FailureLockout };
+    const address = '198.51.100.41';
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await expect(auth.complete(WRONG_CODE, address)).rejects.toMatchObject({ code: 'invalid_invitation' });
+    }
+    expect(pairingLockout.isLocked(address)).toBe(true);
+    await auth.confirmHandoff(paired.deviceToken, usbOrigin, address);
+    expect(pairingLockout.isLocked(address)).toBe(false);
+  });
+
   it('does not reveal whether an invitation exists through the error response', async () => {
     const auth = makeAuth();
     const invitation = await auth.begin();

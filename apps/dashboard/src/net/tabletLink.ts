@@ -1,5 +1,5 @@
 import type { DiscoveryPin } from '@aidash/contracts';
-import { readDeviceToken, TOKEN_STORAGE_KEY } from './api';
+import { readDeviceToken, saveDeviceCredential } from './api';
 import { findTabletHost, isTabletOrigin, sameTabletSubnet } from './tabletDiscovery';
 
 const LINK_KEY = 'aidash.tabletLink';
@@ -7,6 +7,7 @@ const HANDOFF_PATH = '/api/v1/pair/handoff';
 const PENDING_KEY = 'aidash.tabletHandoff';
 const SUCCESSOR_KEY = 'aidash.tabletSuccessor';
 const CREDENTIAL_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const KEY_PATTERN = /^[A-Za-z0-9_-]{122}$/;
 
 interface HostLink extends DiscoveryPin {
@@ -14,6 +15,7 @@ interface HostLink extends DiscoveryPin {
 }
 
 interface PendingHandoff {
+  deviceId: string;
   deviceToken: string;
   discovery: DiscoveryPin;
   source: string | null;
@@ -49,10 +51,11 @@ function readLink(): HostLink | null {
 function readPending(): PendingHandoff | null {
   try {
     const value = JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? 'null') as Partial<PendingHandoff> | null;
-    if (typeof value?.deviceToken === 'string' && CREDENTIAL_PATTERN.test(value.deviceToken) &&
+    if (typeof value?.deviceId === 'string' && DEVICE_ID_PATTERN.test(value.deviceId) &&
+        typeof value?.deviceToken === 'string' && CREDENTIAL_PATTERN.test(value.deviceToken) &&
         validPin(value.discovery) && (value.source === null || (typeof value.source === 'string' &&
         value.source !== window.location.origin && sameTabletSubnet(window.location.origin, value.source)))) {
-      return { deviceToken: value.deviceToken, discovery: value.discovery, source: value.source };
+      return { deviceId: value.deviceId, deviceToken: value.deviceToken, discovery: value.discovery, source: value.source };
     }
   } catch {
     // Storage may have been cleared or disabled.
@@ -93,14 +96,15 @@ async function confirmToken(token: string, signal: AbortSignal): Promise<Respons
 
 function saveConfirmedToken(pending: PendingHandoff): void {
   rememberTabletHost(pending.discovery);
-  window.localStorage.setItem(TOKEN_STORAGE_KEY, pending.deviceToken);
+  saveDeviceCredential(pending.deviceId, pending.deviceToken);
   window.localStorage.removeItem(SUCCESSOR_KEY);
   window.localStorage.removeItem(PENDING_KEY);
 }
 
-export async function confirmUsbPairing(deviceToken: string, discovery: DiscoveryPin | undefined): Promise<void> {
-  if (!validPin(discovery) || !CREDENTIAL_PATTERN.test(deviceToken)) throw new Error('Invalid tablet credential');
-  const pending = { deviceToken, discovery, source: null };
+export async function confirmUsbPairing(deviceId: string, deviceToken: string, discovery: DiscoveryPin | undefined): Promise<void> {
+  if (!DEVICE_ID_PATTERN.test(deviceId) || !validPin(discovery) ||
+      !CREDENTIAL_PATTERN.test(deviceToken)) throw new Error('Invalid tablet credential');
+  const pending = { deviceId, deviceToken, discovery, source: null };
   window.localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
   const staged = readPending();
   if (staged?.deviceToken !== deviceToken) throw new Error('The browser did not store the tablet credential');

@@ -7,7 +7,7 @@ export const PAIR_INVALID_MESSAGE =
 export const PAIR_RATE_LIMITED_MESSAGE = 'Too many attempts, wait a minute';
 export const PAIR_NETWORK_MESSAGE = 'Cannot reach the host; check you are on the same Wi-Fi';
 export const PAIR_GENERIC_MESSAGE = 'Pairing could not be completed; try again';
-export const DEVICE_NAME_MESSAGE = 'Device name must be 1-64 characters';
+export const DEVICE_NAME_MESSAGE = 'Device name must be 1-40 characters';
 export const CONFIRMATION_CODE_MESSAGE = 'Enter the 6-digit code shown on the host PC';
 export const INVITATION_LINK_INVALID_MESSAGE = 'Paste the complete invitation link from the host PC';
 export const INVITATION_LINK_WRONG_ORIGIN_MESSAGE = 'This link is for another address: open it directly';
@@ -175,7 +175,8 @@ export interface PairingFormValues {
 /** Returns the first validation message, or null when the form may be submitted. */
 export function validatePairingForm({ deviceName, confirmationCode }: PairingFormValues): string | null {
   const name = deviceName.trim();
-  if (name.length < 1 || name.length > 64) return DEVICE_NAME_MESSAGE;
+  if (name.length < 1 || name.length > 40 ||
+      /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name)) return DEVICE_NAME_MESSAGE;
   if (!/^\d{6}$/.test(confirmationCode.trim())) return CONFIRMATION_CODE_MESSAGE;
   return null;
 }
@@ -247,7 +248,7 @@ export async function submitPairing(
   });
   try {
     if (result.confirmationRequired) {
-      await confirmUsbPairing(result.deviceToken, result.discovery);
+      await confirmUsbPairing(result.deviceId, result.deviceToken, result.discovery);
     } else {
       rememberTabletHost(result.discovery);
     }

@@ -298,6 +298,23 @@ describe('pairing routes', () => {
     expect(host.statusCode).toBe(200);
     expect(host.json()).toMatchObject({ deviceId: deviceB.deviceId, deviceToken: expect.any(String) });
   });
+
+  it('lets only one of two concurrent rotations admitted with the same token succeed', async () => {
+    const { app, auth } = await makeApp();
+    const invite = await auth.begin();
+    const device = await auth.complete({
+      code: secretFrom(invite.pairingUrl), confirmationCode: invite.code, deviceName: 'Tab',
+    }, FAKE_LAN);
+    const headers = {
+      host: LAN_HOST, origin: `http://${LAN_HOST}`, authorization: `Bearer ${device.deviceToken}`,
+    };
+    const rotate = () => app.inject({
+      method: 'POST', url: `/api/v1/pair/devices/${device.deviceId}/rotate`, remoteAddress: FAKE_LAN, headers,
+    });
+    const results = await Promise.all([rotate(), rotate()]);
+    expect(results.map((result) => result.statusCode).sort()).toEqual([200, 401]);
+    expect(auth.listDevices()).toHaveLength(1);
+  });
 });
 
 it('resumes issuance and only retires the source credential after confirmation', async () => {

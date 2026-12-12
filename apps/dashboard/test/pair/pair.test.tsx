@@ -93,9 +93,9 @@ describe('pairing fragment secret', () => {
 });
 
 describe('pairing form validation', () => {
-  it('accepts a 1-64 character name and exactly six digits', () => {
+  it('accepts a 1-40 character name and exactly six digits', () => {
     expect(validatePairingForm({ deviceName: 'Tablet', confirmationCode: '123456' })).toBeNull();
-    expect(validatePairingForm({ deviceName: 'x'.repeat(64), confirmationCode: '000000' })).toBeNull();
+    expect(validatePairingForm({ deviceName: 'x'.repeat(40), confirmationCode: '000000' })).toBeNull();
   });
 
   it('rejects an empty or overlong device name', () => {

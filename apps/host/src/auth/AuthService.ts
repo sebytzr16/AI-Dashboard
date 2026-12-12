@@ -143,7 +143,7 @@ function summarizeDevice({ deviceId, name, createdAt, lastSeen }: StoredDevice):
 
 function validText(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= maxLength &&
-    !/[\u0000-\u001f\u007f]/.test(value);
+    !/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value);
 }
 
 function deviceModel(userAgent?: string, modelHint?: string): string | null {
@@ -287,7 +287,7 @@ export class AuthService {
     if (typeof code !== 'string' || !SECRET_PATTERN.test(code)) {
       throw this.invalidInvitation(address);
     }
-    if (!validText(request.deviceName, 64) || typeof request.confirmationCode !== 'string') {
+    if (!validDeviceLabel(request.deviceName) || typeof request.confirmationCode !== 'string') {
       throw this.invalidPairingRequest(address);
     }
     const deviceName = request.deviceName.trim();
@@ -421,6 +421,7 @@ export class AuthService {
         await this.writeDevices(next);
         this.devices = next;
         this.recordPairedInvitation(invitationDigest, device.deviceId, this.now());
+        this.pairingLockout.reset(normalizeRemoteAddress(address));
         return;
       }
       const handoff = [...this.handoffs.values()].find((entry) => entry.replacement &&
@@ -501,14 +502,21 @@ export class AuthService {
     });
   }
 
-  /** Issue a fresh token for one device and invalidate the previous token. */
-  async rotate(deviceId: string): Promise<RotateDeviceResponse> {
+  /**
+   * Issue a fresh token for one device and invalidate the previous token.
+   * A device caller passes the digest its request was admitted with, so a queued
+   * rotation cannot replace a token issued by a newer request.
+   */
+  async rotate(deviceId: string, expectedTokenDigest?: string): Promise<RotateDeviceResponse> {
     if (typeof deviceId !== 'string' || deviceId.length === 0 || deviceId.length > 64) {
       throw new AuthError('invalid_request', 400, 'Pairing request is invalid');
     }
     return this.mutate(async () => {
       const existing = this.devices.get(deviceId);
       if (existing === undefined) throw new AuthError('unknown_device', 404, 'Device is not paired');
+      if (expectedTokenDigest !== undefined && existing.tokenDigest !== expectedTokenDigest) {
+        throw new AuthError('unauthorized', 401, 'Authentication required');
+      }
       return this.replaceToken(existing, existing.lastAddress);
     });
   }
@@ -760,7 +768,9 @@ export class AuthService {
       for (const entry of raw.devices) {
         if (loaded.size >= this.maxDevices) break;
         if (!isRecord(entry)) continue;
-        const { deviceId, name, tokenDigest, createdAt, tokenIssuedAt, lastSeen, model, lastAddress } = entry;
+        const { deviceId, name: storedName, tokenDigest, createdAt, tokenIssuedAt, lastSeen, model, lastAddress } = entry;
+        // Names stored before bidi controls were rejected are cleaned, not dropped, so the device stays paired.
+        const name = typeof storedName === 'string' ? storedName.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '') : storedName;
         if (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId)) continue;
         if (!validText(name, 64)) continue;
         if (typeof tokenDigest !== 'string' || !DIGEST_HEX_PATTERN.test(tokenDigest)) continue;

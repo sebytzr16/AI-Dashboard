@@ -31,11 +31,14 @@ async function boot(): Promise<void> {
     </StrictMode>,
   );
 
-  if (import.meta.env.PROD && isTabletOrigin(window.location.origin) && 'serviceWorker' in navigator) {
+  // Exactly one worker may own an origin's service-worker scope. The tablet origin
+  // uses its own offline shell worker; every other origin uses the generic one.
+  if (import.meta.env.PROD && 'serviceWorker' in navigator && isTabletOrigin(window.location.origin)) {
     void navigator.serviceWorker.register('/tablet-sw.js').catch(() => undefined);
+  } else {
+    // Register the offline app-shell worker so a cached shell survives a host outage.
+    registerServiceWorker();
   }
-  // Register the offline app-shell worker so a cached shell survives a host outage.
-  registerServiceWorker();
   // Rotate this tablet's own credential before a stream can open with a stale one.
   if (!restoring) await rotateOwnTokenIfDue().catch(() => 'failed');
   const stopStream = restoring || shouldOpenStreamForCurrentPage(readPath()) ? startStream(tabletRecovery()) : () => {};

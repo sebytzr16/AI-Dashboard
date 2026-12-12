@@ -2,6 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fastify from 'fastify';
+import type { AuthService } from '../../src/auth/AuthService.js';
+import { registerHealthRoutes } from '../../src/app/routes/health.js';
+import type { TabletTls } from '../../src/tls/TabletTls.js';
 import { buildApp } from '../../src/app.js';
 
 const FOREIGN_ORIGIN = 'http://192.168.1.9:4317';
@@ -64,5 +68,60 @@ describe('health liveness probe from another LAN origin', () => {
       headers: { host: '127.0.0.1:4317', origin: FOREIGN_ORIGIN },
     });
     expect(response.statusCode).toBe(403);
+  });
+});
+
+describe('health discovery responses', () => {
+  const target = { hostname: '192.168.1.10', protocol: 'https:' as const, port: 4317 };
+
+  function tabletApp(discoveryPin: () => { installId: string; discoveryKey: string } | null) {
+    const auth = {
+      checkRequestOrigin: () => true,
+      tabletOrigin: () => target,
+    } as unknown as AuthService;
+    const tls = {
+      discoveryPin,
+      signDiscovery: () => null,
+    } as unknown as TabletTls;
+    const app = fastify({ logger: false });
+    registerHealthRoutes(app, undefined, {}, { auth, tls });
+    return app;
+  }
+
+  it('marks the answer even when discovery returns early without a pin', async () => {
+    const app = tabletApp(() => null);
+    try {
+      const response = await app.inject({
+        url: '/api/v1/health', headers: { host: '192.168.1.10:4317' },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['x-aidash-service']).toBe('aidash');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('exposes the service marker to a permitted cross-origin tablet', async () => {
+    const auth = {
+      checkRequestOrigin: () => false,
+      tabletOrigin: () => target,
+    } as unknown as AuthService;
+    const tls = {
+      discoveryPin: () => ({ installId: 'a'.repeat(43), discoveryKey: 'b'.repeat(122) }),
+      signDiscovery: () => null,
+    } as unknown as TabletTls;
+    const app = fastify({ logger: false });
+    registerHealthRoutes(app, undefined, {}, { auth, tls });
+    try {
+      const response = await app.inject({
+        url: '/api/v1/health', headers: { origin: 'https://192.168.1.11:4317' },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['access-control-allow-origin']).toBe('https://192.168.1.11:4317');
+      expect(response.headers['access-control-expose-headers']).toBe('X-AIDash-Service');
+      expect(response.headers['x-aidash-service']).toBe('aidash');
+    } finally {
+      await app.close();
+    }
   });
 });

@@ -52,7 +52,7 @@ function fail(reply: FastifyReply, error: unknown): FastifyReply {
   return reply.code(500).send({ code: 'pairing_failed', message: 'Pairing operation failed' });
 }
 
-function handoffDocument(reply: FastifyReply, pending: { deviceToken: string; discovery: DiscoveryPin; source: string }) {
+function handoffDocument(reply: FastifyReply, pending: { deviceId: string; deviceToken: string; discovery: DiscoveryPin; source: string }) {
   const nonce = randomBytes(16).toString('base64');
   const data = JSON.stringify(pending).replace(/</g, '\\u003c');
   return reply.type('text/html; charset=utf-8')
@@ -161,8 +161,8 @@ export function registerPairingRoutes(app: FastifyInstance, { auth, discoveryPin
       if (!body?.[1] || !discovery) return reply.code(400).send();
       try {
         const address = normalizeRemoteAddress(request.socket.remoteAddress);
-        const { deviceToken, source } = await auth.redeemHandoff(body[1], origins.destination, origins.source, address);
-        return handoffDocument(reply, { deviceToken, source, discovery });
+        const { deviceId, deviceToken, source } = await auth.redeemHandoff(body[1], origins.destination, origins.source, address);
+        return handoffDocument(reply, { deviceId, deviceToken, source, discovery });
       } catch (error) {
         return fail(reply, error);
       }
@@ -212,7 +212,7 @@ export function registerPairingRoutes(app: FastifyInstance, { auth, discoveryPin
       return reply.code(403).send({ code: 'forbidden', message: 'Request not authorized' });
     }
     try {
-      return reply.send(await auth.rotate(id));
+      return reply.send(await auth.rotate(id, context.role === 'device' ? context.tokenDigest : undefined));
     } catch (error) {
       return fail(reply, error);
     }
