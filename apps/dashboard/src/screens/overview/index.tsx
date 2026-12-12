@@ -70,7 +70,7 @@ export function Overview() {
   );
   const panels = resolved.panels;
   useEffect(() => {
-    if (resolved.selection !== panelSelection) {
+    if (JSON.stringify(resolved.selection) !== JSON.stringify(panelSelection)) {
       useDashboard.getState().setPanelSelection(resolved.selection);
     }
   }, [resolved.selection, panelSelection]);
