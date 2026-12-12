@@ -1,0 +1,7 @@
+{
+  "type": "hello",
+  "schemaVersion": 1,
+  "heartbeatMs": 25000,
+  "workSessionId": "ws:fixture",
+  "throughHostSequence": 42
+}

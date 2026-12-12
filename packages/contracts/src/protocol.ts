@@ -1,6 +1,9 @@
-import type { Id, SCHEMA_VERSION, Timestamp } from './common.js';
+import { SCHEMA_VERSION, SEVERITIES, isQuality } from './common.js';
+import type { Id, Timestamp } from './common.js';
 import type { Alert } from './entities.js';
+import { isEventType } from './events.js';
 import type { NormalizedEvent } from './events.js';
+import { METRIC_SCOPE_KINDS } from './snapshot.js';
 import type { DashboardSnapshot, MetricSample } from './snapshot.js';
 
 export const STREAM_PATH = '/api/v1/stream';
@@ -70,6 +73,180 @@ export function isClientMessage(value: unknown): value is ClientMessage {
     return value.lastHostSequence === null || isHostSequence(value.lastHostSequence);
   }
   return value.type === 'ack' && 'hostSequence' in value && isHostSequence(value.hostSequence);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNullableId(value: unknown): boolean {
+  return value === null || (typeof value === 'string' && value.length > 0);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+const SNAPSHOT_COLLECTIONS = [
+  'integrations', 'connections', 'projects', 'runtimeSessions', 'agents', 'groups', 'panels',
+  'tasks', 'worktrees', 'alerts', 'notes', 'rollups', 'samples', 'recentEvents',
+] as const;
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string';
+}
+
+function isWorkSessionValue(value: unknown): value is DashboardSnapshot['workSession'] {
+  if (value === null) return true;
+  return isRecord(value)
+    && isNonEmptyString(value.id)
+    && isNonEmptyString(value.startedAt)
+    && (value.status === 'active' || value.status === 'closing' || value.status === 'closed')
+    && typeof value.captureContent === 'boolean'
+    && typeof value.retainAnonymousAggregates === 'boolean';
+}
+
+function isEventSourceValue(value: unknown): boolean {
+  return isRecord(value)
+    && isNonEmptyString(value.integrationId)
+    && isNullableString(value.sourceVersion)
+    && isNonEmptyString(value.connectionId)
+    && isNullableString(value.sourceSessionId)
+    && (value.method === 'hook' || value.method === 'jsonl' || value.method === 'read_only_sqlite'
+      || value.method === 'local_api' || value.method === 'sampler' || value.method === 'derived'
+      || value.method === 'synthetic' || value.method === 'custom');
+}
+
+function isNormalizedEventValue(value: unknown): value is NormalizedEvent {
+  return isRecord(value)
+    && isEventType(value.type)
+    && value.schemaVersion === SCHEMA_VERSION
+    && isNonEmptyString(value.eventId)
+    && isNonEmptyString(value.workSessionId)
+    && isEventSourceValue(value.source)
+    && isNonEmptyString(value.observedTimestamp)
+    && SEVERITIES.some((severity) => severity === value.severity)
+    && isQuality(value.quality)
+    && typeof value.containsSensitiveContent === 'boolean'
+    && isHostSequence(value.hostSequence)
+    && isRecord(value.payload);
+}
+
+function isMetricSampleValue(value: unknown): value is MetricSample {
+  if (!isRecord(value)) return false;
+  const scope = value.scope;
+  const measurement = value.measurement;
+  return isNonEmptyString(value.workSessionId)
+    && isNonEmptyString(value.metric)
+    && isRecord(scope)
+    && METRIC_SCOPE_KINDS.some((kind) => kind === scope.kind)
+    && isNonEmptyString(scope.id)
+    && isEventSourceValue(value.source)
+    && isRecord(measurement)
+    && isQuality(measurement.quality)
+    && (measurement.value === null || typeof measurement.value === 'number')
+    && isNonEmptyString(value.unit)
+    && isNonEmptyString(value.periodStart)
+    && isNonEmptyString(value.periodEnd)
+    && (value.mode === 'delta' || value.mode === 'cumulative' || value.mode === 'snapshot');
+}
+
+function isAlertValue(value: unknown): value is Alert {
+  return isRecord(value)
+    && isNonEmptyString(value.id)
+    && isNonEmptyString(value.ruleId)
+    && isNonEmptyString(value.title)
+    && isNonEmptyString(value.workSessionId)
+    && SEVERITIES.some((severity) => severity === value.severity)
+    && (value.state === 'active' || value.state === 'resolved')
+    && isNonEmptyString(value.raisedAt)
+    && typeof value.acknowledged === 'boolean'
+    && typeof value.suppressed === 'boolean';
+}
+
+function isEntityPatchValue(value: unknown): boolean {
+  return isRecord(value) && Array.isArray(value.upsert) && Array.isArray(value.remove);
+}
+
+function isProjectedStatePatchValue(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (!isHostSequence(value.baseRevision) || !isHostSequence(value.revision)) return false;
+  if (!isNonEmptyString(value.asOf)) return false;
+  if (!Array.isArray(value.groups) || !Array.isArray(value.rollups)) return false;
+  for (const key of ['agents', 'tasks', 'alerts', 'worktrees', 'connections', 'integrations', 'projects', 'notes']) {
+    if (value[key] !== undefined && !isEntityPatchValue(value[key])) return false;
+  }
+  if (value.recentEvents !== undefined && !Array.isArray(value.recentEvents)) return false;
+  return true;
+}
+
+function isSnapshotValue(value: unknown): value is DashboardSnapshot {
+  if (!isRecord(value)) return false;
+  if (value.schemaVersion !== SCHEMA_VERSION) return false;
+  if (value.mode !== 'demo' && value.mode !== 'live') return false;
+  if (!isNonEmptyString(value.asOf)) return false;
+  if (!isHostSequence(value.throughHostSequence)) return false;
+  if (!isWorkSessionValue(value.workSession)) return false;
+  for (const key of SNAPSHOT_COLLECTIONS) {
+    if (!Array.isArray(value[key])) return false;
+  }
+  if (value.revision !== undefined && !isHostSequence(value.revision)) return false;
+  if (value.capacity !== undefined) {
+    if (!isRecord(value.capacity)
+      || !isHostSequence(value.capacity.agentsDropped)
+      || !isHostSequence(value.capacity.tasksDropped)) return false;
+  }
+  return true;
+}
+
+/** Clients reject unknown or malformed host frames before applying them to state. */
+export function isServerMessage(value: unknown): value is ServerMessage {
+  if (!isRecord(value)) return false;
+  switch (value.type) {
+    case 'hello':
+      return value.schemaVersion === SCHEMA_VERSION
+        && isHostSequence(value.heartbeatMs)
+        && isNullableId(value.workSessionId)
+        && isHostSequence(value.throughHostSequence);
+    case 'snapshot':
+      return isSnapshotValue(value.snapshot);
+    case 'event.batch':
+      return isNullableId(value.workSessionId)
+        && isHostSequence(value.throughHostSequence)
+        && Array.isArray(value.events)
+        && value.events.every(isNormalizedEventValue)
+        && (value.state === undefined || isProjectedStatePatchValue(value.state));
+    case 'metric.batch':
+      return isNullableId(value.workSessionId)
+        && isHostSequence(value.throughHostSequence)
+        && Array.isArray(value.samples)
+        && value.samples.every(isMetricSampleValue);
+    case 'alert':
+      return isAlertValue(value.alert) && isHostSequence(value.hostSequence);
+    case 'adapter.health': {
+      const event = value.event;
+      return isNormalizedEventValue(event) && event.type === 'adapter.health';
+    }
+    case 'session.closed':
+      return isNonEmptyString(value.workSessionId) && isNonEmptyString(value.closedAt);
+    case 'reset':
+      return isNullableId(value.workSessionId)
+        && (value.reason === 'session_closed' || value.reason === 'session_started'
+          || value.reason === 'host_reset');
+    case 'heartbeat':
+      return isNonEmptyString(value.sentAt);
+    case 'gap':
+      return isNullableId(value.workSessionId)
+        && isHostSequence(value.throughHostSequence)
+        && (value.requestedHostSequence === null || isHostSequence(value.requestedHostSequence))
+        && (value.oldestHostSequence === null || isHostSequence(value.oldestHostSequence))
+        && (value.reason === 'retention' || value.reason === 'session_changed'
+          || value.reason === 'cursor_ahead' || value.reason === 'overload');
+    case 'error':
+      return isNonEmptyString(value.code) && isNonEmptyString(value.message);
+    default:
+      return false;
+  }
 }
 
 export function isHostSequence(value: unknown): value is number {
