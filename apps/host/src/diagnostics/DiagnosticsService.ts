@@ -1,9 +1,11 @@
-import { SCHEMA_VERSION } from '@aidash/contracts';
-import type { AdapterHealthPayload, HealthResponse, Id } from '@aidash/contracts';
+import { LatencyRecorder, SCHEMA_VERSION } from '@aidash/contracts';
+import type { AdapterHealthPayload, HealthResponse, Id, LatencyStats, NormalizedEvent } from '@aidash/contracts';
 import type { EventBus } from '../events/EventBus.js';
 
 const MAX_ADAPTERS = 64;
 const MAX_REASON_CHARS = 200;
+/** Bounded intake marks so a slow peer cannot pin the map; older marks only lose ingest-to-send. */
+const MAX_INGEST_MARKS = 4096;
 
 /** Strips likely local paths and credentials so diagnostics never carry source-sensitive text. */
 function redactReason(reason: string | undefined): string | undefined {
@@ -19,6 +21,9 @@ function redactReason(reason: string | undefined): string | undefined {
 /** Records bounded, redacted diagnostics without raw exception messages or source paths. */
 export class DiagnosticsService {
   private readonly adapterHealthMap = new Map<Id, AdapterHealthPayload>();
+  private readonly latency = new LatencyRecorder(2000);
+  /** Host intake clock per hostSequence, so ingest-to-send never depends on adapter timestamps. */
+  private readonly ingestAt = new Map<number, number>();
   private degradedSince: string | null = null;
   private lastIngestionOverloadAt: string | null = null;
 
@@ -30,10 +35,57 @@ export class DiagnosticsService {
 
   resetIngestion(): void {
     this.lastIngestionOverloadAt = null;
+    this.ingestAt.clear();
   }
 
   ingestion(bus: EventBus) {
     return { ...bus.statsSnapshot(), lastOverloadAt: this.lastIngestionOverloadAt };
+  }
+
+  /**
+   * Records source availability to host intake for one ingested event. `ingestAtMs`
+   * is the host clock captured at intake, not the adapter's observed timestamp: an
+   * adapter that stamps the source record (or lags behind a backlog) would otherwise
+   * collapse source-to-ingest and absorb the whole delay into ingest-to-send. The
+   * source timestamp exists only when the adapter reports it; a missing timestamp
+   * stays unmeasured instead of being guessed.
+   */
+  recordIngest(event: Pick<NormalizedEvent, 'sourceTimestamp' | 'hostSequence'>, ingestAtMs: number): void {
+    if (!Number.isFinite(ingestAtMs)) return;
+    this.rememberIngest(event.hostSequence, ingestAtMs);
+    if (event.sourceTimestamp === undefined) return;
+    const source = Date.parse(event.sourceTimestamp);
+    if (!Number.isFinite(source)) return;
+    this.latency.record('sourceToIngest', ingestAtMs - source);
+  }
+
+  /**
+   * Records host normalize/queue time when a batch is handed to the transport.
+   * The intake mark is consumed after the first send so the same event replayed
+   * to another peer cannot count ingest-to-send twice.
+   */
+  recordSend(sentAt: number, events: readonly Pick<NormalizedEvent, 'hostSequence'>[]): void {
+    for (const event of events) {
+      const ingest = this.ingestAt.get(event.hostSequence);
+      // An event the host never recorded at intake is unmeasured, never zero.
+      if (ingest === undefined) continue;
+      this.ingestAt.delete(event.hostSequence);
+      this.latency.record('ingestToSend', sentAt - ingest);
+    }
+  }
+
+  private rememberIngest(hostSequence: number, at: number): void {
+    this.ingestAt.delete(hostSequence);
+    this.ingestAt.set(hostSequence, at);
+    while (this.ingestAt.size > MAX_INGEST_MARKS) {
+      const oldest = this.ingestAt.keys().next().value;
+      if (oldest === undefined) break;
+      this.ingestAt.delete(oldest);
+    }
+  }
+
+  latencyStats(): LatencyStats {
+    return this.latency.stats();
   }
 
   reportAdapter(adapterId: Id, health: AdapterHealthPayload): void {

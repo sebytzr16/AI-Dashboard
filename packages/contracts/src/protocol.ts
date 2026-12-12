@@ -10,12 +10,15 @@ export interface StreamCursor {
 }
 
 export type ClientMessage =
-  | ({ type: 'hello' } & StreamCursor)
+  /** `sentAt` is the client clock (epoch ms) when the hello request left; used for the clock offset. */
+  | ({ type: 'hello'; sentAt?: number } & StreamCursor)
   | { type: 'ack'; workSessionId: Id | null; hostSequence: number };
 
 export interface StreamWindow {
   workSessionId: Id | null;
   throughHostSequence: number;
+  /** Host clock (epoch ms) when the message was handed to the transport; absent on replay. */
+  sentAt?: number;
 }
 
 export type GapReason = 'retention' | 'session_changed' | 'cursor_ahead' | 'overload';

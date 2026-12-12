@@ -28,6 +28,9 @@ export interface DashboardStore {
   hasGap: boolean;
   projectId: string | null;
   privacyMode: boolean;
+  /** Bumped when a latency sample is recorded so `selectLatencyStats` re-runs. */
+  latencyRevision: number;
+  bumpLatencyRevision(): void;
   setConnection(connection: ConnectionState): void;
   selectProject(projectId: string | null): void;
   setPrivacyMode(privacyMode: boolean): void;
@@ -70,7 +73,9 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   hasGap: false,
   projectId: null,
   privacyMode: false,
+  latencyRevision: 0,
 
+  bumpLatencyRevision: () => set((state) => ({ latencyRevision: state.latencyRevision + 1 })),
   setConnection: (connection) => set({ connection }),
   selectProject: (projectId) => set({ projectId }),
   setPrivacyMode: (privacyMode) => set({ privacyMode }),

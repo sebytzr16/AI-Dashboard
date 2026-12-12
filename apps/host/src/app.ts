@@ -127,7 +127,11 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const registry = new AdapterRegistry((adapterId, health) => diagnostics.reportAdapter(adapterId, health));
 
   const bus = new EventBus((id, event) => sessions.accepts(id) && acceptsIntegrationEvent(event), (event) => {
+    // Capture the host intake clock here, next to append: adapter timestamps describe
+    // the source, not when the host actually received the event.
+    const ingestAt = Date.now();
     store.append(event);
+    diagnostics.recordIngest(event, ingestAt);
     projection.apply(event);
     metrics.apply(event);
     if (event.type === 'adapter.health') {
@@ -193,6 +197,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     acceptsSample,
     acceptsAlert,
     projection,
+    (sentAt, events) => diagnostics.recordSend(sentAt, events),
   );
 
   let sourceAbort: AbortController | undefined;
@@ -539,7 +544,10 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       resourceSampling: () => currentSettings.resourceSampling,
       aggregateHistory: aggregateHistory.enabled,
     });
-    app.get('/api/v1/diagnostics', () => ({ ingestion: diagnostics.ingestion(bus) }));
+    app.get('/api/v1/diagnostics', () => ({
+      ingestion: diagnostics.ingestion(bus),
+      latency: diagnostics.latencyStats(),
+    }));
     registerSnapshotRoutes(app, snapshot);
     registerTelemetryRoutes(app, store, snapshot);
     registerWorkSessionRoutes(app, sessions, startSession, publishBoundary, {
