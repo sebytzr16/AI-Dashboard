@@ -17,7 +17,7 @@ export { Skeleton, SkeletonPanel } from './Skeleton';
 export type { SkeletonProps } from './Skeleton';
 export { StatTile } from './StatTile';
 export type { StatTileProps } from './StatTile';
-export { StatusChip } from './StatusChip';
+export { STATUS_LABELS, StatusChip, statusLabel } from './StatusChip';
 export type { StatusChipProps } from './StatusChip';
 export { Tag } from './Tag';
 export type { TagProps } from './Tag';
