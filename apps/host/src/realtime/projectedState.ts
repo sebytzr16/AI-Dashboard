@@ -21,6 +21,7 @@ export function diffProjectedState(before: DashboardSnapshot, after: DashboardSn
   const agents = diffEntities(before.agents, after.agents);
   const tasks = diffEntities(before.tasks, after.tasks);
   const alerts = diffEntities(before.alerts, after.alerts);
+  const attention = diffEntities(before.attention ?? [], after.attention ?? []);
   const worktrees = diffEntities(before.worktrees, after.worktrees);
   const connections = diffEntities(before.connections, after.connections);
   const integrations = diffEntities(before.integrations, after.integrations);
@@ -37,6 +38,7 @@ export function diffProjectedState(before: DashboardSnapshot, after: DashboardSn
     ...(agents ? { agents } : {}),
     ...(tasks ? { tasks } : {}),
     ...(alerts ? { alerts } : {}),
+    ...(attention ? { attention } : {}),
     ...(worktrees ? { worktrees } : {}),
     ...(connections ? { connections } : {}),
     ...(integrations ? { integrations } : {}),

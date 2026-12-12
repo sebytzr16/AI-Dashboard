@@ -318,6 +318,8 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   line-height: 17px;
   text-align: center;
 }
+.shell-attention { position: relative; color: var(--amber); }
+.shell-attention .shell-badge { background: var(--amber); color: #2a1a06; }
 
 /* ---------- banners ---------- */
 

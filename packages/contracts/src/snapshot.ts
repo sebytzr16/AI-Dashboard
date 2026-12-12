@@ -1,7 +1,7 @@
 import type { EventSource, Id, Measured, SCHEMA_VERSION, Scope, Timestamp } from './common.js';
 import { PANEL_TARGET_KINDS } from './entities.js';
 import type {
-  AgentGroup, AgentInstance, Alert, Connection, DashboardPanel, Note, Project,
+  AgentGroup, AgentInstance, Alert, AttentionRequest, Connection, DashboardPanel, Note, PanelTarget, Project,
   RuntimeSession, Task, ToolIntegration, WorkSession, Worktree,
 } from './entities.js';
 import type { NormalizedEvent } from './events.js';
@@ -66,6 +66,8 @@ export interface DashboardSnapshot {
   tasks: readonly Task[];
   worktrees: readonly Worktree[];
   alerts: readonly Alert[];
+  /** Evidence that an agent may need its owner; notification only. */
+  attention?: readonly AttentionRequest[];
   notes: readonly Note[];
   rollups: readonly MetricRollup[];
   samples: readonly MetricSample[];

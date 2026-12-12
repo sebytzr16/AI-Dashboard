@@ -7,14 +7,16 @@ import { ApiRequestError } from '../../src/net/api';
 import { IntegrationsCard } from '../../src/screens/settings/cards/IntegrationsCard';
 import { NotificationsCard } from '../../src/screens/settings/cards/NotificationsCard';
 import { PairedDeviceRow, WifiCard } from '../../src/screens/settings/cards/WifiCard';
+import type { AttentionPermission } from '../../src/lib/attention';
 import {
-  IDLE_REVOKE_FLOW, TOKEN_ROTATION_INTERVAL_MS, applySettingsChange, autoDeleteOptions, buildIntegrationRows,
-  capabilitySummary, confirmRevoke, devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions,
-  needsLanTroubleshooting, nextWizardStep, previousWizardStep, reduceRevokeFlow, requestRevoke,
-  requiresCaptureConfirmation, shouldAutoOpenSetup, thresholdPatch, tokenRotationDue, wizardProgress,
-  workSessionStatusLabel,
+  IDLE_REVOKE_FLOW, TOKEN_ROTATION_INTERVAL_MS, applyAttentionRequest, applySavedSettingsToStore,
+  applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary, confirmRevoke,
+  devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions, needsLanTroubleshooting,
+  nextWizardStep, previousWizardStep, reduceRevokeFlow, requestRevoke, requiresCaptureConfirmation,
+  shouldAutoOpenSetup, thresholdPatch, tokenRotationDue, wizardProgress, workSessionStatusLabel,
 } from '../../src/screens/settings/logic';
 import { rebaseSettingsPatch } from '../../src/screens/settings/useSettingsSave';
+import { useDashboard } from '../../src/store';
 import {
   capabilities, claudeTool, degradedFixture, detectedFixture, enabledFixture, settingsFixture,
 } from './fixtures';
@@ -323,18 +325,63 @@ describe('LAN listener truth', () => {
 });
 
 describe('host alert settings', () => {
+  it('applies a saved attention-requests setting to the live store without a reload', () => {
+    useDashboard.setState({ attentionNotifications: false, agentRoles: null });
+    applySavedSettingsToStore({
+      ...settingsFixture,
+      notifications: { ...settingsFixture.notifications, attentionRequests: true },
+    });
+    expect(useDashboard.getState().attentionNotifications).toBe(true);
+  });
+
   it('shows the stored threshold and disables alert controls on paired devices', () => {
     const paired = renderToStaticMarkup(
       <NotificationsCard settings={settingsFixture} hostname="192.168.1.42" onSaved={noop} />,
     );
     expect(paired).toContain('Change this on the host PC');
     expect(paired).toMatch(/<input(?=[^>]*id="settings-context-warn")(?=[^>]*disabled)(?=[^>]*value="85")/);
-    expect(paired.match(/<input(?=[^>]*type="checkbox")(?=[^>]*disabled)/g)).toHaveLength(5);
+    expect(paired.match(/<input(?=[^>]*type="checkbox")(?=[^>]*disabled)/g)).toHaveLength(6);
 
     const host = renderToStaticMarkup(
       <NotificationsCard settings={settingsFixture} hostname="localhost" onSaved={noop} />,
     );
     expect(host).not.toMatch(/<input(?=[^>]*id="settings-context-warn")(?=[^>]*disabled)/);
+  });
+});
+
+describe('attention notification permission', () => {
+  it('always saves the switch and keeps it off when permission is denied or unavailable', async () => {
+    const denied = vi.fn(async (_enabled: boolean) => undefined);
+    await expect(applyAttentionRequest(
+      async (): Promise<AttentionPermission> => 'denied',
+      denied,
+    )).resolves.toBe('denied');
+    expect(denied).toHaveBeenCalledWith(false);
+
+    const threw = vi.fn(async (_enabled: boolean) => undefined);
+    await expect(applyAttentionRequest(
+      async (): Promise<AttentionPermission> => { throw new Error('requestPermission unavailable'); },
+      threw,
+    )).resolves.toBe('unsupported');
+    expect(threw).toHaveBeenCalledWith(false);
+
+    const granted = vi.fn(async (_enabled: boolean) => undefined);
+    await expect(applyAttentionRequest(
+      async (): Promise<AttentionPermission> => 'granted',
+      granted,
+    )).resolves.toBe('granted');
+    expect(granted).toHaveBeenCalledWith(true);
+  });
+
+  it('offers a device-local permission control to paired devices', () => {
+    const html = renderToStaticMarkup(
+      <NotificationsCard
+        settings={{ ...settingsFixture, notifications: { ...settingsFixture.notifications, attentionRequests: true } }}
+        hostname="192.168.1.42"
+        onSaved={noop}
+      />,
+    );
+    expect(html).toContain('Browser notifications on this device');
   });
 });
 

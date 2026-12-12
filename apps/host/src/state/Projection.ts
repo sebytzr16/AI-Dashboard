@@ -6,6 +6,7 @@ import type {
   WorkSession, Worktree,
 } from '@aidash/contracts';
 import { orderTimeline } from './Timeline.js';
+import { attentionFromAlerts } from '../attention/AttentionRequests.js';
 
 /** How long a value may go unrefreshed before it is labelled stale. */
 export const DEFAULT_STALENESS_MS = 120_000;
@@ -517,6 +518,7 @@ export class Projection {
     const worktrees = closing ? [] : [...this.worktrees.values()];
     const projects = closing ? [] : [...this.projects.values()];
     const alerts = closing ? [] : [...this.alerts.values()].map(({ alert }) => alert).filter((alert) => this.acceptsAlert(alert));
+    const attention = closing ? [] : attentionFromAlerts(alerts);
     const integrationViews = closing ? { connections: [], integrations: [] } : this.buildIntegrationViews();
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -539,6 +541,7 @@ export class Projection {
       tasks,
       worktrees,
       alerts,
+      attention,
       notes: closing ? [] : this.notes.filter((note) => this.acceptsAgent(note.agentId)),
       rollups,
       samples: mergedSamples,

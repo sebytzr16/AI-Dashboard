@@ -1,6 +1,6 @@
 import { SCHEMA_VERSION, SEVERITIES, isQuality } from './common.js';
 import type { Id, Timestamp } from './common.js';
-import type { Alert } from './entities.js';
+import type { Alert, AttentionRequest } from './entities.js';
 import { isEventType } from './events.js';
 import type { NormalizedEvent } from './events.js';
 import { METRIC_SCOPE_KINDS } from './snapshot.js';
@@ -45,6 +45,7 @@ export interface ProjectedStatePatch extends Pick<DashboardSnapshot, 'groups' | 
   agents?: EntityPatch<DashboardSnapshot['agents'][number]>;
   tasks?: EntityPatch<DashboardSnapshot['tasks'][number]>;
   alerts?: EntityPatch<DashboardSnapshot['alerts'][number]>;
+  attention?: EntityPatch<AttentionRequest>;
   worktrees?: EntityPatch<DashboardSnapshot['worktrees'][number]>;
   connections?: EntityPatch<DashboardSnapshot['connections'][number]>;
   integrations?: EntityPatch<DashboardSnapshot['integrations'][number]>;

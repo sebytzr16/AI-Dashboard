@@ -37,12 +37,15 @@ export interface DashboardStore {
   /** Bumped when a latency sample is recorded so `selectLatencyStats` re-runs. */
   latencyRevision: number;
   bumpLatencyRevision(): void;
+  /** Opt-in browser notification for AttentionRequest evidence; off until settings load. */
+  attentionNotifications: boolean;
   setConnection(connection: ConnectionState): void;
   selectProject(projectId: string | null): void;
   setPrivacyMode(privacyMode: boolean): void;
   applySnapshot(snapshot: DashboardSnapshot): void;
   applySettingsPanels(panels: readonly DashboardPanel[] | null): void;
   applyAgentRoles(agentRoles: Readonly<Record<string, AgentRole>> | null): void;
+  applyAttentionNotifications(enabled: boolean): void;
   setPanelSelection(selection: PanelSelectionState | null): void;
   setGap(hasGap: boolean): void;
   /** Merge a streamed event batch. Events at or below the applied cursor are dropped. */
@@ -97,6 +100,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   projectId: null,
   privacyMode: false,
   latencyRevision: 0,
+  attentionNotifications: false,
 
   bumpLatencyRevision: () => set((state) => ({ latencyRevision: state.latencyRevision + 1 })),
   setConnection: (connection) => set((state) => ({
@@ -111,6 +115,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   setPrivacyMode: (privacyMode) => set({ privacyMode }),
   applySettingsPanels: (configuredPanels) => set({ configuredPanels }),
   applyAgentRoles: (agentRoles) => set({ agentRoles }),
+  applyAttentionNotifications: (attentionNotifications) => set({ attentionNotifications }),
   setPanelSelection: (panelSelection) => set({ panelSelection }),
   setGap: (hasGap) => set((state) => ({
     hasGap,

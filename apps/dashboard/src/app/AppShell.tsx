@@ -32,6 +32,8 @@ import { NoProjectsNote } from '../components/states/EmptyStates';
 import { useNow } from '../screens/settings/useNow';
 import { AlertsCenter } from './AlertsCenter';
 import { collectAlerts, unacknowledgedAlertCount, useAcknowledgedAlerts } from './alerts';
+import { AttentionBadge } from '../components/AttentionBadge';
+import { useAttentionNotifications } from './useAttentionNotifications';
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
 } from './router';
@@ -174,6 +176,7 @@ export function AppShell() {
   const closeAlerts = useCallback(() => setAlertsOpen(false), []);
 
   const shortcuts = useGlobalShortcuts({ enabled: !isPairingPath(path) && !isPairingRequired() });
+  const attention = useDashboard((state) => state.snapshot?.attention);
 
   const [targetSessionId, setTargetSessionId] = useState<string | null>(null);
   const [endOpen, setEndOpen] = useState(false);
@@ -184,6 +187,7 @@ export function AppShell() {
   // Kiosk behaviour: keep the tablet awake (shared preference) while this shell is mounted.
   const keepAwake = useKeepAwakePreference();
   useWakeLock(keepAwake.enabled);
+  useAttentionNotifications();
 
   // The stylesheet keys its one-row top bar to the viewport orientation; mirror it
   // on the shell so the rendered branch is observable and stays in sync on resize.
@@ -246,11 +250,13 @@ export function AppShell() {
         const state = useDashboard.getState();
         state.applySettingsPanels(settings.panels);
         state.applyAgentRoles(settings.agentRoles ?? null);
+        state.applyAttentionNotifications(settings.notifications.attentionRequests === true);
       })
       .catch(() => {
         if (cancelled) return;
         const state = useDashboard.getState();
         state.applySettingsPanels(null);
+        state.applyAttentionNotifications(false);
         // Built-in defaults only after a failed load; until then the dashboard keeps
         // role chips and role-based panel ordering off to avoid a reorder flicker.
         state.applyAgentRoles({ ...DEFAULT_AGENT_ROLES });
@@ -370,6 +376,7 @@ export function AppShell() {
           </span>
           <FullscreenButton />
           <WakeLockIndicator />
+          <AttentionBadge requests={attention ?? []} onClick={follow} />
           <IconButton
             label={privacyMode ? 'Privacy mode on' : 'Privacy mode off'}
             pressed={privacyMode}
