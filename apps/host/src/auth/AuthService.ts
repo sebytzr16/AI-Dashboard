@@ -8,9 +8,10 @@ import type {
 } from '@aidash/contracts';
 import { readJsonIfExists, resolveDataDir, writeJsonAtomic } from '../settings/storage.js';
 import { isLanAddress } from '../settings/LanInterfaces.js';
+import { constantTimeEqual } from './compare.js';
 import { AuthError } from './errors.js';
 import { validDeviceLabel } from './deviceLabel.js';
-import { SlidingWindowLimiter } from './rateLimit.js';
+import { FailureLockout, SlidingWindowLimiter } from './rateLimit.js';
 import {
   WS_SUBPROTOCOL, formatUrlHost, isLoopbackAddress, isLoopbackHostname,
   normalizeOrigin, normalizeRemoteAddress, offersWebSocketProtocol, originMatchesHost, parseHostHeader, readBearerToken,
@@ -33,6 +34,8 @@ export interface AuthServiceOptions {
   port?: number | (() => number);
   /** Invitation lifetime; 120 s by default. */
   invitationTtlMs?: number;
+  /** Base lockout after repeated failures; 60 s by default. */
+  pairingLockoutBaseMs?: number;
   /** Upper bound on concurrently pending invitations. */
   maxInvitations?: number;
   /** Upper bound on paired devices. */
@@ -106,10 +109,13 @@ const DEFAULT_INVITATION_TTL_MS = 120_000;
 const INVITATION_WRITE_GRACE_MS = 10_000;
 const DEFAULT_MAX_INVITATIONS = 32;
 const DEFAULT_MAX_DEVICES = 32;
-const PAIRING_LIMIT = 5;
+const PAIRING_LIMIT = 10;
 const PAIRING_WINDOW_MS = 60_000;
 const GLOBAL_PAIRING_LIMIT = 30;
 const MAX_INVITATION_FAILURES = 3;
+const PAIRING_LOCKOUT_THRESHOLD = 5;
+const PAIRING_LOCKOUT_BASE_MS = 60_000;
+const PAIRING_LOCKOUT_MAX_MS = 30 * 60_000;
 const AUTH_FAILURE_LIMIT = 10;
 const AUTH_FAILURE_WINDOW_MS = 60_000;
 const LAST_SEEN_PERSIST_MS = 5_000;
@@ -168,6 +174,7 @@ export class AuthService {
   private readonly maxDevices: number;
   private readonly now: () => number;
   private readonly pairingLimiter: SlidingWindowLimiter;
+  private readonly pairingLockout: FailureLockout;
   private pairingWindowEndsAt = Number.NEGATIVE_INFINITY;
   private pairingAttempts = 0;
   private readonly failureLimiter: SlidingWindowLimiter;
@@ -192,6 +199,13 @@ export class AuthService {
     this.maxDevices = Math.max(1, options.maxDevices ?? DEFAULT_MAX_DEVICES);
     this.now = options.now ?? Date.now;
     this.pairingLimiter = new SlidingWindowLimiter(PAIRING_LIMIT, PAIRING_WINDOW_MS, 1024, this.now);
+    const pairingLockoutBaseMs = Math.min(
+      Math.max(options.pairingLockoutBaseMs ?? PAIRING_LOCKOUT_BASE_MS, 1),
+      PAIRING_LOCKOUT_MAX_MS,
+    );
+    this.pairingLockout = new FailureLockout(
+      PAIRING_LOCKOUT_THRESHOLD, pairingLockoutBaseMs, PAIRING_LOCKOUT_MAX_MS, 1024, this.now,
+    );
     this.failureLimiter = new SlidingWindowLimiter(AUTH_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_MS, 1024, this.now);
     this.handoffLimiter = new SlidingWindowLimiter(PAIRING_LIMIT, PAIRING_WINDOW_MS, 1024, this.now);
     this.handoffDeviceLimiter = new SlidingWindowLimiter(12, PAIRING_WINDOW_MS, this.maxDevices * 3, this.now);
@@ -264,15 +278,16 @@ export class AuthService {
    */
   async complete(request: CompletePairingInput, remoteAddress: string,
     userAgent?: string, modelHint?: string, tabletOrigin?: string): Promise<PairCompleteResponse> {
-    if (!this.consumePairingAttempt(remoteAddress)) {
+    const address = normalizeRemoteAddress(remoteAddress);
+    if (!this.consumePairingAttempt(address)) {
       throw new AuthError('rate_limited', 429, 'Too many pairing attempts; try again later');
     }
     const code = 'code' in request ? request.code : request.secret;
     if (typeof code !== 'string' || !SECRET_PATTERN.test(code)) {
-      throw new AuthError('invalid_invitation', 400, 'Pairing invitation is invalid');
+      throw this.invalidInvitation(address);
     }
     if (!validText(request.deviceName, 64) || typeof request.confirmationCode !== 'string') {
-      throw new AuthError('invalid_request', 400, 'Pairing request is invalid');
+      throw this.invalidPairingRequest(address);
     }
     const deviceName = request.deviceName.trim();
     const digestHex = sha256Hex(code);
@@ -282,13 +297,13 @@ export class AuthService {
     const now = this.now();
     if (invitation === undefined || invitation.reservedAtMs !== null || now >= invitation.expiresAtMs ||
         (invitation.usbOrigin !== null && invitation.usbOrigin !== tabletOrigin)) {
-      throw new AuthError('invalid_invitation', 400, 'Pairing invitation is invalid');
+      throw this.invalidInvitation(address);
     }
     if (!/^\d{6}$/.test(request.confirmationCode) ||
-        !timingSafeEqual(Buffer.from(request.confirmationCode), Buffer.from(invitation.confirmationCode))) {
+        !constantTimeEqual(request.confirmationCode, invitation.confirmationCode)) {
       invitation.failedCodes += 1;
       if (invitation.failedCodes >= MAX_INVITATION_FAILURES) this.invitations.delete(digestHex);
-      throw new AuthError('invalid_invitation', 400, 'Pairing invitation is invalid');
+      throw this.invalidInvitation(address);
     }
     const deviceToken = randomBytes(32).toString('base64url');
     const device: StoredDevice = {
@@ -308,7 +323,7 @@ export class AuthService {
     }
     invitation.reservedAtMs = now;
     try {
-      return await this.mutate(async () => {
+      const response = await this.mutate(async () => {
         this.purgeExpiredInvitations(this.now());
         if (this.invitations.get(digestHex) !== invitation) {
           throw new AuthError('invalid_invitation', 400, 'Pairing invitation is invalid');
@@ -323,6 +338,8 @@ export class AuthService {
         this.recordPairedInvitation(digestHex, device.deviceId, now);
         return { deviceId: device.deviceId, deviceToken };
       });
+      this.pairingLockout.reset(address);
+      return response;
     } catch (error) {
       invitation.reservedAtMs = null;
       throw error;
@@ -418,15 +435,34 @@ export class AuthService {
 
   /** Apply both pairing budgets, including payloads rejected by the pairing handler. */
   consumePairingAttempt(remoteAddress: string): boolean {
+    const address = normalizeRemoteAddress(remoteAddress);
+    if (this.pairingLockout.isLocked(address)) return false;
     const now = this.now();
     if (now >= this.pairingWindowEndsAt) {
       this.pairingWindowEndsAt = now + PAIRING_WINDOW_MS;
       this.pairingAttempts = 0;
     }
     if (this.pairingAttempts >= GLOBAL_PAIRING_LIMIT ||
-        !this.pairingLimiter.consume(normalizeRemoteAddress(remoteAddress))) return false;
+        !this.pairingLimiter.consume(address)) return false;
     this.pairingAttempts += 1;
     return true;
+  }
+
+  /** Count one rejected pairing payload toward the per-address lockout. */
+  recordPairingFailure(remoteAddress: string): void {
+    this.pairingLockout.recordFailure(normalizeRemoteAddress(remoteAddress));
+  }
+
+  /** Count a rejected redemption and return the single uniform error clients receive. */
+  private invalidInvitation(address: string): AuthError {
+    this.pairingLockout.recordFailure(address);
+    return new AuthError('invalid_invitation', 400, 'Pairing invitation is invalid');
+  }
+
+  /** Count a malformed pairing payload so it cannot sidestep the lockout. */
+  private invalidPairingRequest(address: string): AuthError {
+    this.pairingLockout.recordFailure(address);
+    return new AuthError('invalid_request', 400, 'Pairing request is invalid');
   }
 
   /** Revoke a device; deleting an absent device is a successful no-op. */

@@ -215,6 +215,27 @@ describe('pairing routes', () => {
     expect(limited.json()).toMatchObject({ code: 'rate_limited' });
   });
 
+  it('counts malformed pairing payloads toward the lockout', async () => {
+    const { app, auth } = await makeApp();
+    const { pairingLockout } = auth as unknown as { pairingLockout: { isLocked(key: string): boolean } };
+    const payload = { code: 'x'.repeat(22), confirmationCode: '123456' };
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = await app.inject({
+        method: 'POST', url: '/api/v1/pair/complete', remoteAddress: FAKE_LAN,
+        headers: { host: LAN_HOST, origin: `http://${LAN_HOST}` }, payload,
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({ code: 'invalid_request' });
+    }
+    expect(pairingLockout.isLocked(FAKE_LAN)).toBe(true);
+    const limited = await app.inject({
+      method: 'POST', url: '/api/v1/pair/complete', remoteAddress: FAKE_LAN,
+      headers: { host: LAN_HOST, origin: `http://${LAN_HOST}` }, payload,
+    });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toMatchObject({ code: 'rate_limited' });
+  });
+
   it('rejects unknown fields and non-loopback device listing', async () => {
     const { app } = await makeApp();
     const unknown = await app.inject({
