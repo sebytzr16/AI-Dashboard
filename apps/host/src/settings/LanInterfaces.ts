@@ -5,8 +5,7 @@ import { isIPv4, isIPv6 } from 'node:net';
 import { networkInterfaces, platform } from 'node:os';
 import { join } from 'node:path';
 
-const VIRTUAL_INTERFACE_PREFIX = /^(?:br-|virbr|zt|wg|tun|tap|ppp|vboxnet|vmnet|lxdbr|cni|feth|utun|local area connection\s*\*)/i;
-const VIRTUAL_INTERFACE_DESCRIPTION = /\b(?:vethernet|wsl|hyper-v|docker|tailscale|zerotier|virtualbox|vmware|loopback|tap[- ]windows|wireguard|wintun|openvpn|wi-fi direct|nordlynx|netextender|globalprotect)/i;
+const VIRTUAL_INTERFACE_NAME = /nordlynx|openvpn|tap|tun|wireguard|wintun|vethernet|virtualbox|vmware|hyper-v|loopback|local area connection|bluetooth|wsl|docker|tailscale|zerotier|wi-fi direct|netextender|globalprotect|^(?:br-|virbr|zt|wg|ppp|vboxnet|vmnet|lxdbr|cni|feth|utun)/i;
 const WI_FI_INTERFACE_NAME = /^(?:wi[- ]?fi\b|wlan|en0$)/i;
 const ETHERNET_INTERFACE_NAME = /^(?:ethernet\b|eth|en)/i;
 const TAILSCALE_ULA_PREFIX = /^fd7a:115c:a1e0:/i;
@@ -31,7 +30,7 @@ export function listLanInterfaces(): LanInterface[] {
   const os = platform();
   const result: LanInterface[] = [];
   for (const [name, entries] of Object.entries(networkInterfaces())) {
-    const virtual = VIRTUAL_INTERFACE_PREFIX.test(name) || VIRTUAL_INTERFACE_DESCRIPTION.test(name) ||
+    const virtual = VIRTUAL_INTERFACE_NAME.test(name) ||
       (os === 'linux' && existsSync(join('/sys/devices/virtual/net', name)));
     for (const entry of entries ?? []) {
       if (entry.internal || !isLanAddress(entry.address)) continue;
@@ -48,6 +47,51 @@ export function listLanInterfaces(): LanInterface[] {
     }
   }
   return result;
+}
+
+/**
+ * Current IPv4 of one interface. The last observed address only chooses among
+ * that interface's IPv4 records, so a stale IPv6 value can never hide a DHCP
+ * change. The LAN listener is IPv4 only.
+ */
+export function ipv4AddressForInterface(
+  name: string,
+  interfaces: readonly LanInterface[] = listLanInterfaces(),
+  preferred: string | null = null,
+): string | null {
+  const matching = interfaces.filter((entry) => entry.name === name && entry.family === 'IPv4');
+  if (preferred !== null && matching.some(({ address }) => address === preferred)) return preferred;
+  return matching[0]?.address ?? null;
+}
+
+/** Current IPv4 of one interface; null when it has no private IPv4. */
+export function addressForInterface(
+  name: string,
+  interfaces: readonly LanInterface[] = listLanInterfaces(),
+): string | null {
+  return ipv4AddressForInterface(name, interfaces);
+}
+
+/** Interface name that currently owns an address, for migrating legacy saved addresses. */
+export function interfaceNameForAddress(
+  address: string,
+  interfaces: readonly LanInterface[] = listLanInterfaces(),
+): string | null {
+  return interfaces.find((entry) => entry.address === address)?.name ?? null;
+}
+
+/**
+ * Picker order: physical Wi-Fi/Ethernet IPv4 first, then other physical IPv4,
+ * then physical IPv6, then virtual/VPN adapters (selectable but tagged).
+ */
+export function sortLanInterfacesForPicker(interfaces: readonly LanInterface[]): LanInterface[] {
+  const rank = (entry: LanInterface): number => {
+    if (entry.virtual) return 4;
+    if (entry.family !== 'IPv4') return 3;
+    if (WI_FI_INTERFACE_NAME.test(entry.name)) return 0;
+    return ETHERNET_INTERFACE_NAME.test(entry.name) ? 1 : 2;
+  };
+  return [...interfaces].sort((left, right) => rank(left) - rank(right));
 }
 
 /** Prefer a non-virtual private IPv4 address on the default route. */

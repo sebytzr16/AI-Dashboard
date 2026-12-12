@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.js';
 import { resolveMode } from './app/config.js';
+import { readNetworkProfiles } from './network/networkProfile.js';
 import { SettingsService } from './settings/SettingsService.js';
 
 try {
@@ -11,6 +12,7 @@ try {
     mode,
     dev: process.env.AIDASH_DEV === '1',
     settings,
+    networkProfiles: readNetworkProfiles,
   });
   try {
     const address = await app.listenHost();

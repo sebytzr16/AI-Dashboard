@@ -1,15 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DashboardSettings, IntegrationsResponse, PairedDeviceSummary, ToolIntegration } from '@aidash/contracts';
+import type {
+  DashboardSettings, IntegrationsResponse, ListenerStatus, NetworkProfile, PairedDeviceSummary, ToolIntegration,
+} from '@aidash/contracts';
 import { ApiRequestError } from '../../src/net/api';
 import { IntegrationsCard } from '../../src/screens/settings/cards/IntegrationsCard';
 import { NotificationsCard } from '../../src/screens/settings/cards/NotificationsCard';
 import { PairedDeviceRow, WifiCard } from '../../src/screens/settings/cards/WifiCard';
 import {
   IDLE_REVOKE_FLOW, applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary,
-  confirmRevoke, maxStorageOptions, nextWizardStep, previousWizardStep, reduceRevokeFlow,
-  requestRevoke, requiresCaptureConfirmation, shouldAutoOpenSetup, thresholdPatch, wizardProgress,
-  workSessionStatusLabel,
+  confirmRevoke, listenerAddress, listenerChip, maxStorageOptions, needsLanTroubleshooting, nextWizardStep,
+  previousWizardStep, reduceRevokeFlow, requestRevoke, requiresCaptureConfirmation, shouldAutoOpenSetup,
+  thresholdPatch, wizardProgress, workSessionStatusLabel,
 } from '../../src/screens/settings/logic';
 import { rebaseSettingsPatch } from '../../src/screens/settings/useSettingsSave';
 import {
@@ -194,7 +196,7 @@ describe('pairing is host-only', () => {
       <WifiCard
         settings={{
           ...settingsFixture,
-          lanInterface: '192.168.1.25',
+          lanInterface: 'Old Wi-Fi',
           automaticLanAddress: '192.168.1.42',
           lanInterfaces: [{ name: 'Wi-Fi', address: '192.168.1.42', family: 'IPv4' }],
         }}
@@ -203,8 +205,8 @@ describe('pairing is host-only', () => {
       />,
     );
     expect(html).toContain('Automatic (192.168.1.42)');
-    expect(html).toContain('<option value="192.168.1.42">Wi-Fi (192.168.1.42)</option>');
-    expect(html).toContain('192.168.1.25 (unavailable)');
+    expect(html).toContain('<option value="Wi-Fi">Wi-Fi (192.168.1.42)</option>');
+    expect(html).toContain('Old Wi-Fi (unavailable)');
     expect(html).not.toMatch(/<select[^>]*disabled/);
   });
 
@@ -242,6 +244,80 @@ describe('pairing is host-only', () => {
       />,
     );
     expect(html).toContain('LAN interface unavailable');
+  });
+});
+
+describe('LAN listener truth', () => {
+  const loopback: ListenerStatus = {
+    kind: 'loopback', address: '127.0.0.1', port: 4317, protocol: 'http', state: 'listening',
+    error: null, savedInterface: null, appliedInterface: '127.0.0.1', appliedAddress: '127.0.0.1',
+    lastAddressChange: null,
+  };
+  const lan = (state: ListenerStatus['state'], address: string | null, error: string | null): ListenerStatus => ({
+    kind: 'lan', address, port: 4317, protocol: 'http', state, error,
+    savedInterface: 'Wi-Fi', appliedInterface: state === 'listening' ? 'Wi-Fi' : null,
+    appliedAddress: state === 'listening' ? address : null, lastAddressChange: null,
+  });
+  const privateProfile: NetworkProfile = { interfaceAlias: 'Wi-Fi', category: 'Private' };
+  const publicProfile: NetworkProfile = { interfaceAlias: 'Wi-Fi', category: 'Public' };
+  const renderWifi = (listeners: readonly ListenerStatus[], networkProfiles: readonly NetworkProfile[]) =>
+    renderToStaticMarkup(
+      <WifiCard
+        settings={{
+          ...settingsFixture,
+          lanEnabled: true,
+          lanInterface: 'Wi-Fi',
+          lanInterfaces: [{ name: 'Wi-Fi', address: '192.168.1.42', family: 'IPv4' }],
+          listeners,
+          networkProfiles,
+        }}
+        hostname="127.0.0.1"
+        onSaved={noop}
+      />,
+    );
+
+  it('shows the real listener state and the address the tablet must open', () => {
+    const html = renderWifi([loopback, lan('listening', '192.168.1.42', null)], [privateProfile]);
+    expect(html).toContain('Listener status');
+    expect(html).toContain('Local network');
+    expect(html).toContain('http://192.168.1.42:4317');
+    expect(html).toContain('Network profile: Wi-Fi — Private');
+    expect(html).not.toContain('The tablet may not reach this computer');
+  });
+
+  it('shows the socket error and troubleshooting when LAN is on but not listening', () => {
+    const html = renderWifi([loopback, lan('failed', '192.168.1.42', 'EADDRINUSE')], [publicProfile]);
+    expect(html).toContain('Failed (EADDRINUSE)');
+    expect(html).toContain('The tablet may not reach this computer');
+    expect(html).toContain('set this Wi-Fi network to Private');
+    expect(html).toContain('Windows Defender Firewall');
+    expect(html).not.toContain('http://192.168.1.42:4317');
+  });
+
+  it('shows Unknown instead of another adapter profile when nothing matches', () => {
+    const html = renderWifi(
+      [loopback, lan('listening', '192.168.1.42', null)],
+      [{ interfaceAlias: 'Ethernet', category: 'Public' }],
+    );
+    expect(html).toContain('Network profile: Wi-Fi — Unknown');
+    expect(html).not.toContain('Ethernet — Public');
+    // An unrelated Public adapter must not raise Wi-Fi troubleshooting.
+    expect(html).not.toContain('The tablet may not reach this computer');
+  });
+
+  it('does not show troubleshooting for a listening Private network', () => {
+    expect(needsLanTroubleshooting(false, lan('failed', null, 'EADDRNOTAVAIL'), publicProfile)).toBe(false);
+    expect(needsLanTroubleshooting(true, undefined, publicProfile)).toBe(false);
+    expect(needsLanTroubleshooting(true, lan('listening', '192.168.1.42', null), publicProfile)).toBe(true);
+    expect(needsLanTroubleshooting(true, lan('listening', '192.168.1.42', null), privateProfile)).toBe(false);
+  });
+
+  it('builds listener chips and tablet URLs only from a real listening state', () => {
+    expect(listenerChip(undefined)).toBeNull();
+    expect(listenerChip(lan('off', null, null))).toEqual({ status: 'idle', label: 'Off' });
+    expect(listenerChip(lan('failed', null, 'EACCES'))).toEqual({ status: 'failed', label: 'Failed (EACCES)' });
+    expect(listenerAddress(lan('failed', '192.168.1.42', 'EADDRINUSE'))).toBeNull();
+    expect(listenerAddress(lan('listening', 'fd12::10', null))).toBe('http://[fd12::10]:4317');
   });
 });
 

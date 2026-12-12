@@ -40,6 +40,7 @@ export const settingsFixture: SettingsResponse = {
   lanInterfaces: [],
   lanEnabled: false,
   lanInterface: null,
+  lanLastAddress: null,
   port: 4317,
   allowLoopbackWithoutToken: true,
   privacyMode: false,

@@ -2,10 +2,11 @@ import { QrCode, WifiOff } from 'lucide-react';
 import { useEffect, useReducer, useState } from 'react';
 import type { PairedDeviceSummary, SettingsResponse } from '@aidash/contracts';
 import { ConfirmDialog, Panel, StatusChip, Tag, formatRelativeAge } from '../../../components/ui';
-import { beginPairing, loadPairedDevices, revokePairedDevice } from '../api';
+import { beginPairing, loadPairedDevices, loadSettings, revokePairedDevice } from '../api';
 import {
-  CONNECTION_NOTICE, IDLE_REVOKE_FLOW, confirmRevoke, deviceCountLabel, errorText, formatCountdown,
-  formatTimestamp, isHostDevice, reduceRevokeFlow, remainingSeconds, renderPairingQr, requestRevoke,
+  CONNECTION_NOTICE, IDLE_REVOKE_FLOW, LAN_STATUS_REFRESH_MS, confirmRevoke, deviceCountLabel, errorText,
+  formatCountdown, formatTimestamp, isHostDevice, listenerAddress, listenerChip, needsLanTroubleshooting,
+  reduceRevokeFlow, remainingSeconds, renderPairingQr, requestRevoke,
 } from '../logic';
 import { useNow } from '../useNow';
 import { useSettingsSave } from '../useSettingsSave';
@@ -15,6 +16,8 @@ export interface WifiCardProps {
   settings: SettingsResponse;
   hostname: string;
   onSaved: (settings: SettingsResponse) => void;
+  /** Adopt a listener refresh; defaults to onSaved so the card updates in place. */
+  onRefreshed?: (settings: SettingsResponse) => void;
 }
 
 interface PairingInvite {
@@ -46,8 +49,9 @@ export function PairedDeviceRow({ device, onRevoke }: PairedDeviceRowProps) {
   );
 }
 
-export function WifiCard({ settings, hostname, onSaved }: WifiCardProps) {
+export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardProps) {
   const { savingKey, error, save } = useSettingsSave(settings, onSaved);
+  const refreshSettings = onRefreshed ?? onSaved;
   const host = isHostDevice(hostname);
   const [devices, setDevices] = useState<readonly PairedDeviceSummary[] | null>(null);
   const [devicesError, setDevicesError] = useState<string | null>(null);
@@ -75,6 +79,24 @@ export function WifiCard({ settings, hostname, onSaved }: WifiCardProps) {
       });
     return () => { cancelled = true; };
   }, [host, devicesTick]);
+
+  // The host rebinds LAN after a DHCP change; follow it without a save or reload.
+  useEffect(() => {
+    if (!settings.lanEnabled) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      // A transient failure keeps the last confirmed listener state; the next tick retries.
+      loadSettings()
+        .then((next) => {
+          if (!cancelled) refreshSettings(next);
+        })
+        .catch(() => undefined);
+    }, LAN_STATUS_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [settings.lanEnabled, refreshSettings]);
 
   async function startPairing(): Promise<void> {
     setPairingBusy(true);
@@ -129,11 +151,30 @@ export function WifiCard({ settings, hostname, onSaved }: WifiCardProps) {
   const automaticInterface = settings.automaticLanAddress === null
     ? 'unavailable'
     : settings.automaticLanAddress ?? 'primary interface';
-  const interfaceAvailable = settings.lanInterfaces.some(({ address }) => address === selectedInterface);
+  const interfaceAvailable = settings.lanInterfaces.some(({ name }) => name === selectedInterface);
   const lanResolvable = settings.lanResolvable ?? (selectedInterface === null
     ? settings.lanInterfaces.some(({ family, virtual }) => !virtual && family === 'IPv4')
     : interfaceAvailable);
   const lanUnavailable = settings.lanEnabled && !lanResolvable;
+  const lanListener = settings.listeners?.find(({ kind }) => kind === 'lan');
+  const lanChip = listenerChip(lanListener);
+  const tabletUrl = listenerAddress(lanListener);
+  const appliedInterface = lanListener?.appliedInterface
+    ?? settings.lanInterfaces.find(({ address }) => address === lanListener?.appliedAddress)?.name
+    ?? null;
+  const profileInterface = appliedInterface ?? selectedInterface;
+  const networkProfile = profileInterface === null
+    ? undefined
+    : settings.networkProfiles?.find(({ interfaceAlias }) => interfaceAlias === profileInterface);
+  const hasProfiles = (settings.networkProfiles?.length ?? 0) > 0;
+  const profileLabel = profileInterface === null
+    ? null
+    : networkProfile
+      ? `${networkProfile.interfaceAlias} — ${networkProfile.category}`
+      : `${profileInterface} — Unknown`;
+  const showTroubleshooting = needsLanTroubleshooting(settings.lanEnabled, lanListener, networkProfile);
+  const interfaceChoices = settings.lanInterfaces.filter((entry, index, all) =>
+    all.findIndex(({ name }) => name === entry.name) === index);
 
   return (
     <Panel
@@ -141,11 +182,13 @@ export function WifiCard({ settings, hostname, onSaved }: WifiCardProps) {
       subtitle="Tablet and devices on your local network"
       badge={(
         <span className="settings-status-inline">
-          {lanUnavailable
-            ? <StatusChip status="idle" label="LAN interface unavailable" />
-            : settings.restartRequired
-              ? <StatusChip status="idle" label="Restart the host to apply" />
-              : <StatusChip status={settings.lanEnabled ? 'active' : 'idle'} label={settings.lanEnabled ? 'LAN enabled' : 'Loopback only'} />}
+          {settings.restartRequired
+            ? <StatusChip status="idle" label="Restart the host to apply" />
+            : lanChip
+              ? <StatusChip status={lanChip.status} label={lanChip.label} />
+              : lanUnavailable
+                ? <StatusChip status="idle" label="LAN interface unavailable" />
+                : <StatusChip status={settings.lanEnabled ? 'active' : 'idle'} label={settings.lanEnabled ? 'LAN enabled' : 'Loopback only'} />}
           <span className="xs muted">{deviceCountLabel(deviceCount)}</span>
         </span>
       )}
@@ -164,7 +207,7 @@ export function WifiCard({ settings, hostname, onSaved }: WifiCardProps) {
         <FieldRow
           label="Network interface"
           htmlFor="settings-lan-interface"
-          help="The host uses the saved interface after restart."
+          help="The host follows this interface's address automatically; switching interfaces needs a restart."
         >
           <select
             id="settings-lan-interface"
@@ -177,13 +220,64 @@ export function WifiCard({ settings, hostname, onSaved }: WifiCardProps) {
             {selectedInterface && !interfaceAvailable
               ? <option value={selectedInterface}>{selectedInterface} (unavailable)</option>
               : null}
-            {settings.lanInterfaces.map(({ name, address, virtual }) => (
-              <option key={`${name}:${address}`} value={address}>
+            {interfaceChoices.map(({ name, address, virtual }) => (
+              <option key={`${name}:${address}`} value={name}>
                 {name} ({address}){virtual ? ' — virtual — manual only' : ''}
               </option>
             ))}
           </select>
         </FieldRow>
+
+        {settings.listeners !== undefined ? (
+          <div className="settings-listener" aria-label="Listener status">
+            <span className="settings-row-title">Listener status</span>
+            {settings.listeners.map((listener) => {
+              const chip = listenerChip(listener);
+              return (
+                <div className="settings-listener-row" key={listener.kind}>
+                  <span className="settings-listener-name">
+                    {listener.kind === 'lan' ? 'Local network' : 'Loopback'}
+                  </span>
+                  {chip ? <StatusChip status={chip.status} label={chip.label} /> : null}
+                  <span className="xs muted">
+                    {listener.state === 'listening'
+                      ? `${listener.address}:${listener.port}`
+                      : listener.error ?? 'Not running'}
+                  </span>
+                </div>
+              );
+            })}
+            {tabletUrl ? (
+              <span className="settings-row-help">
+                Open this address on the tablet:
+                {' '}<code className="pairing-url break-anywhere">{tabletUrl}</code>
+              </span>
+            ) : null}
+            {lanListener?.lastAddressChange ? (
+              <span className="settings-row-help">
+                {`LAN address changed automatically at ${formatTimestamp(lanListener.lastAddressChange)}.`}
+              </span>
+            ) : null}
+            {hasProfiles && profileLabel ? (
+              <span className="settings-row-help">{`Network profile: ${profileLabel}`}</span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {showTroubleshooting ? (
+          <div className="settings-notice" role="note">
+            <WifiOff size={18} aria-hidden="true" />
+            <span className="settings-notice-text">
+              <span className="settings-row-title">The tablet may not reach this computer</span>
+              <ul className="settings-troubleshoot">
+                <li>Windows: set this Wi-Fi network to Private under Settings → Network &amp; internet → Wi-Fi.</li>
+                <li>Allow Node.js on Private networks in Windows Defender Firewall.</li>
+                <li>Use the same Wi-Fi network, not a guest or isolated network.</li>
+                <li>VPN apps may hide this computer on the LAN; disconnect the VPN or allow local traffic.</li>
+              </ul>
+            </span>
+          </div>
+        ) : null}
 
         <hr className="divider" />
 

@@ -5,7 +5,7 @@ import type { DiagnosticsService } from '../../diagnostics/DiagnosticsService.js
 
 export interface HealthRouteOptions {
   mode: 'demo' | 'live';
-  lan: boolean;
+  lan: boolean | (() => boolean);
   secureChat: boolean;
   resourceSampling: boolean | (() => boolean);
   aggregateHistory: boolean;
@@ -25,7 +25,7 @@ export function registerHealthRoutes(
     diagnostics?.health() ?? { status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION });
   app.get('/api/v1/capabilities', (): CapabilitiesResponse => ({
     mode: resolved.mode,
-    lan: resolved.lan,
+    lan: typeof resolved.lan === 'function' ? resolved.lan() : resolved.lan,
     secureChat: resolved.secureChat,
     resourceSampling: typeof resolved.resourceSampling === 'function'
       ? resolved.resourceSampling() : resolved.resourceSampling,

@@ -5,6 +5,7 @@ import {
   AGENT_ROLE_VALUES, DEFAULT_AGENT_ROLES, PANEL_TARGET_KINDS, REDUCED_MOTION_VALUES, catalogIntegrationId,
 } from '@aidash/contracts';
 import type { ReducedMotionPreference } from '@aidash/contracts';
+import { isIP } from 'node:net';
 import { isLanAddress } from './LanInterfaces.js';
 
 export { REDUCED_MOTION_VALUES } from '@aidash/contracts';
@@ -20,6 +21,7 @@ export function defaultSettings(): HostSettings {
   return {
     lanEnabled: false,
     lanInterface: null,
+    lanLastAddress: null,
     port: 4317,
     allowLoopbackWithoutToken: true,
     privacyMode: false,
@@ -201,12 +203,23 @@ export function validateSettingsPatch(value: unknown): Partial<HostSettings> {
     const fieldValue = value[key];
     switch (key) {
       case 'lanEnabled': patch.lanEnabled = readBoolean(fieldValue, key); break;
-      case 'lanInterface':
-        if (fieldValue !== null && (typeof fieldValue !== 'string' || !isLanAddress(fieldValue))) {
-          fail(key, 'A specific LAN interface address is required');
+      case 'lanInterface': {
+        if (fieldValue === null) {
+          patch.lanInterface = null;
+          break;
         }
-        patch.lanInterface = fieldValue;
+        // The saved choice is an interface name; a legacy private address is
+        // accepted and mapped to its interface name by SettingsService.
+        const text = readLabel(fieldValue, key, 128);
+        // Dotted quads and real IP literals are addresses, not interface names.
+        // Other names may contain a colon and still be valid adapter names.
+        const looksLikeAddress = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(text) || isIP(text) !== 0;
+        if (looksLikeAddress && !isLanAddress(text)) {
+          fail(key, 'A saved LAN interface must be an interface name or a private LAN address');
+        }
+        patch.lanInterface = text;
         break;
+      }
       case 'port': patch.port = readInteger(fieldValue, key, 1, 65535); break;
       case 'allowLoopbackWithoutToken': patch.allowLoopbackWithoutToken = readBoolean(fieldValue, key); break;
       case 'privacyMode': patch.privacyMode = readBoolean(fieldValue, key); break;
@@ -254,6 +267,13 @@ export function sanitizePersistedSettings(value: unknown): HostSettings {
   const settings = defaultSettings();
   if (!isPlainObject(value)) return settings;
   for (const key of Object.keys(value)) {
+    // Server-derived metadata is never accepted from a client PATCH, but it is
+    // restored from the persisted document so the last observation survives.
+    if (key === 'lanLastAddress') {
+      const address = value[key];
+      if (typeof address === 'string' && isLanAddress(address)) settings.lanLastAddress = address;
+      continue;
+    }
     try {
       const patch = validateSettingsPatch({ [key]: value[key] });
       // A persisted role map is merged over the built-in defaults, so a partial map
