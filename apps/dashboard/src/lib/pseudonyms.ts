@@ -19,13 +19,28 @@ function indexOf(items: readonly { id: string }[] | undefined): ReadonlyMap<stri
   return index;
 }
 
-export function buildPseudonymIndex(snapshot: DashboardSnapshot | null | undefined): PseudonymIndex {
+export interface PseudonymSources {
+  agents?: readonly { id: string }[] | undefined;
+  groups?: readonly { id: string }[] | undefined;
+  projects?: readonly { id: string }[] | undefined;
+  worktrees?: readonly { id: string }[] | undefined;
+}
+
+/**
+ * Index from the entity arrays a view already holds, so a memo keyed on those
+ * arrays can keep one index across snapshot batches that change nothing it shows.
+ */
+export function buildPseudonymIndexFrom(sources: PseudonymSources): PseudonymIndex {
   return {
-    agents: indexOf(snapshot?.agents),
-    groups: indexOf(snapshot?.groups),
-    projects: indexOf(snapshot?.projects),
-    worktrees: indexOf(snapshot?.worktrees),
+    agents: indexOf(sources.agents),
+    groups: indexOf(sources.groups),
+    projects: indexOf(sources.projects),
+    worktrees: indexOf(sources.worktrees),
   };
+}
+
+export function buildPseudonymIndex(snapshot: DashboardSnapshot | null | undefined): PseudonymIndex {
+  return buildPseudonymIndexFrom(snapshot ?? {});
 }
 
 export function agentPseudonymIndex(index: PseudonymIndex, agentId: string | null | undefined): number {

@@ -1,4 +1,4 @@
-import { Bot, Search, Users } from 'lucide-react';
+import { Bot, LayoutGrid, Search, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentGroup, AgentInstance, AgentRole, AgentStatus, Connection, DashboardSnapshot, MetricRollup, Project, Quality,
@@ -18,6 +18,7 @@ import {
   readAgentFiltersFromLocation, serializeAgentFilters, writeAgentFiltersToLocation,
 } from './agentFilters';
 import type { AgentFilters } from './agentFilters';
+import { SwarmGrid } from './SwarmGrid';
 import { contextFor } from './helpers';
 
 interface SidebarEntry {
@@ -289,6 +290,8 @@ export function AgentContext({ percent, quality }: { percent: number | null; qua
 export function AgentsSidebar({ activeId }: { activeId: string }) {
   const entries = useAgentListEntries();
   const [filters, setFilters] = useState<AgentFilters>(() => readAgentFiltersFromLocation());
+  const [swarmOpen, setSwarmOpen] = useState(false);
+  const closeSwarm = useCallback(() => setSwarmOpen(false), []);
 
   // The hash is the source of truth: address-bar edits and back/forward must
   // update the list instead of leaving the URL and the rows disagreeing.
@@ -330,53 +333,72 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
   }
 
   return (
-    <Panel title={`Agents (${entries.length})`} className="dr-sidebar-list">
-      <AgentFilterBar
-        filters={filters}
-        statusOptions={statusOptions}
-        providerOptions={providers}
-        resultCount={visible.length}
-        totalCount={entries.length}
-        onChange={changeFilters}
-      />
+    <>
+      <Panel
+        title={`Agents (${entries.length})`}
+        className="dr-sidebar-list"
+        actions={(
+          <button
+            type="button"
+            className="dr-swarm-open"
+            aria-haspopup="dialog"
+            aria-expanded={swarmOpen}
+            title="Open swarm grid"
+            onClick={() => setSwarmOpen(true)}
+          >
+            <LayoutGrid size={15} aria-hidden="true" />
+            <span className="dr-swarm-open-label">Grid</span>
+          </button>
+        )}
+      >
+        <AgentFilterBar
+          filters={filters}
+          statusOptions={statusOptions}
+          providerOptions={providers}
+          resultCount={visible.length}
+          totalCount={entries.length}
+          onChange={changeFilters}
+        />
 
-      {visible.length === 0 ? (
-        <p className="muted small dr-sidebar-empty">No agents match this filter.</p>
-      ) : (
-        <ul className="dr-sidebar-rows">
-          {visible.map((entry) => (
-            <li key={`${entry.kind}:${entry.id}`}>
-              <a
-                className="dr-sidebar-row"
-                href={`/agents/${encodeURIComponent(entry.id)}${filterHash}`}
-                aria-current={entry.id === activeId ? 'page' : undefined}
-                onClick={(event) => {
-                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  event.preventDefault();
-                  navigate(`/agents/${encodeURIComponent(entry.id)}${filterHash}`);
-                }}
-              >
-                <span className="dr-sidebar-icon" aria-hidden="true">
-                  {entry.kind === 'group' ? <Users size={15} /> : <Bot size={15} />}
-                </span>
-                <span className="dr-sidebar-main">
-                  <span className="dr-sidebar-name-row">
-                    <span className="dr-sidebar-name truncate">{entry.name}</span>
-                    {entry.roleLabel ? <AgentRoleTag role={entry.roleLabel} title={`${entry.roleLabel} role`} /> : null}
+        {visible.length === 0 ? (
+          <p className="muted small dr-sidebar-empty">No agents match this filter.</p>
+        ) : (
+          <ul className="dr-sidebar-rows">
+            {visible.map((entry) => (
+              <li key={`${entry.kind}:${entry.id}`}>
+                <a
+                  className="dr-sidebar-row"
+                  href={`/agents/${encodeURIComponent(entry.id)}${filterHash}`}
+                  aria-current={entry.id === activeId ? 'page' : undefined}
+                  onClick={(event) => {
+                    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                    event.preventDefault();
+                    navigate(`/agents/${encodeURIComponent(entry.id)}${filterHash}`);
+                  }}
+                >
+                  <span className="dr-sidebar-icon" aria-hidden="true">
+                    {entry.kind === 'group' ? <Users size={15} /> : <Bot size={15} />}
                   </span>
-                  <span className="dr-sidebar-sub">{entry.subtitle}</span>
-                  {entry.kind === 'agent' ? (
-                    <AgentContext percent={entry.contextPercent} quality={entry.contextQuality} />
-                  ) : null}
-                </span>
-                <span className="dr-sidebar-status">
-                  <StatusChip status={entry.status} compact />
-                </span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Panel>
+                  <span className="dr-sidebar-main">
+                    <span className="dr-sidebar-name-row">
+                      <span className="dr-sidebar-name truncate">{entry.name}</span>
+                      {entry.roleLabel ? <AgentRoleTag role={entry.roleLabel} title={`${entry.roleLabel} role`} /> : null}
+                    </span>
+                    <span className="dr-sidebar-sub">{entry.subtitle}</span>
+                    {entry.kind === 'agent' ? (
+                      <AgentContext percent={entry.contextPercent} quality={entry.contextQuality} />
+                    ) : null}
+                  </span>
+                  <span className="dr-sidebar-status">
+                    <StatusChip status={entry.status} compact />
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+      <SwarmGrid open={swarmOpen} activeId={activeId} onClose={closeSwarm} />
+    </>
   );
 }

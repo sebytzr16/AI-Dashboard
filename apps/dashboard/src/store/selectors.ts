@@ -9,6 +9,8 @@ import { METRIC_NAMES, seriesKey } from './metrics';
 import { PRIVACY_PLACEHOLDER, maskProjectName } from './privacy';
 
 const EMPTY_POINTS: readonly MetricPoint[] = [];
+const EMPTY_AGENTS: readonly AgentInstance[] = [];
+const EMPTY_GROUPS: readonly AgentGroup[] = [];
 const BUSY_STATUSES: ReadonlySet<AgentStatus> = new Set(['active', 'awaiting_tool', 'awaiting_other_agent']);
 const LIVE_STATUSES: ReadonlySet<AgentStatus> = new Set([
   'connecting', 'active', 'awaiting_tool', 'awaiting_other_agent', 'blocked',
@@ -219,6 +221,169 @@ export function selectGroupMembers(state: DashboardStore, groupId: Id): AgentIns
     const agent = members.get(id);
     return agent ? [agent] : [];
   });
+}
+
+export type SwarmGroupKind = 'group' | 'parent' | 'ungrouped';
+
+/** One heading in the all-agents drawer: an explicit group, a parent's children, or the rest. */
+export interface SwarmGroup {
+  kind: SwarmGroupKind;
+  id: Id;
+  /** Parent agent id for `parent` groups, otherwise null. */
+  parentId: Id | null;
+  /** Raw, unmasked group/parent label; the view applies privacy masking. */
+  label: string | null;
+  members: readonly AgentInstance[];
+  /** Members whose effective status is busy. */
+  busyCount: number;
+  /** Newest member observation in ms; -Infinity when no member reports activity. */
+  activityMs: number;
+}
+
+export interface SwarmGrouping {
+  groups: readonly SwarmGroup[];
+  total: number;
+}
+
+export const EMPTY_SWARM_GROUPING: SwarmGrouping = { groups: [], total: 0 };
+const SWARM_GROUP_KIND_RANK: Readonly<Record<SwarmGroupKind, number>> = { group: 0, parent: 1, ungrouped: 2 };
+
+/** Latest evidence of work: reported liveness beats the coarse lastObservedAt. */
+export function agentActivityMs(agent: Pick<AgentInstance, 'liveness' | 'lastObservedAt'>): number {
+  const raw = agent.liveness?.lastEventAt ?? agent.lastObservedAt;
+  const parsed = raw ? Date.parse(raw) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+function swarmStatusRank(agent: AgentInstance): number {
+  const status = agent.effectiveStatus ?? agent.status;
+  if (isBusyStatus(status)) return 0;
+  if (status === 'connecting') return 1;
+  if (status === 'blocked') return 2;
+  if (status === 'failed') return 3;
+  if (status === 'stale') return 4;
+  if (status === 'unknown') return 5;
+  if (status === 'idle') return 6;
+  if (status === 'completed') return 7;
+  return 8;
+}
+
+function compareActivityDesc(left: AgentInstance, right: AgentInstance): number {
+  const leftMs = agentActivityMs(left);
+  const rightMs = agentActivityMs(right);
+  if (leftMs === rightMs) return 0;
+  return leftMs > rightMs ? -1 : 1;
+}
+
+/** Busy work first, then newest activity, then a stable id tiebreak. */
+function compareSwarmMembers(left: AgentInstance, right: AgentInstance): number {
+  const rank = swarmStatusRank(left) - swarmStatusRank(right);
+  if (rank !== 0) return rank;
+  const activity = compareActivityDesc(left, right);
+  if (activity !== 0) return activity;
+  return left.id.localeCompare(right.id);
+}
+
+function compareSwarmGroups(left: SwarmGroup, right: SwarmGroup): number {
+  if (left.busyCount !== right.busyCount) return right.busyCount - left.busyCount;
+  if (left.activityMs !== right.activityMs) return left.activityMs > right.activityMs ? -1 : 1;
+  const kind = SWARM_GROUP_KIND_RANK[left.kind] - SWARM_GROUP_KIND_RANK[right.kind];
+  if (kind !== 0) return kind;
+  return left.id.localeCompare(right.id);
+}
+
+function makeSwarmGroup(
+  kind: SwarmGroupKind,
+  id: Id,
+  parentId: Id | null,
+  label: string | null,
+  members: readonly AgentInstance[],
+): SwarmGroup {
+  const sorted = [...members].sort(compareSwarmMembers);
+  let busyCount = 0;
+  let activityMs = Number.NEGATIVE_INFINITY;
+  for (const member of sorted) {
+    if (isBusyStatus(member.effectiveStatus ?? member.status)) busyCount += 1;
+    const observed = agentActivityMs(member);
+    if (observed > activityMs) activityMs = observed;
+  }
+  return { kind, id, parentId, label, members: sorted, busyCount, activityMs };
+}
+
+function computeSwarmGrouping(
+  agents: readonly AgentInstance[],
+  groups: readonly AgentGroup[],
+): SwarmGrouping {
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const assigned = new Set<Id>();
+  const result: SwarmGroup[] = [];
+
+  for (const group of groups) {
+    const members: AgentInstance[] = [];
+    for (const id of group.agentIds) {
+      if (assigned.has(id)) continue;
+      const agent = byId.get(id);
+      if (!agent) continue;
+      assigned.add(id);
+      members.push(agent);
+    }
+    if (members.length > 0) result.push(makeSwarmGroup('group', group.id, null, group.name, members));
+  }
+
+  const children = new Map<Id, AgentInstance[]>();
+  for (const agent of agents) {
+    if (assigned.has(agent.id) || !agent.parentAgentId) continue;
+    const parentId = agent.parentAgentId;
+    if (!byId.has(parentId)) continue;
+    assigned.add(agent.id);
+    const bucket = children.get(parentId);
+    if (bucket) bucket.push(agent);
+    else children.set(parentId, [agent]);
+  }
+  for (const [parentId, members] of children) {
+    const parent = byId.get(parentId);
+    // Keep the parent beside its swarm unless an explicit group already claims it.
+    if (parent && !assigned.has(parent.id)) {
+      assigned.add(parent.id);
+      members.push(parent);
+    }
+    result.push(makeSwarmGroup('parent', parentId, parentId, parent?.name ?? parentId, members));
+  }
+
+  const ungrouped = agents.filter((agent) => !assigned.has(agent.id));
+  if (ungrouped.length > 0) result.push(makeSwarmGroup('ungrouped', 'ungrouped', null, null, ungrouped));
+
+  result.sort(compareSwarmGroups);
+  return { groups: result, total: agents.length };
+}
+
+/** Grouping cached by snapshot array identity, so one store batch costs one pass. */
+const swarmGroupingCache = new WeakMap<readonly AgentInstance[], WeakMap<readonly AgentGroup[], SwarmGrouping>>();
+
+/**
+ * All agents exactly once, grouped by explicit group then parent then the remainder.
+ * Stable references keep a zustand selector from re-rendering when only metrics change.
+ */
+export function swarmGrouping(
+  agents: readonly AgentInstance[],
+  groups: readonly AgentGroup[],
+): SwarmGrouping {
+  let byGroups = swarmGroupingCache.get(agents);
+  if (!byGroups) {
+    byGroups = new WeakMap();
+    swarmGroupingCache.set(agents, byGroups);
+  }
+  const cached = byGroups.get(groups);
+  if (cached) return cached;
+  const grouping = computeSwarmGrouping(agents, groups);
+  byGroups.set(groups, grouping);
+  return grouping;
+}
+
+export function selectSwarmGrouping(state: Pick<DashboardStore, 'snapshot'>): SwarmGrouping {
+  const snapshot = state.snapshot;
+  if (!snapshot) return EMPTY_SWARM_GROUPING;
+  return swarmGrouping(snapshot.agents ?? EMPTY_AGENTS, snapshot.groups ?? EMPTY_GROUPS);
 }
 
 export function selectAgentSeries(state: DashboardStore, agentId: Id): readonly MetricPoint[] {
