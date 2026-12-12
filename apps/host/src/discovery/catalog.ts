@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import type { Id } from '@aidash/contracts';
 import { clineRoots, kiloRoots, rooRoots } from '../adapters/cline/paths.js';
 import { copilotRoots } from '../adapters/copilot/paths.js';
+import { dshRoots } from '../adapters/dsh/paths.js';
 import { geminiRoots, qwenRoots } from '../adapters/gemini/paths.js';
 import { lmStudioRoots } from '../adapters/lmstudio/paths.js';
 import { openCodeDatabaseCandidates } from '../adapters/opencode/paths.js';
@@ -107,9 +108,8 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     integrationId: 'dsh',
     name: 'DeepSeek Harness',
     kind: 'cli',
-    // No adapter: dsh runs through OpenCode, whose adapter already reports them.
-    telemetry: 'detect-only',
-    locations: (ctx) => [directory(join(ctx.home, '.dsh', 'sessions'))],
+    telemetry: 'adapter',
+    locations: (ctx) => rootDirectories(dshRoots(adapterPathOptions(ctx))),
   },
   {
     integrationId: 'gemini',
