@@ -38,6 +38,8 @@ const GET_ROUTES = [
   '/api/v1/work-sessions/current',
   '/api/v1/settings',
   '/api/v1/pair/devices',
+  '/api/v1/plans',
+  '/api/v1/plans/:id',
   '/api/v1/stream',
 ] as const;
 
@@ -60,6 +62,7 @@ const ALLOWED_ROUTES = [
   'POST /api/v1/tablet/invitation',
   'POST /api/v1/tablet/status',
   'PATCH /api/v1/pair/devices/:id',
+  'POST /api/v1/plans/import',
 ].sort();
 
 const FORBIDDEN_ROUTE_PATH =

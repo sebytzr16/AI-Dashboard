@@ -32,6 +32,7 @@ import { ContentStore } from './privacy/ContentStore.js';
 import { MetricAggregator } from './metrics/MetricAggregator.js';
 import { AlertEngine } from './alerts/AlertEngine.js';
 import { AggregateHistory } from './db/AggregateHistory.js';
+import { PlanStore } from './db/PlanStore.js';
 import { DiagnosticsService } from './diagnostics/DiagnosticsService.js';
 import { RealtimeHub } from './realtime/RealtimeHub.js';
 import { MockSource } from './mock/MockSource.js';
@@ -46,6 +47,7 @@ import { registerSettingsRoutes } from './app/routes/settings.js';
 import { CONFIRM_HANDOFF_PATH, HANDOFF_PATH, REDEEM_HANDOFF_PATH, registerPairingRoutes } from './app/routes/pairing.js';
 import { registerTabletRoutes } from './app/routes/tablet.js';
 import { registerStreamRoutes } from './app/routes/stream.js';
+import { registerPlanRoutes } from './app/routes/plans.js';
 
 const ALERT_SWEEP_MS = 15_000;
 const GIT_SYNC_MS = 5_000;
@@ -133,6 +135,11 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const alerts = new AlertEngine(config.stallMs);
   const diagnostics = new DiagnosticsService();
   const aggregateHistory = new AggregateHistory({ enabled: config.aggregateHistory === true, ...(config.dbPath ? { path: config.dbPath } : {}) });
+  // Plans get their own file even when a host database path is configured: the
+  // aggregate-history connection can hold a write lock on that file.
+  const planStore = new PlanStore({
+    path: join(dirname(config.dbPath ?? settingsService.filePath), 'plans.sqlite'),
+  });
   const content = new ContentStore(1_048_576, 256, 16_384,
     (id) => sessions.accepts(id) && (sessions.current()?.captureContent ?? false));
   const mock = new MockSource(config.demoScenario);
@@ -447,6 +454,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     await mock.disconnect();
     await auth.flush();
     await aggregateHistory.close();
+    await planStore.close();
   });
 
   const demoTools = new Set(DEMO_INTEGRATIONS.values());
@@ -578,6 +586,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     });
     registerPairingRoutes(app, { auth, discoveryPin: () => tls.discoveryPin() });
     registerTabletRoutes(app, auth, lanListener, tls);
+    registerPlanRoutes(app, { store: planStore, localOnly });
     registerStreamRoutes(app, hub, auth);
 
     const staticRoot = config.staticRoot;
