@@ -6,7 +6,13 @@ import type { StreamCursor, StreamGap, StreamWindow } from './protocol.js';
 import type { DashboardSnapshot, MetricRollup, MetricSample, MetricScope } from './snapshot.js';
 
 export interface ApiError { code: string; message: string }
-export interface HealthResponse { status: 'ok' | 'degraded'; version: string; schemaVersion: typeof SCHEMA_VERSION }
+export interface HealthResponse {
+  status: 'ok' | 'degraded';
+  version: string;
+  schemaVersion: typeof SCHEMA_VERSION;
+  /** Startup configuration problems replaced with safe defaults; absent when the config is valid. */
+  configWarnings?: readonly string[];
+}
 export interface CapabilitiesResponse {
   mode: 'demo' | 'live';
   /** Whether this host startup configured a LAN listener. */

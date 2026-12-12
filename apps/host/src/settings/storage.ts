@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync } from 'node:fs';
 import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -19,6 +19,18 @@ export function resolveDataDir(explicit?: string): string {
   return xdg !== undefined && xdg !== ''
     ? join(xdg, 'ai-dashboard')
     : join(homedir(), '.config', 'ai-dashboard');
+}
+
+/**
+ * Move an unusable configuration document aside so a damaged file is preserved
+ * for inspection instead of being overwritten on the next write. The timestamp
+ * is filename-safe on every platform the host supports.
+ */
+export function backupUnreadableFile(path: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backup = `${path}.bad-${stamp}`;
+  renameSync(path, backup);
+  return backup;
 }
 
 /** Read and parse a JSON file. Returns undefined when the file does not exist. */

@@ -9,10 +9,13 @@ export interface HealthRouteOptions {
   secureChat: boolean;
   resourceSampling: boolean | (() => boolean);
   aggregateHistory: boolean;
+  /** Startup configuration problems replaced with safe defaults. */
+  configWarnings?: readonly string[] | (() => readonly string[]);
 }
 
 const DEFAULT_OPTIONS: HealthRouteOptions = {
   mode: 'demo', lan: false, secureChat: false, resourceSampling: false, aggregateHistory: false,
+  configWarnings: [],
 };
 
 export function registerHealthRoutes(
@@ -21,8 +24,12 @@ export function registerHealthRoutes(
   options: Partial<HealthRouteOptions> = {},
 ): void {
   const resolved = { ...DEFAULT_OPTIONS, ...options };
-  app.get('/api/v1/health', (): HealthResponse =>
-    diagnostics?.health() ?? { status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION });
+  app.get('/api/v1/health', (): HealthResponse => {
+    const health = diagnostics?.health() ?? { status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION };
+    const warnings = typeof resolved.configWarnings === 'function'
+      ? resolved.configWarnings() : resolved.configWarnings ?? [];
+    return warnings.length > 0 ? { ...health, configWarnings: warnings } : health;
+  });
   app.get('/api/v1/capabilities', (): CapabilitiesResponse => ({
     mode: resolved.mode,
     lan: typeof resolved.lan === 'function' ? resolved.lan() : resolved.lan,

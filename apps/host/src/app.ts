@@ -10,7 +10,7 @@ import type {
   IntegrationDetectionView, MetricSample, StartWorkSessionRequest, ToolIntegration,
 } from '@aidash/contracts';
 import { AuthService, requireAuth } from './auth/AuthService.js';
-import { DEFAULT_PORT, resolveLanTarget, resolveMode } from './app/config.js';
+import { DEFAULT_PORT, resolveLanTarget } from './app/config.js';
 import type { AppConfig } from './app/config.js';
 import { createHostListeners } from './app/listen.js';
 import { LanListener } from './network/LanListener.js';
@@ -32,7 +32,7 @@ import { AlertEngine } from './alerts/AlertEngine.js';
 import { AggregateHistory } from './db/AggregateHistory.js';
 import { DiagnosticsService } from './diagnostics/DiagnosticsService.js';
 import { RealtimeHub } from './realtime/RealtimeHub.js';
-import { MockSource } from './mock/MockSource.js';
+import { DEFAULT_SCENARIO, MockSource } from './mock/MockSource.js';
 import { registerHealthRoutes } from './app/routes/health.js';
 import { registerSnapshotRoutes } from './app/routes/snapshot.js';
 import { registerTelemetryRoutes } from './app/routes/telemetry.js';
@@ -53,7 +53,10 @@ const NO_CAPABILITIES: AdapterCapabilities = Object.freeze(
 );
 
 export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance & { listenHost(): Promise<string> }> {
-  const mode = config.mode ?? resolveMode();
+  // Environment values are read by the entry point and passed in explicitly, so
+  // an embedded or test call never depends on the ambient shell.
+  const mode = config.mode ?? 'live';
+  const startupWarnings = config.configWarnings ?? [];
   const app = fastify({ logger: false, bodyLimit: 16_384 });
   const settingsService = config.settings ?? new SettingsService(config.dataDir !== undefined ? { dataDir: config.dataDir } : {});
   // Migrate and persist a legacy address choice; enumeration failures are
@@ -82,7 +85,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const listeners = createHostListeners(app, lanListener);
   listeners.setTarget(lanTarget);
   let hub: RealtimeHub | null = null;
-  const auth = new AuthService(config.allowedOrigins ?? (config.dev
+  const auth = new AuthService(config.allowedOrigins ?? ((config.dev ?? false)
     ? ['http://127.0.0.1:5173', 'http://localhost:5173']
     : []), {
     ...(config.dataDir !== undefined ? { dataDir: config.dataDir } : {}),
@@ -122,7 +125,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const aggregateHistory = new AggregateHistory({ enabled: config.aggregateHistory === true, ...(config.dbPath ? { path: config.dbPath } : {}) });
   const content = new ContentStore(1_048_576, 256, 16_384,
     (id) => sessions.accepts(id) && (sessions.current()?.captureContent ?? false));
-  const mock = new MockSource(config.demoScenario);
+  const mock = new MockSource(config.demoScenario ?? DEFAULT_SCENARIO);
   const discovery = new DiscoveryService();
   const registry = new AdapterRegistry((adapterId, health) => diagnostics.reportAdapter(adapterId, health));
 
@@ -538,6 +541,12 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       lan: () => currentLanAddress !== null,
       resourceSampling: () => currentSettings.resourceSampling,
       aggregateHistory: aggregateHistory.enabled,
+      // Guarded so an injected settings implementation predating configWarnings()
+      // cannot turn the liveness endpoint into a 500.
+      configWarnings: () => [
+        ...startupWarnings,
+        ...(typeof settingsService.configWarnings === 'function' ? settingsService.configWarnings() : []),
+      ],
     });
     app.get('/api/v1/diagnostics', () => ({ ingestion: diagnostics.ingestion(bus) }));
     registerSnapshotRoutes(app, snapshot);
