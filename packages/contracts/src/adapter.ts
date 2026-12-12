@@ -1,4 +1,4 @@
-import type { Id, Timestamp } from './common.js';
+import type { EventSource, Id, Timestamp } from './common.js';
 import type { RuntimeSession } from './entities.js';
 import type { AdapterEvent, AdapterHealthPayload, UsagePayload } from './events.js';
 
@@ -60,6 +60,8 @@ export interface Adapter {
   backfill(sinceCursor: string | null, limit: number): Promise<AdapterBackfill>;
   /** Returns an unsubscribe callback. All emitted events belong to the captured boundary. */
   subscribe(onEvent: (event: AdapterEvent) => void): Promise<() => void>;
+  /** Optionally flag the next passive read to reconcile status after a host ingestion gap. */
+  requestReconciliation?(source: EventSource, lastCommittedCursor: string | null): void;
   getCapabilities(): AdapterCapabilities;
   getHealth(): AdapterHealthPayload;
   getMessageHistory?(runtimeSessionId: Id, cursor: string | null, limit: number): Promise<ConversationPage>;

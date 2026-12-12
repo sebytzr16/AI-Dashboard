@@ -1,8 +1,62 @@
 import { isEventType, isQuality, SCHEMA_VERSION } from '@aidash/contracts';
-import type { AdapterEvent, NormalizedEvent, Quality } from '@aidash/contracts';
+import type { AdapterEvent, EventType, NormalizedEvent, Quality } from '@aidash/contracts';
 
 export type EnqueueResult =
   | 'queued' | 'duplicate' | 'semantic_duplicate' | 'inactive' | 'sensitive' | 'too_large' | 'invalid' | 'overloaded';
+
+export type AdmissionOutcome = 'accepted' | 'duplicate' | 'overloaded';
+
+const PRIORITY: Readonly<Record<EventType, 'critical' | 'normal' | 'coalescible'>> = {
+  'agent.started': 'critical',
+  'agent.status': 'critical',
+  'agent.idle': 'critical',
+  'agent.stopped': 'critical',
+  'task.assigned': 'critical',
+  'task.started': 'critical',
+  'task.updated': 'critical',
+  'task.blocked': 'critical',
+  'task.completed': 'critical',
+  'task.failed': 'critical',
+  'prompt.created': 'normal',
+  'response.started': 'normal',
+  'response.delta': 'coalescible',
+  'response.completed': 'normal',
+  'tool.started': 'normal',
+  'tool.completed': 'normal',
+  'tool.failed': 'normal',
+  'git.changed': 'normal',
+  'review.requested': 'critical',
+  'review.passed': 'critical',
+  'review.rejected': 'critical',
+  'alert.raised': 'critical',
+  'metric.usage': 'normal',
+  'metric.context': 'coalescible',
+  'process.resource': 'coalescible',
+  'adapter.health': 'critical',
+  'ingestion.gap': 'critical',
+};
+
+const MAX_RETRY_PER_SOURCE = 256;
+const MAX_RETRY_SOURCES = 32;
+
+interface RetrySource {
+  events: Map<string, AdapterEvent>;
+  /** Coalescible retry entries by semantic key, so the newest sample replaces the buffered one. */
+  coalescibleIds: Map<string, string>;
+  gap: AdapterEvent<'ingestion.gap'> | null;
+}
+
+function sourceKey(event: AdapterEvent): string {
+  return JSON.stringify([event.workSessionId, event.source.integrationId, event.source.connectionId]);
+}
+
+function coalescingKey(event: AdapterEvent, source: string): string | null {
+  if (PRIORITY[event.type] !== 'coalescible') return null;
+  const item = event.type === 'response.delta' ? event.payload.messageId
+    : event.type === 'process.resource' ? event.payload.pid : undefined;
+  return JSON.stringify([source, event.type, event.source.sourceSessionId, event.runtimeSessionId,
+    event.agentId, event.projectId, event.worktreeId, event.taskId, item]);
+}
 
 export interface EventBusStats {
   enqueued: number;
@@ -15,6 +69,17 @@ export interface EventBusStats {
   tooLarge: number;
   truncated: number;
   invalid: number;
+  coalesced: number;
+  retried: number;
+  gap: number;
+}
+
+function initialStats(): EventBusStats {
+  return {
+    enqueued: 0, delivered: 0, duplicates: 0, semanticDuplicates: 0, lateDiscarded: 0,
+    overloaded: 0, sensitive: 0, tooLarge: 0, truncated: 0, invalid: 0,
+    coalesced: 0, retried: 0, gap: 0,
+  };
 }
 
 interface UsageSemantic {
@@ -61,15 +126,16 @@ function isQualityValue(value: unknown): value is Quality {
 
 /** Bounded ingestion queue. The host alone assigns observation time and sequence. */
 export class EventBus {
-  private queue: AdapterEvent[] = [];
+  private queue = new Map<string, NormalizedEvent>();
+  private readonly coalescibleIds = new Map<string, string>();
+  private readonly retrySources = new Map<string, RetrySource>();
+  private readonly retryIds = new Set<string>();
   private readonly seen = new Set<string>();
   private readonly usageSeen = new Map<string, UsageSemantic>();
   private scheduled = false;
   private sequence = 0;
-  private stats: EventBusStats = {
-    enqueued: 0, delivered: 0, duplicates: 0, semanticDuplicates: 0, lateDiscarded: 0,
-    overloaded: 0, sensitive: 0, tooLarge: 0, truncated: 0, invalid: 0,
-  };
+  private gapId = 0;
+  private stats = initialStats();
 
   constructor(
     private readonly acceptEvent: (workSessionId: string, event: AdapterEvent) => boolean,
@@ -78,57 +144,166 @@ export class EventBus {
     private readonly maxSeen = 2048,
     private readonly maxEventBytes = 4096,
     private readonly maxUsageSeen = 2048,
-  ) {}
+  ) {
+    if (!Number.isInteger(maxPending) || maxPending < 1) throw new RangeError('Event queue capacity must be a positive integer');
+  }
+
+  /** Overloaded observations are retained for retry; coalescible samples keep only the newest value per key. */
+  enqueueBatch(events: readonly AdapterEvent[]): AdmissionOutcome[] {
+    return events.map((event) => {
+      const result = this.enqueue(event);
+      if (result === 'queued') return 'accepted';
+      if (result === 'duplicate' || result === 'semantic_duplicate') return 'duplicate';
+      // The detailed rejection reason is retained in diagnostics.
+      return 'overloaded';
+    });
+  }
 
   /** Accepts trusted, normalized adapter output. Adapter boundaries must validate raw input. */
   enqueue(event: AdapterEvent): EnqueueResult {
     if (!this.validate(event)) return this.reject('invalid');
     if (!this.acceptEvent(event.workSessionId, event)) return this.reject('inactive');
     if (event.containsSensitiveContent) return this.reject('sensitive');
-    if (this.seen.has(event.eventId)) return this.reject('duplicate');
+    if (this.seen.has(event.eventId) || this.queue.has(event.eventId) || this.retryIds.has(event.eventId)) {
+      return this.reject('duplicate');
+    }
     if (this.isSemanticDuplicate(event)) return this.reject('semantic_duplicate');
 
     const fitted = this.fit(event);
     if (!fitted) return this.reject('too_large');
     if (fitted !== event) this.stats.truncated++;
 
-    if (this.queue.length >= this.maxPending) return this.reject('overloaded');
+    const source = sourceKey(fitted);
+    const key = coalescingKey(fitted, source);
+    if (!this.retrySources.has(source) && this.tryAdmit(fitted, key)) return 'queued';
+    this.defer(source, fitted);
+    return this.reject('overloaded');
+  }
 
+  private tryAdmit(event: AdapterEvent, key: string | null = null): boolean {
+    const replace = key === null ? undefined : this.coalescibleIds.get(key);
+    const limit = PRIORITY[event.type] === 'critical' ? this.maxPending : Math.max(1, Math.floor(this.maxPending * 0.75));
+    if (replace === undefined && this.queue.size >= limit) return false;
+    if (replace !== undefined) {
+      this.queue.delete(replace);
+      this.stats.coalesced++;
+    }
     this.remember(this.seen, event.eventId, this.maxSeen);
     this.rememberUsage(event);
-    this.queue.push(fitted);
+    const normalized: NormalizedEvent = { ...event, observedTimestamp: new Date().toISOString(), hostSequence: ++this.sequence };
+    this.queue.set(event.eventId, normalized);
+    if (key !== null) this.coalescibleIds.set(key, event.eventId);
     this.stats.enqueued++;
-    if (!this.scheduled) {
-      this.scheduled = true;
-      queueMicrotask(() => this.flush());
+    this.scheduleFlush();
+    return true;
+  }
+
+  private defer(source: string, event: AdapterEvent): void {
+    // Production sources are fixed connections. Drain synchronously if additional sources
+    // ever exhaust the global bound, so each connection still gets its own gap marker.
+    while (!this.retrySources.has(source) && this.retrySources.size >= MAX_RETRY_SOURCES) this.flush();
+    let retry = this.retrySources.get(source);
+    if (!retry) {
+      retry = { events: new Map(), coalescibleIds: new Map(), gap: null };
+      this.retrySources.set(source, retry);
     }
-    return 'queued';
+    if (retry.gap) return;
+    const key = coalescingKey(event, source);
+    if (key !== null) {
+      const previous = retry.coalescibleIds.get(key);
+      if (previous !== undefined) {
+        // Retain the newest value per key instead of dropping it behind an older buffered sample.
+        retry.events.delete(previous);
+        this.retryIds.delete(previous);
+        retry.coalescibleIds.delete(key);
+        this.stats.coalesced++;
+      }
+    }
+    if (retry.events.size < MAX_RETRY_PER_SOURCE) {
+      retry.events.set(event.eventId, event);
+      this.retryIds.add(event.eventId);
+      if (key !== null) retry.coalescibleIds.set(key, event.eventId);
+    } else {
+      retry.gap = {
+        type: 'ingestion.gap', payload: { reason: 'retry_capacity' }, eventId: `host:ingestion-gap:${++this.gapId}`,
+        workSessionId: event.workSessionId, schemaVersion: SCHEMA_VERSION,
+        source: { ...event.source, sourceSessionId: null, method: 'derived' },
+        quality: 'exact', severity: 'warning', containsSensitiveContent: false,
+      };
+    }
+    this.scheduleFlush();
+  }
+
+  private dropRetry(retry: RetrySource, source: string, id: string, event: AdapterEvent): void {
+    retry.events.delete(id);
+    this.retryIds.delete(id);
+    const key = coalescingKey(event, source);
+    if (key !== null && retry.coalescibleIds.get(key) === id) retry.coalescibleIds.delete(key);
+  }
+
+  private scheduleFlush(): void {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      this.flush();
+    });
   }
 
   /** Runs synchronously so acceptance, projection, and in-memory retention share an ordering boundary. */
   flush(): void {
     const pending = this.queue;
-    this.queue = [];
-    this.scheduled = false;
-    for (const event of pending) {
+    this.queue = new Map();
+    this.coalescibleIds.clear();
+    for (const event of pending.values()) {
       // Session or integration enablement may have changed while queued.
       if (!this.acceptEvent(event.workSessionId, event)) {
         this.stats.lateDiscarded++;
         continue;
       }
-      this.deliver({
-        ...event,
-        observedTimestamp: new Date().toISOString(),
-        hostSequence: ++this.sequence,
-      });
+      this.deliver(event);
       this.stats.delivered++;
+      if (event.type === 'ingestion.gap') this.stats.gap++;
+    }
+    for (const [source, retry] of this.retrySources) {
+      for (const [id, event] of retry.events) {
+        if (!this.acceptEvent(event.workSessionId, event)) this.reject('inactive');
+        else if (this.seen.has(id)) this.reject('duplicate');
+        else if (this.isSemanticDuplicate(event)) this.reject('semantic_duplicate');
+        else if (!this.tryAdmit(event)) break;
+        else this.stats.retried++;
+        this.dropRetry(retry, source, id, event);
+      }
+      if (retry.events.size > 0) continue;
+      if (retry.gap && this.acceptEvent(retry.gap.workSessionId, retry.gap) && !this.tryAdmit(retry.gap)) continue;
+      this.retrySources.delete(source);
+    }
+    const first = this.retrySources.entries().next().value;
+    if (first) {
+      // Give the next source first access to capacity on the following flush.
+      this.retrySources.delete(first[0]);
+      this.retrySources.set(...first);
+      this.scheduleFlush();
     }
   }
 
   discardPending(keep: (event: AdapterEvent) => boolean): void {
-    const previousSize = this.queue.length;
-    this.queue = this.queue.filter(keep);
-    this.stats.lateDiscarded += previousSize - this.queue.length;
+    for (const [id, event] of this.queue) {
+      if (keep(event)) continue;
+      this.queue.delete(id);
+      const key = coalescingKey(event, sourceKey(event));
+      if (key !== null) this.coalescibleIds.delete(key);
+      this.stats.lateDiscarded++;
+    }
+    for (const [source, retry] of this.retrySources) {
+      for (const [id, event] of retry.events) {
+        if (keep(event)) continue;
+        this.dropRetry(retry, source, id, event);
+        this.stats.lateDiscarded++;
+      }
+      if (retry.gap && !keep(retry.gap)) retry.gap = null;
+      if (retry.events.size === 0 && !retry.gap) this.retrySources.delete(source);
+    }
   }
 
   /**
@@ -144,21 +319,25 @@ export class EventBus {
 
   /** Called after closing blocks ingestion and before a new session can start. */
   purge(): void {
-    this.queue = [];
+    this.queue.clear();
+    this.coalescibleIds.clear();
+    this.retrySources.clear();
+    this.retryIds.clear();
     this.seen.clear();
     this.usageSeen.clear();
-    this.stats = {
-      enqueued: 0, delivered: 0, duplicates: 0, semanticDuplicates: 0, lateDiscarded: 0,
-      overloaded: 0, sensitive: 0, tooLarge: 0, truncated: 0, invalid: 0,
-    };
+    this.stats = initialStats();
   }
 
-  statsSnapshot(): Readonly<EventBusStats> {
-    return { ...this.stats };
+  statsSnapshot(): Readonly<EventBusStats & { accepted: number; duplicate: number }> {
+    return { ...this.stats, accepted: this.stats.enqueued, duplicate: this.stats.duplicates + this.stats.semanticDuplicates };
+  }
+
+  overloadCount(): number {
+    return this.stats.overloaded;
   }
 
   pending(): number {
-    return this.queue.length;
+    return this.queue.size;
   }
 
   private reject(result: EnqueueResult): EnqueueResult {
@@ -266,7 +445,7 @@ export class EventBus {
       return null;
     }
     for (const limit of [512, 128, 32, 8]) {
-      const candidate = truncateDeep(event, limit);
+      const candidate = { ...event, payload: truncateDeep(event.payload, limit), provenance: truncateDeep(event.provenance, limit) };
       const provenance = {
         ...(candidate.provenance ?? { quality: candidate.quality, method: 'derived' as const }),
         note: 'payload truncated to host size cap',

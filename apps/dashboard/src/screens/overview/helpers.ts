@@ -57,6 +57,7 @@ const CATEGORY_BY_TYPE: Readonly<Record<EventType, TimelineCategory>> = {
   'metric.context': 'agent',
   'process.resource': 'health',
   'adapter.health': 'health',
+  'ingestion.gap': 'health',
 };
 
 export function eventCategory(type: EventType): TimelineCategory {
@@ -183,6 +184,7 @@ export function eventSummary(
     case 'metric.context': return `${agentName}: context sample`;
     case 'process.resource': return 'Resource sample';
     case 'adapter.health': return `Adapter ${event.payload.status}`;
+    case 'ingestion.gap': return 'Ingestion gap';
     default: return 'Event';
   }
 }
