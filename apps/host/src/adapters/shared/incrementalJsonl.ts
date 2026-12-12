@@ -32,17 +32,17 @@ export interface JsonlPollResult {
   atEnd: boolean;
 }
 
-interface FileIdentity {
+export interface FileIdentity {
   dev: number;
   ino: number;
   birthtimeMs: number;
 }
 
-function identityOf(info: Stats): FileIdentity {
+export function identityOf(info: Stats): FileIdentity {
   return { dev: info.dev, ino: info.ino, birthtimeMs: info.birthtimeMs };
 }
 
-function isSameIdentity(left: FileIdentity, right: FileIdentity): boolean {
+export function isSameIdentity(left: FileIdentity, right: FileIdentity): boolean {
   if (left.birthtimeMs !== 0 && right.birthtimeMs !== 0 && left.birthtimeMs !== right.birthtimeMs) return false;
   if (left.ino !== 0 && right.ino !== 0 && left.ino !== right.ino) return false;
   return left.dev === right.dev;
@@ -51,7 +51,10 @@ function isSameIdentity(left: FileIdentity, right: FileIdentity): boolean {
 export class IncrementalJsonlTailer {
   private offset = 0;
   private partial = Buffer.alloc(0);
-  private identity: FileIdentity | null = null;
+  private completeOffset = 0;
+  private discardingLine = false;
+  private observedSizeValue = 0;
+  private identityValue: FileIdentity | null = null;
   private lineNumber = 0;
   private malformed = 0;
   private blank = 0;
@@ -70,6 +73,22 @@ export class IncrementalJsonlTailer {
     return this.offset;
   }
 
+  /**
+   * Byte offset of the last complete line. A partial record is re-read when the
+   * tailer resumes so a line split across an eviction is never lost.
+   */
+  get checkpointPosition(): number {
+    return this.completeOffset;
+  }
+
+  get observedSize(): number {
+    return this.observedSizeValue;
+  }
+
+  get fileIdentity(): FileIdentity | null {
+    return this.identityValue;
+  }
+
   get counters(): { malformedLines: number; blankLines: number; lineNumber: number; partialBytes: number } {
     return { malformedLines: this.malformed, blankLines: this.blank, lineNumber: this.lineNumber, partialBytes: this.partial.length };
   }
@@ -77,21 +96,38 @@ export class IncrementalJsonlTailer {
   /** Establishes a fresh checkpoint. `startAtEnd` seeds to the current EOF (T13). */
   async seed(startAtEnd = true): Promise<void> {
     const info = await this.guard.statFile(this.path);
-    this.identity = identityOf(info);
-    this.offset = startAtEnd ? info.size : 0;
-    this.partial = Buffer.alloc(0);
-    this.lineNumber = 0;
+    this.identityValue = identityOf(info);
+    this.restart(startAtEnd ? info.size : 0);
+    this.observedSizeValue = info.size;
     this.malformed = 0;
     this.blank = 0;
     this.seeded = true;
   }
 
+  /**
+   * Resumes from a saved byte offset (a cold checkpoint) without re-reading
+   * earlier content. A file that shrank below the offset, or whose identity no
+   * longer matches the checkpoint, is treated as replaced and restarts at 0.
+   */
+  async seedAt(offset: number, expectedIdentity?: FileIdentity | null, minimumSize = offset): Promise<boolean> {
+    const info = await this.guard.statFile(this.path);
+    const identity = identityOf(info);
+    const requested = Math.max(0, Math.floor(offset));
+    const resumed = (!expectedIdentity || isSameIdentity(expectedIdentity, identity)) && Math.max(requested, minimumSize) <= info.size;
+    this.identityValue = identity;
+    this.restart(resumed ? requested : 0);
+    this.observedSizeValue = info.size;
+    this.malformed = 0;
+    this.blank = 0;
+    this.seeded = true;
+    return resumed;
+  }
+
   /** Drops the checkpoint without touching the source file. */
   reset(): void {
-    this.identity = null;
-    this.offset = 0;
-    this.partial = Buffer.alloc(0);
-    this.lineNumber = 0;
+    this.identityValue = null;
+    this.restart();
+    this.observedSizeValue = 0;
     this.malformed = 0;
     this.blank = 0;
     this.seeded = false;
@@ -104,43 +140,44 @@ export class IncrementalJsonlTailer {
   async poll(): Promise<JsonlPollResult> {
     if (!this.seeded) await this.seed(false);
 
-    const info = await this.guard.statFile(this.path);
-    const nextIdentity = identityOf(info);
-    let rotated = false;
-    let truncated = false;
-
-    if (this.identity && !isSameIdentity(this.identity, nextIdentity)) {
-      rotated = true;
-      this.restart();
-      this.identity = nextIdentity;
-    } else if (info.size < this.offset) {
-      truncated = true;
-      this.restart();
-      this.identity = nextIdentity;
-    } else {
-      this.identity = nextIdentity;
+    const observed = await this.guard.statFile(this.path);
+    if (this.identityValue && isSameIdentity(this.identityValue, identityOf(observed))
+      && observed.size === this.offset && observed.size >= this.observedSizeValue) {
+      return {
+        records: [], bytesRead: 0, malformedLines: this.malformed, blankLines: this.blank,
+        truncated: false, rotated: false, atEnd: true,
+      };
     }
-
-    const available = Math.max(0, info.size - this.offset);
-    const toRead = Math.min(available, this.chunkBytes);
-    const records: JsonlRecord[] = [];
+    const handle = await this.guard.openReadOnly(this.path);
+    let info: Stats;
+    let nextIdentity: FileIdentity;
+    let rotated: boolean;
+    let truncated: boolean;
     let bytesRead = 0;
-
-    if (toRead > 0) {
-      const handle = await this.guard.openReadOnly(this.path);
-      try {
-        const buffer = Buffer.allocUnsafe(toRead);
-        const result = await handle.read(buffer, 0, toRead, this.offset);
-        bytesRead = result.bytesRead;
-        if (bytesRead > 0) {
-          this.consume(buffer.subarray(0, bytesRead), records);
-          this.offset += bytesRead;
-        }
-      } finally {
-        await handle.close();
+    let buffer: Buffer | undefined;
+    try {
+      info = await handle.stat();
+      nextIdentity = identityOf(info);
+      rotated = this.identityValue !== null && !isSameIdentity(this.identityValue, nextIdentity);
+      truncated = !rotated && info.size < this.observedSizeValue;
+      const offset = rotated || truncated ? 0 : this.offset;
+      const toRead = Math.min(Math.max(0, info.size - offset), this.chunkBytes);
+      if (toRead > 0) {
+        buffer = Buffer.allocUnsafe(toRead);
+        ({ bytesRead } = await handle.read(buffer, 0, toRead, offset));
       }
+    } finally {
+      await handle.close();
     }
 
+    if (rotated || truncated) this.restart();
+    this.identityValue = nextIdentity;
+    this.observedSizeValue = info.size;
+    const records: JsonlRecord[] = [];
+    if (buffer && bytesRead > 0) {
+      this.consume(buffer.subarray(0, bytesRead), records);
+      this.offset += bytesRead;
+    }
     return {
       records,
       bytesRead,
@@ -152,32 +189,37 @@ export class IncrementalJsonlTailer {
     };
   }
 
-  private restart(): void {
-    this.offset = 0;
+  private restart(offset = 0): void {
+    this.offset = offset;
+    this.completeOffset = offset;
     this.partial = Buffer.alloc(0);
+    this.discardingLine = false;
     this.lineNumber = 0;
   }
 
   private consume(chunk: Buffer, records: JsonlRecord[]): void {
     const data = this.partial.length > 0 ? Buffer.concat([this.partial, chunk]) : chunk;
+    const dataOffset = this.offset - this.partial.length;
     let start = 0;
-    for (let index = 0; index < data.length; index++) {
-      if (data[index] !== 0x0a) continue;
-      this.acceptLine(data.subarray(start, index), records);
-      start = index + 1;
+    let newline = data.indexOf(0x0a);
+    while (newline !== -1) {
+      if (this.discardingLine || newline - start > this.maxPartialBytes) {
+        if (!this.discardingLine) this.malformed++;
+        this.lineNumber++;
+      } else {
+        this.acceptLine(data.subarray(start, newline), records);
+      }
+      this.discardingLine = false;
+      start = newline + 1;
+      this.completeOffset = dataOffset + start;
+      newline = data.indexOf(0x0a, start);
     }
     const remainder = data.subarray(start);
-    if (remainder.length === 0) {
-      this.partial = Buffer.alloc(0);
-      return;
-    }
-    if (remainder.length > this.maxPartialBytes) {
-      // Bound memory: an unwritten line larger than the cap is dropped and counted.
+    if (!this.discardingLine && remainder.length > this.maxPartialBytes) {
       this.malformed++;
-      this.partial = Buffer.alloc(0);
-      return;
+      this.discardingLine = true;
     }
-    this.partial = Buffer.from(remainder);
+    this.partial = this.discardingLine ? Buffer.alloc(0) : Buffer.from(remainder);
   }
 
   private acceptLine(raw: Buffer, records: JsonlRecord[]): void {

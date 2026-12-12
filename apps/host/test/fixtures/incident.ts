@@ -109,6 +109,8 @@ export interface CodexSessionsResult {
   directory: string;
   historical: string[];
   live: string[];
+  historicalIds: string[];
+  liveIds: string[];
 }
 
 /**
@@ -122,28 +124,41 @@ export async function writeCodexSessions(
   const historicalCount = options.historical ?? 520;
   const liveCount = options.live ?? 15;
   const historical: string[] = [];
-  for (let index = 0; index < historicalCount; index++) {
-    const filePath = await writeCodexRollout(root, {
-      sessionId: uuid(0x10000000, index),
-      startMs: DAY_START_MS + index * 4000,
-      model: CODEX_HISTORICAL_MODEL,
-      live: false,
-    });
-    await utimes(filePath, HISTORICAL_MTIME, HISTORICAL_MTIME);
-    historical.push(filePath);
+  const historicalIds: string[] = [];
+  for (let offset = 0; offset < historicalCount; offset += 16) {
+    const count = Math.min(16, historicalCount - offset);
+    const batch = await Promise.all(Array.from({ length: count }, async (_, position) => {
+      const index = offset + position;
+      const sessionId = uuid(0x10000000, index);
+      const filePath = await writeCodexRollout(root, {
+        sessionId,
+        startMs: DAY_START_MS + index * 4000,
+        model: CODEX_HISTORICAL_MODEL,
+        live: false,
+      });
+      await utimes(filePath, HISTORICAL_MTIME, HISTORICAL_MTIME);
+      return { filePath, sessionId };
+    }));
+    for (const { filePath, sessionId } of batch) {
+      historical.push(filePath);
+      historicalIds.push(sessionId);
+    }
   }
 
   const live: string[] = [];
+  const liveIds: string[] = [];
   for (let index = 0; index < liveCount; index++) {
+    const sessionId = uuid(0x20000000, index);
     live.push(await writeCodexRollout(root, {
-      sessionId: uuid(0x20000000, index),
+      sessionId,
       startMs: DAY_START_MS + (LIVE_START_SECONDS + index * 4) * 1000,
       model: CODEX_LIVE_MODEL,
       live: true,
     }));
+    liveIds.push(sessionId);
   }
 
-  return { directory: join(root, 'sessions', '2026', '12', '10'), historical, live };
+  return { directory: join(root, 'sessions', '2026', '12', '10'), historical, live, historicalIds, liveIds };
 }
 
 /**

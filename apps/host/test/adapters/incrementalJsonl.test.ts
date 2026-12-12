@@ -1,4 +1,4 @@
-import { appendFile, writeFile } from 'node:fs/promises';
+import { appendFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { IncrementalJsonlTailer } from '../../src/adapters/shared/incrementalJsonl.js';
@@ -63,6 +63,56 @@ describe('IncrementalJsonlTailer', () => {
     }
     expect(seen).toHaveLength(values.length);
     expect(seen).toEqual(values);
+  });
+
+  it('resumes at the last complete line so a record split across an eviction is not lost', async () => {
+    const root = await makeHome('jsonl-checkpoint-partial');
+    const file = join(root, 'log.jsonl');
+    await writeFile(file, '{"a":1}\n{"b":', 'utf8');
+    const guard = new PathGuard({ roots: [root] });
+
+    const first = new IncrementalJsonlTailer(file, guard);
+    await first.seed(false);
+    const initial = await first.poll();
+    expect(initial.records.map((record) => record.value)).toEqual([{ a: 1 }]);
+    expect(first.counters.partialBytes).toBeGreaterThan(0);
+    const checkpoint = first.checkpointPosition;
+    const identity = first.fileIdentity;
+    expect(checkpoint).toBeLessThan(first.position);
+
+    first.reset();
+    await appendFile(file, '2}\n', 'utf8');
+
+    const resumed = new IncrementalJsonlTailer(file, guard);
+    await resumed.seedAt(checkpoint, identity);
+    const next = await resumed.poll();
+    expect(next.records.map((record) => record.value)).toEqual([{ b: 2 }]);
+    expect(next.malformedLines).toBe(0);
+  });
+
+  it('restarts at zero when the file identity differs from the checkpoint', async () => {
+    const root = await makeHome('jsonl-checkpoint-identity');
+    const file = join(root, 'log.jsonl');
+    await writeFile(file, '{"old":1}\n', 'utf8');
+    const guard = new PathGuard({ roots: [root] });
+
+    const first = new IncrementalJsonlTailer(file, guard);
+    await first.seed(false);
+    await first.poll();
+    const checkpoint = first.checkpointPosition;
+    const identity = first.fileIdentity;
+    expect(checkpoint).toBeGreaterThan(0);
+
+    const replacement = join(root, 'replacement.jsonl');
+    await writeFile(replacement, '{"new":1}\n', 'utf8');
+    await unlink(file);
+    await rename(replacement, file);
+
+    const resumed = new IncrementalJsonlTailer(file, guard);
+    await resumed.seedAt(checkpoint, identity);
+    expect(resumed.position).toBe(0);
+    const next = await resumed.poll();
+    expect(next.records.map((record) => record.value)).toEqual([{ new: 1 }]);
   });
 
   it('skips malformed and blank lines with counters', async () => {

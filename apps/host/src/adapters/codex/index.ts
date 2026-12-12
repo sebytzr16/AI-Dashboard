@@ -1,7 +1,6 @@
-import { readdir } from 'node:fs/promises';
-import type { Dirent } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { CAPABILITY_KEYS } from '@aidash/contracts';
 import type {
   Adapter, AdapterBackfill, AdapterCapabilities, AdapterDetection, AdapterEvent, AdapterHealthPayload,
@@ -12,24 +11,32 @@ import {
   BoundedContentBuffer, BoundedIdSet, REPORTED_PROVENANCE, addUsage, contentFingerprint, makeEvent, projectIdFor,
   type EventContext, type EventDetails, type UsageTotals,
 } from '../shared/eventSupport.js';
-import { IncrementalJsonlTailer, DEFAULT_READ_CHUNK_BYTES, type JsonlPollResult } from '../shared/incrementalJsonl.js';
+import { IncrementalJsonlTailer, DEFAULT_READ_CHUNK_BYTES, identityOf, isSameIdentity, type JsonlPollResult } from '../shared/incrementalJsonl.js';
 import { PathDeniedError, PathGuard } from '../shared/pathGuard.js';
 import { createRootGuard, type PassiveAdapterOptions } from '../shared/passiveOptions.js';
 import { PollScheduler } from '../shared/pollScheduler.js';
 import {
+  DiscoveryIndex, readDiscoverySnapshot, type DiscoveryScanFile, type DiscoveryObserved,
+} from '../shared/DiscoveryIndex.js';
+import { DiscoveryDirectory, DiscoveryScanner, statTranscript, type DiscoveryFileKind, type DiscoveryScan } from '../shared/DiscoveryScanner.js';
+import {
   SUPPORTED_CODEX_VERSIONS, parseCodexLine, sessionIdFromFilename,
   type CodexLine, type CodexRateLimitWindow, type CodexTurnEvent,
 } from './parse.js';
-import { recoverSeededModel, sourceSessionIdFor } from './seededModel.js';
+import { recoverSeededModel, sourceSessionIdFor, type SeededModelInfo } from './seededModel.js';
 
 const MAX_DAY_DIRS = 64;
-const MAX_FILES = 500;
+const RECENT_DAY_DIRS = 2;
+const DEFAULT_MAX_SCAN_FILES = 5000;
+const DEFAULT_HYDRATION_BATCH = 32;
+const RECONCILE_ACTIVE_MS = 1000;
+const RECONCILE_IDLE_MS = 5000;
+const RECONCILE_MIN_MS = 250;
 const MAX_LISTED_SESSIONS = 128;
 const MAX_TOOL_STATE = 2048;
 const MAX_CONTENT_AGENTS = 32;
 const MAX_MESSAGE_TEXT = 16_384;
 const MAX_USAGE_TOTALS = 64;
-const MAX_SEEDED_MODELS = 512;
 
 interface SessionState {
   runtimeSessionId: Id;
@@ -48,6 +55,23 @@ interface SessionState {
 interface ToolState {
   name: string;
   startedAt: number | null;
+}
+
+interface PathMeta {
+  sessionId: string;
+  model: string | null;
+  status: AgentStatus | null;
+  cwd: string | null;
+}
+
+interface StartupSession {
+  filePath: string;
+  sourceSessionId: string;
+  model: string | null;
+  cwd: string | null;
+  status: AgentStatus | null;
+  startedAt: Timestamp | null;
+  lastObservedAt: Timestamp | null;
 }
 
 /** Quota is source-reported session metadata; it is never inferred or fetched. */
@@ -101,32 +125,60 @@ export class CodexAdapter implements Adapter {
   private readonly discoveryIntervalMs: number;
   private readonly chunkBytes: number;
   private readonly maxTailers: number;
+  private readonly hydrationBatch: number;
+  private readonly maxPathMeta: number;
   private readonly guard: PathGuard;
+  private readonly index: DiscoveryIndex;
+  private scanner: DiscoveryScanner;
+  private scanPending = false;
+  private connectedAtMs = 0;
+  private readonly watchedDirectories = new Set<string>();
   private readonly tailers = new Map<string, IncrementalJsonlTailer>();
   private readonly sessions = new Map<Id, SessionState>();
   private readonly toolState = new Map<string, ToolState>();
   private readonly usageTotals = new Map<Id, UsageTotals>();
-  private readonly seededModels = new Map<string, string>();
   private readonly contentByAgent = new Map<Id, BoundedContentBuffer>();
   private readonly seenEvents = new BoundedIdSet(20_000);
   private readonly seenContent = new BoundedIdSet(5000);
   private readonly compressedPaths = new Set<string>();
+  private readonly pathMeta = new Map<string, PathMeta>();
+  private readonly unseededPaths = new Set<string>();
+  private pendingStartup: StartupSession[] = [];
+  private readonly startupFiles = new Map<string, DiscoveryScanFile>();
+  private hydrationQueue: string[] = [];
+  private scheduler: PollScheduler | null = null;
+  private stopSubscription: (() => void) | null = null;
+  private collection: Promise<unknown> = Promise.resolve();
+  private generation = 0;
   private connection: ConnectionOptions | null = null;
   private health: AdapterHealthPayload = { status: 'disconnected', lastEventAt: null };
   private sourceVersion: string | null = null;
   private boundaryMs = Number.NaN;
-  private lastDiscoveryAt = 0;
+  private lastFullScanAt = 0;
   private quota: CodexQuotaSnapshot | null = null;
   private outOfBoundaryLines = 0;
   private invalidLines = 0;
   private readFailures = 0;
 
   constructor(options: PassiveAdapterOptions = {}) {
-    this.rootDir = join(options.homeDir ?? homedir(), '.codex', 'sessions');
+    const configDir = options.homeDir ? join(options.homeDir, '.codex')
+      : process.env.CODEX_HOME?.trim() || join(homedir(), '.codex');
+    this.rootDir = resolve(configDir, 'sessions');
     this.discoveryIntervalMs = Math.max(0, options.discoveryIntervalMs ?? 5000);
     this.chunkBytes = Math.max(1, options.chunkBytes ?? DEFAULT_READ_CHUNK_BYTES);
-    this.maxTailers = Math.max(1, options.maxTailers ?? 200);
+    this.maxTailers = Math.max(1, options.maxTailers ?? 64);
+    this.hydrationBatch = Math.max(1, options.hydrationBatch ?? DEFAULT_HYDRATION_BATCH);
+    this.maxPathMeta = Math.max(1, options.maxCheckpoints ?? 5000) + this.maxTailers;
+    this.index = new DiscoveryIndex({
+      maxHot: this.maxTailers,
+      maxFiles: options.maxScanFiles ?? DEFAULT_MAX_SCAN_FILES,
+      watchBoundary: resolve(configDir),
+      ...(options.hotWindowMs !== undefined ? { hotWindowMs: options.hotWindowMs } : {}),
+      ...(options.maxCheckpoints !== undefined ? { maxCheckpoints: options.maxCheckpoints } : {}),
+      onDue: () => this.scheduler?.wake(),
+    });
     this.guard = createRootGuard(this.rootDir, options);
+    this.scanner = new DiscoveryScanner(this.guard);
   }
 
   async detect(signal: AbortSignal): Promise<AdapterDetection> {
@@ -144,25 +196,52 @@ export class CodexAdapter implements Adapter {
 
   async connect(options: ConnectionOptions): Promise<void> {
     if (this.connection && !this.connection.signal.aborted) throw new Error('Codex adapter is already connected');
-    await this.disconnect();
+    this.resetConnection();
     this.connection = options;
+    this.connectedAtMs = Date.now();
+    const generation = this.generation;
     this.boundaryMs = Date.parse(options.boundary.startedAt);
     this.health = { status: 'connecting', lastEventAt: null };
-    await this.discover(true);
-    this.lastDiscoveryAt = Date.now();
+    const startup = this.seedStartup();
+    this.collection = startup;
+    await startup;
+    if (!this.isCurrent(generation)) return;
+    this.lastFullScanAt = this.index.isEmpty() ? 0 : Date.now();
     const found = this.tailers.size;
-    this.health = found > 0 || this.compressedPaths.size > 0
+    this.health = found > 0 || !this.index.isEmpty() || this.compressedPaths.size > 0
       ? { status: 'healthy', lastEventAt: null }
       : { status: 'degraded', lastEventAt: null, reason: 'No readable Codex session logs found' };
   }
 
   async disconnect(): Promise<void> {
+    this.resetConnection();
+  }
+
+  private isCurrent(generation: number): boolean {
+    return this.generation === generation && this.connection !== null && !this.connection.signal.aborted;
+  }
+
+  private resetConnection(): void {
+    this.generation++;
+    this.stopSubscription?.();
+    this.collection = Promise.resolve();
     this.connection = null;
+    this.index.clear();
+    this.scanner.reset();
+    this.scanner = new DiscoveryScanner(this.guard);
+    this.scanPending = false;
+    this.watchedDirectories.clear();
+    this.lastFullScanAt = 0;
+    this.pendingStartup = [];
+    this.hydrationQueue = [];
+    this.startupFiles.clear();
+    this.unseededPaths.clear();
+    this.pathMeta.clear();
     this.tailers.clear();
     this.sessions.clear();
     this.toolState.clear();
     this.usageTotals.clear();
-    this.seededModels.clear();
+    this.compressedPaths.clear();
     this.purgeContent();
     this.seenEvents.clear();
     this.seenContent.clear();
@@ -200,10 +279,14 @@ export class CodexAdapter implements Adapter {
   async subscribe(onEvent: (event: AdapterEvent) => void): Promise<() => void> {
     const connection = this.connection;
     if (!connection || connection.signal.aborted) throw new Error('Codex adapter is not connected');
+    if (this.stopSubscription) throw new Error('Adapter already has a subscription');
+    const generation = this.generation;
     const scheduler = new PollScheduler();
-    return scheduler.start(async () => {
+    this.scheduler = scheduler;
+    const stop = scheduler.start(async () => {
       const events = await this.collect();
       for (const event of events) {
+        if (!this.isCurrent(generation) || this.scheduler !== scheduler) break;
         try {
           onEvent(event);
         } catch {
@@ -211,7 +294,16 @@ export class CodexAdapter implements Adapter {
         }
       }
       return events.length > 0 ? 'changed' : 'unchanged';
-    }, connection.signal);
+    }, connection.signal, () => this.lastFullScanAt + this.reconcileInterval() - Date.now());
+    const unsubscribe = (): void => {
+      stop();
+      if (this.scheduler === scheduler) {
+        this.scheduler = null;
+        this.stopSubscription = null;
+      }
+    };
+    this.stopSubscription = unsubscribe;
+    return unsubscribe;
   }
 
   getCapabilities(): AdapterCapabilities {
@@ -263,35 +355,37 @@ export class CodexAdapter implements Adapter {
   }
 
   /** Runs one bounded poll. Public for deterministic tests and the supervisor's wiring. */
-  async collect(): Promise<readonly AdapterEvent[]> {
-    const connection = this.connection;
-    if (!connection || connection.signal.aborted) return [];
+  collect(): Promise<readonly AdapterEvent[]> {
+    const generation = this.generation;
+    const next = this.collection.then(() => this.isCurrent(generation) ? this.collectCurrent(generation) : []);
+    this.collection = next.catch(() => undefined);
+    return next;
+  }
+
+  private async collectCurrent(generation: number): Promise<readonly AdapterEvent[]> {
     const events: AdapterEvent[] = [];
 
     try {
-      if (this.tailers.size === 0) {
-        this.pushHealth(events, 'degraded', 'No readable Codex session logs found');
-      }
-      const now = Date.now();
-      if (now - this.lastDiscoveryAt >= this.discoveryIntervalMs) {
-        this.lastDiscoveryAt = now;
-        await this.discover(false, events);
-      }
+      await this.discover(generation, events);
+      if (!this.isCurrent(generation)) return [];
       for (const [filePath, tailer] of [...this.tailers]) {
-        if (connection.signal.aborted) break;
+        if (!this.isCurrent(generation)) return [];
         let result: JsonlPollResult;
         try {
           result = await tailer.poll();
         } catch (error) {
+          if (!this.isCurrent(generation)) return [];
           if (isMissingFile(error)) {
-            this.tailers.delete(filePath);
+            this.forgetPath(filePath);
             continue;
           }
           this.noteReadFailure(error, events);
           continue;
         }
+        if (!this.isCurrent(generation)) return [];
+        if (result.rotated || result.truncated) this.resetPathMetadata(filePath);
         for (const record of result.records) {
-          if (connection.signal.aborted) break;
+          if (!this.isCurrent(generation)) return [];
           const line = parseCodexLine(record.value);
           if (!line) {
             this.invalidLines++;
@@ -299,8 +393,13 @@ export class CodexAdapter implements Adapter {
           }
           this.handleLine(filePath, line, events);
         }
+        this.rememberPath(filePath, tailer);
+        if (!result.atEnd) this.index.requestWake();
+        this.index.settlePromotion(filePath, tailer.position);
       }
+      this.prunePathMeta();
     } catch (error) {
+      if (!this.isCurrent(generation)) return [];
       this.noteReadFailure(error, events);
     }
 
@@ -310,104 +409,436 @@ export class CodexAdapter implements Adapter {
     return events;
   }
 
-  private async discover(seedAtEnd: boolean, events?: AdapterEvent[]): Promise<void> {
-    const files = await this.discoverFiles();
-    for (const filePath of files) {
-      if (this.tailers.has(filePath)) continue;
-      if (this.tailers.size >= this.maxTailers) break;
-      const tailer = new IncrementalJsonlTailer(filePath, this.guard, this.chunkBytes);
-      try {
-        await tailer.seed(seedAtEnd);
-      } catch (error) {
-        this.noteReadFailure(error, events);
-        continue;
-      }
-      if (seedAtEnd) await this.captureSeededModel(filePath, tailer.position);
-      this.tailers.set(filePath, tailer);
-    }
-  }
-
-  /**
-   * Recovers only the model (metadata) from content before a seeded EOF, so an
-   * already-running session does not stay "Unknown". Emits nothing and keeps no
-   * content: one bounded read per file, and only when no model is known yet.
-   */
-  private async captureSeededModel(filePath: string, endOffset: number): Promise<void> {
-    try {
-      if (this.hasKnownModel(sessionIdFromFilename(basename(filePath)))) return;
-      const recovered = await recoverSeededModel(this.guard, filePath, endOffset);
-      const model = recovered.model;
-      if (!model) return;
-      const sourceSessionId = sourceSessionIdFor(filePath, recovered);
-      if (this.hasKnownModel(sourceSessionId)) return;
-      if (this.seededModels.size >= MAX_SEEDED_MODELS) {
-        const oldest = this.seededModels.keys().next().value;
-        if (oldest !== undefined) this.seededModels.delete(oldest);
-      }
-      this.seededModels.set(sourceSessionId, model);
-    } catch (error) {
-      this.noteReadFailure(error);
-    }
-  }
-
-  private hasKnownModel(sourceSessionId: string): boolean {
-    if (this.seededModels.has(sourceSessionId)) return true;
-    const connection = this.connection;
-    if (!connection) return false;
-    const state = this.sessions.get(`${this.id}:${connection.connectionId}:${sourceSessionId}`);
-    return state?.model != null;
-  }
-
-  private async discoverFiles(): Promise<string[]> {
-    const files: string[] = [];
-    const add = (filePath: string): void => {
-      if (files.length >= MAX_FILES) return;
-      if (!this.guard.isAllowed(filePath)) return;
-      if (!files.includes(filePath)) files.push(filePath);
-    };
-
-    const years = await this.readDirectories(this.rootDir);
-    let dayDirs = 0;
-    for (const year of years.sort((left, right) => right.localeCompare(left)).slice(0, 4)) {
-      if (!/^\d{4}$/.test(year)) continue;
-      const months = await this.readDirectories(join(this.rootDir, year));
-      for (const month of months.sort((left, right) => right.localeCompare(left)).slice(0, 12)) {
-        if (!/^\d{2}$/.test(month)) continue;
-        const days = await this.readDirectories(join(this.rootDir, year, month));
-        for (const day of days.sort((left, right) => right.localeCompare(left))) {
-          if (dayDirs >= MAX_DAY_DIRS || files.length >= MAX_FILES) break;
-          if (!/^\d{2}$/.test(day)) continue;
-          dayDirs++;
-          const dayDir = join(this.rootDir, year, month, day);
-          let entries: Dirent[];
-          try {
-            entries = await readdir(dayDir, { withFileTypes: true });
-          } catch {
-            continue;
+  private async discover(generation: number, events: AdapterEvent[]): Promise<void> {
+    let forceScan = this.index.consumeRepairRequest();
+    let transcriptChanged = false;
+    const dirty = this.index.takeDirty().filter((path) => this.guard.isAllowed(path)
+      && (!/\.(jsonl|zst)$/i.test(path) || this.fileKind(path) !== null));
+    for (let offset = 0; offset < dirty.length; offset += 16) {
+      const paths = dirty.slice(offset, offset + 16);
+      const results = await Promise.allSettled(paths.map((path) => lstat(path)));
+      if (!this.isCurrent(generation)) return;
+      for (const [index, result] of results.entries()) {
+        const path = paths[index]!;
+        if (result.status === 'fulfilled') {
+          const info = result.value;
+          if (info.isSymbolicLink()) continue;
+          if (info.isDirectory()) forceScan = true;
+          if (!info.isFile()) continue;
+          const kind = this.fileKind(path);
+          if (kind === 'compressed') this.noteCompressed(path);
+          if (kind === 'transcript') {
+            transcriptChanged = true;
+            this.noteObservation(this.index.observeOne({
+              path, size: info.size, mtimeMs: info.mtimeMs, identity: identityOf(info),
+            }));
           }
-          for (const entry of entries) {
-            if (!entry.isFile() || entry.isSymbolicLink()) continue;
-            const name = entry.name.toLowerCase();
-            if (name.endsWith('.zst')) {
-              if (this.compressedPaths.size < 1000) this.compressedPaths.add(join(dayDir, entry.name));
-              continue;
-            }
-            if (name.startsWith('rollout-') && name.endsWith('.jsonl')) add(join(dayDir, entry.name));
-          }
+        } else if (isMissingFile(result.reason)) {
+          this.forgetPath(path);
+        } else {
+          this.noteReadFailure(result.reason, events);
         }
       }
     }
-    return files;
+
+    const now = Date.now();
+    const due = now - this.lastFullScanAt >= this.reconcileInterval();
+    const reconcile = due || forceScan;
+    if (reconcile) this.lastFullScanAt = now;
+    if (reconcile || (!transcriptChanged && this.scanPending)) {
+      const scan = await this.scanFiles(RECENT_DAY_DIRS, generation);
+      if (!this.isCurrent(generation)) return;
+      this.commitScan(scan, false);
+      const absent = [...scan.completed].flatMap(([directory, present]) => this.index.absentFrom(directory, present));
+      await this.repairColdPaths(generation, absent.slice(0, 128));
+      if (!this.isCurrent(generation)) return;
+      await this.watchRoot(generation);
+      if (!this.isCurrent(generation)) return;
+      this.index.watchDirectories(this.watchedDirectories);
+    }
+    if (transcriptChanged && !reconcile && this.scanPending) this.index.requestWake();
+    if (reconcile) {
+      await this.repairColdPaths(generation);
+      if (!this.isCurrent(generation)) return;
+    }
+    if (!transcriptChanged || this.tailers.size === 0) {
+      await this.hydrateBatch(events);
+      if (!this.isCurrent(generation)) return;
+    } else {
+      // A busy host keeps transcriptChanged true; still hydrate a small bounded batch
+      // so quiet live sessions queued past the startup slice are admitted.
+      await this.hydrateBatch(events, Math.min(this.hydrationBatch, 16));
+      if (!this.isCurrent(generation)) return;
+    }
+    await this.applySelection(events);
+    if (!this.isCurrent(generation)) return;
+    this.emitStartup(events);
+    if (this.tailers.size === 0 && this.index.isEmpty()) {
+      const reason = 'No readable Codex session logs found';
+      if (this.health.reason !== reason) this.pushHealth(events, 'degraded', reason);
+      this.health = { status: 'degraded', lastEventAt: this.health.lastEventAt, reason };
+    }
   }
 
-  private async readDirectories(directory: string): Promise<string[]> {
-    let entries: Dirent[];
+  private async watchRoot(generation: number): Promise<void> {
     try {
-      entries = await readdir(directory, { withFileTypes: true });
+      const info = await this.guard.statPath(this.rootDir);
+      if (!this.isCurrent(generation) || !info.isDirectory()) return;
+    } catch (error) {
+      if (!this.isCurrent(generation) || !isMissingFile(error)) return;
+    }
+    this.index.startWatching(this.rootDir);
+  }
+
+  private forgetPath(path: string): void {
+    this.index.forget(path);
+    this.pathMeta.delete(path);
+    this.startupFiles.delete(path);
+    this.unseededPaths.delete(path);
+    this.pendingStartup = this.pendingStartup.filter((session) => session.filePath !== path);
+    this.tailers.delete(path);
+  }
+
+  private async repairColdPaths(generation: number, paths = this.index.repairPaths()): Promise<void> {
+    for (let offset = 0; offset < paths.length; offset += 16) {
+      const batch = paths.slice(offset, offset + 16);
+      const stats = await Promise.allSettled(batch.map(statTranscript));
+      if (!this.isCurrent(generation)) return;
+      for (const [index, stat] of stats.entries()) {
+        const path = batch[index]!;
+        if (stat.status === 'fulfilled' && stat.value) {
+          this.noteObservation(this.index.observeOne(stat.value));
+        } else if (stat.status === 'fulfilled' || isMissingFile(stat.reason)) {
+          this.forgetPath(path);
+        }
+      }
+    }
+  }
+
+  private commitScan(scan: DiscoveryScan, startup: boolean): void {
+    for (const observation of this.index.observe(scan.files, startup)) {
+      if (startup) this.queueHydration(observation);
+      else this.noteObservation(observation);
+    }
+    for (const path of scan.compressed) this.noteCompressed(path);
+    if (!this.scanPending) this.watchedDirectories.clear();
+    for (const path of scan.directories) {
+      if (this.watchedDirectories.size < 64) this.watchedDirectories.add(path);
+    }
+    this.scanPending = scan.pending;
+    if (scan.pending) this.index.requestWake();
+  }
+
+  private queueHydration(file: DiscoveryScanFile): void {
+    if (this.startupFiles.has(file.path) || this.startupFiles.size >= DEFAULT_MAX_SCAN_FILES) return;
+    this.startupFiles.set(file.path, file);
+    this.hydrationQueue.push(file.path);
+  }
+
+  private noteObservation(file: DiscoveryObserved): void {
+    if (file.isNew) {
+      const birthtime = file.identity?.birthtimeMs;
+      if (birthtime && birthtime >= this.connectedAtMs) this.unseededPaths.add(file.path);
+      else this.queueHydration(file);
+    }
+    if (file.changed) this.index.requestPromotion(file.path, file.size);
+  }
+
+  private reconcileInterval(): number {
+    const base = this.tailers.size > 0 ? RECONCILE_ACTIVE_MS : RECONCILE_IDLE_MS;
+    const configured = this.discoveryIntervalMs > 0 ? this.discoveryIntervalMs : RECONCILE_MIN_MS;
+    return Math.max(RECONCILE_MIN_MS, Math.min(base, configured));
+  }
+
+  /** Hydrates older startup snapshots in bounded batches. */
+  private async hydrateBatch(events?: AdapterEvent[], allowance = this.hydrationBatch): Promise<void> {
+    const generation = this.generation;
+    const paths = this.hydrationQueue.splice(0, allowance);
+    for (let offset = 0; offset < paths.length; offset += 12) {
+      const batch = paths.slice(offset, offset + 12);
+      const results = await Promise.allSettled(batch.map((path) => this.loadHydration(path, generation)));
+      if (!this.isCurrent(generation)) return;
+      for (const [index, result] of results.entries()) {
+        const path = batch[index]!;
+        this.startupFiles.delete(path);
+        if (result.status === 'fulfilled') {
+          if (result.value) this.commitHydration(result.value);
+        } else if (!isMissingFile(result.reason)) {
+          this.noteReadFailure(result.reason, events);
+        }
+      }
+    }
+    if (this.hydrationQueue.length > 0) this.index.requestWake();
+  }
+
+  private async loadHydration(
+    path: string, generation: number,
+  ): Promise<{ file: DiscoveryScanFile; offset: number; info: SeededModelInfo } | null> {
+    const file = this.startupFiles.get(path);
+    if (!file) return null;
+    const current = (): boolean => this.isCurrent(generation);
+    const snapshot = await readDiscoverySnapshot(this.guard, file, current, { tailBytes: 256 * 1024, headBytes: 64 * 1024 });
+    if (!current() || !snapshot) return null;
+    return { file, offset: snapshot.offset, info: recoverSeededModel(snapshot) };
+  }
+
+  private commitHydration({ file, offset, info }: { file: DiscoveryScanFile; offset: number; info: SeededModelInfo }): void {
+    const { path } = file;
+    const meta: PathMeta = {
+      sessionId: sourceSessionIdFor(path, info), model: info.model, status: info.status, cwd: info.cwd,
+    };
+    if (!this.index.has(path) && meta.status !== 'active') return;
+    this.pathMeta.set(path, meta);
+    this.index.saveCheckpoint(path, {
+      offset, size: file.size, mtimeMs: file.mtimeMs, sessionId: meta.sessionId,
+      model: meta.model, status: meta.status, cwd: meta.cwd,
+      ...(file.identity ? { identity: file.identity } : {}),
+    });
+    if (!this.index.has(path)) this.index.observeOne(file);
+    if (info.status === 'active') {
+      this.pendingStartup.push({
+        filePath: path, sourceSessionId: meta.sessionId, model: meta.model, cwd: meta.cwd,
+        status: info.status, startedAt: info.startedAt, lastObservedAt: info.timestamp,
+      });
+    }
+  }
+
+  private async seedStartup(): Promise<void> {
+    const generation = this.generation;
+    await this.watchRoot(generation);
+    if (!this.isCurrent(generation)) return;
+    const scan = await this.scanFiles(MAX_DAY_DIRS, generation, true);
+    if (!this.isCurrent(generation)) return;
+    scan.files.sort((left, right) => right.mtimeMs - left.mtimeMs);
+    this.commitScan(scan, true);
+    this.index.watchDirectories(this.watchedDirectories);
+    await this.hydrateBatch(undefined, Math.max(this.maxTailers, 32));
+    if (!this.isCurrent(generation)) return;
+    await this.applySelection();
+  }
+
+  private storeSession(state: SessionState): void {
+    if (this.sessions.size >= 256) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest !== undefined) this.sessions.delete(oldest);
+    }
+    this.sessions.set(state.runtimeSessionId, state);
+  }
+
+  private emitStartup(events: AdapterEvent[]): void {
+    if (this.pendingStartup.length === 0) return;
+    const pending = this.pendingStartup;
+    this.pendingStartup = [];
+    const connection = this.connection;
+    if (!connection) return;
+    for (const item of pending) {
+      if (item.status !== 'active') continue;
+      const runtimeSessionId = `${this.id}:${connection.connectionId}:${item.sourceSessionId}`;
+      if (this.sessions.has(runtimeSessionId)) continue;
+      const projectId = projectIdFor(this.id, item.cwd);
+      const state: SessionState = {
+        runtimeSessionId,
+        sourceSessionId: item.sourceSessionId,
+        agentId: runtimeSessionId,
+        ...(projectId ? { projectId } : {}),
+        name: 'Codex',
+        model: item.model,
+        announcedModel: item.model,
+        status: 'active',
+        startedAt: item.startedAt,
+        lastObservedAt: item.lastObservedAt,
+      };
+      this.storeSession(state);
+      this.push(events, 'agent.started', {
+        status: 'active',
+        statusProvenance: REPORTED_PROVENANCE,
+        name: state.name,
+        ...(item.model ? { model: item.model } : {}),
+      }, {
+        eventId: `agent:${runtimeSessionId}:started`,
+        ...(item.lastObservedAt ? { sourceTimestamp: item.lastObservedAt } : {}),
+        projectId: state.projectId,
+        runtimeSessionId,
+        agentId: runtimeSessionId,
+      }, this.eventContext(item.sourceSessionId));
+    }
+  }
+
+  private async applySelection(events?: AdapterEvent[]): Promise<void> {
+    const generation = this.generation;
+    const statusOf = (path: string): AgentStatus | null => this.pathMeta.get(path)?.status ?? null;
+    const selection = this.index.selectHot({
+      openPaths: this.tailers.keys(),
+      isActive: (path) => {
+        const status = statusOf(path);
+        return status === 'active' || status === 'awaiting_tool' || status === 'awaiting_other_agent'
+          || (status === null && this.index.isActive(path));
+      },
+      isTerminal: (path) => {
+        const status = statusOf(path);
+        return status === 'completed' || status === 'idle' || status === 'failed' || status === 'disconnected';
+      },
+    });
+    for (const path of selection.evict) {
+      const tailer = this.tailers.get(path);
+      if (!tailer) continue;
+      this.rememberPath(path, tailer);
+      tailer.reset();
+      this.tailers.delete(path);
+    }
+    for (const path of selection.admit) {
+      if (this.tailers.has(path)) continue;
+      const tailer = new IncrementalJsonlTailer(path, this.guard, this.chunkBytes);
+      try {
+        if (!this.index.checkpoint(path) && !this.unseededPaths.has(path) && !this.startupFiles.has(path)) {
+          const entry = this.index.entry(path);
+          if (entry) this.startupFiles.set(path, entry);
+        }
+        if (this.startupFiles.has(path)) {
+          const hydrated = await this.loadHydration(path, generation);
+          if (!this.isCurrent(generation)) return;
+          this.startupFiles.delete(path);
+          if (hydrated) this.commitHydration(hydrated);
+        }
+        const checkpoint = this.index.checkpoint(path);
+        if (checkpoint) {
+          const resumed = await tailer.seedAt(checkpoint.offset, checkpoint.identity ?? null, checkpoint.size);
+          if (!this.isCurrent(generation)) return;
+          if (resumed) {
+            const sessionId = checkpoint.sessionId ?? sessionIdFromFilename(basename(path));
+            this.pathMeta.set(path, {
+              sessionId,
+              model: checkpoint.model,
+              status: checkpoint.status as AgentStatus | null,
+              cwd: checkpoint.cwd ?? null,
+            });
+          } else {
+            this.resetPathMetadata(path);
+            this.pathMeta.set(path, {
+              sessionId: sessionIdFromFilename(basename(path)),
+              model: null,
+              status: null,
+              cwd: null,
+            });
+          }
+        } else if (this.unseededPaths.has(path)) {
+          await tailer.seed(false);
+          if (!this.isCurrent(generation)) return;
+          this.pathMeta.set(path, { sessionId: sessionIdFromFilename(basename(path)), model: null, status: null, cwd: null });
+        } else {
+          continue;
+        }
+      } catch (error) {
+        if (!this.isCurrent(generation)) return;
+        if (!isMissingFile(error)) this.noteReadFailure(error, events);
+        continue;
+      }
+      if (!this.isCurrent(generation)) return;
+      this.unseededPaths.delete(path);
+      this.tailers.set(path, tailer);
+      this.index.settlePromotion(path, tailer.position);
+    }
+    this.index.applyHot(new Set(this.tailers.keys()));
+    this.prunePathMeta();
+  }
+
+  private resetPathMetadata(path: string): void {
+    const prior = this.pathMeta.get(path);
+    if (prior && this.connection) this.sessions.delete(`${this.id}:${this.connection.connectionId}:${prior.sessionId}`);
+    this.pathMeta.delete(path);
+    this.pendingStartup = this.pendingStartup.filter((session) => session.filePath !== path);
+    this.index.invalidateCheckpoint(path);
+    this.index.clearPromotion(path);
+  }
+
+  private rememberPath(filePath: string, tailer: IncrementalJsonlTailer): void {
+    const identity = tailer.fileIdentity;
+    const meta = this.pathMeta.get(filePath);
+    const entry = this.index.entry(filePath);
+    this.index.saveCheckpoint(filePath, {
+      offset: tailer.checkpointPosition,
+      size: tailer.observedSize,
+      ...(entry ? { mtimeMs: entry.mtimeMs } : {}),
+      sessionId: meta?.sessionId ?? null,
+      model: meta?.model ?? null,
+      status: meta?.status ?? null,
+      cwd: meta?.cwd ?? null,
+      ...(identity ? { identity } : {}),
+    });
+  }
+
+  /** Drops auxiliary metadata once its inventory entry or checkpoint is gone. */
+  private prunePathMeta(): void {
+    for (const path of this.unseededPaths) {
+      if (!this.index.has(path)) this.unseededPaths.delete(path);
+    }
+    for (const path of this.pathMeta.keys()) {
+      if (this.tailers.has(path) || this.index.has(path) || this.index.checkpoint(path)) continue;
+      this.pathMeta.delete(path);
+    }
+    for (const path of this.pathMeta.keys()) {
+      if (this.pathMeta.size <= this.maxPathMeta) break;
+      if (!this.tailers.has(path) && !this.index.isActive(path)) this.pathMeta.delete(path);
+    }
+  }
+
+  /** Paths currently being tailed. Read-only, used by tests and diagnostics. */
+  hotPaths(): readonly string[] {
+    return [...this.tailers.keys()];
+  }
+
+  private noteCompressed(filePath: string): void {
+    if (this.compressedPaths.has(filePath) || this.compressedPaths.size >= 1000) return;
+    this.compressedPaths.add(filePath);
+    this.index.noteSkipped('compressed');
+  }
+
+  private fileKind(path: string): DiscoveryFileKind {
+    const [year, month, day, name, extra] = relative(this.rootDir, path).split(/[\\/]/);
+    if (extra !== undefined || !year || !month || !day || !name
+      || !/^\d{4}$/.test(year) || !/^\d{2}$/.test(month) || !/^\d{2}$/.test(day)) return null;
+    if (name.toLowerCase().endsWith('.zst')) return 'compressed';
+    return /^rollout-.*\.jsonl$/i.test(name) ? 'transcript' : null;
+  }
+
+  private async scanFiles(maxDays: number, generation: number, startup = false): Promise<DiscoveryScan> {
+    const current = (): boolean => this.isCurrent(generation);
+    const days: string[] = [];
+    const parents = [this.rootDir];
+    if (!this.scanPending) {
+      const years = await this.readDirectories(this.rootDir, /^\d{4}$/, 4, current);
+      outer: for (const year of years) {
+        if (!current()) break;
+        parents.push(year);
+        const months = await this.readDirectories(year, /^\d{2}$/, 12, current);
+        for (const month of months) {
+          if (!current()) break outer;
+          parents.push(month);
+          days.push(...await this.readDirectories(month, /^\d{2}$/, maxDays - days.length, current));
+          if (days.length >= maxDays) break outer;
+        }
+      }
+    }
+    const scan = await this.scanner.scan(days, (path) => this.fileKind(path), () => null, current, startup);
+    if (!current()) return scan;
+    scan.directories.push(...parents);
+    return scan;
+  }
+
+  private async readDirectories(
+    path: string, pattern: RegExp, limit: number, current: () => boolean,
+  ): Promise<string[]> {
+    const directory = new DiscoveryDirectory(path, this.guard);
+    try {
+      const { entries } = await directory.read(128, current);
+      if (!current()) return [];
+      return entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && pattern.test(entry.name))
+        .map((entry) => join(path, entry.name)).sort((left, right) => right.localeCompare(left)).slice(0, limit);
     } catch {
       return [];
+    } finally {
+      await directory.close();
     }
-    return entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink()).map((entry) => entry.name);
   }
 
   private handleLine(filePath: string, line: CodexLine, events: AdapterEvent[]): void {
@@ -420,8 +851,9 @@ export class CodexAdapter implements Adapter {
       return;
     }
 
-    const sourceSessionId = line.sessionId ?? sessionIdFromFilename(basename(filePath));
-    const state = this.ensureSession(sourceSessionId, line, timestamp, events);
+    const previousMeta = this.pathMeta.get(filePath);
+    const sourceSessionId = line.sessionId ?? previousMeta?.sessionId ?? sessionIdFromFilename(basename(filePath));
+    const state = this.ensureSession(sourceSessionId, line, timestamp, events, previousMeta);
 
     if (line.turn) this.handleTurn(state, sourceSessionId, line.turn, timestamp, events);
 
@@ -453,24 +885,31 @@ export class CodexAdapter implements Adapter {
     } else if (line.type === 'response_item' && line.role === 'assistant' && line.text) {
       this.handleMessage(state, sourceSessionId, line, timestamp, events, 'response');
     }
+
+    this.pathMeta.set(filePath, {
+      sessionId: sourceSessionId,
+      model: state.model,
+      status: state.status,
+      cwd: line.cwd ?? previousMeta?.cwd ?? null,
+    });
   }
 
-  private ensureSession(sourceSessionId: string, line: CodexLine, timestamp: Timestamp, events: AdapterEvent[]): SessionState {
+  private ensureSession(
+    sourceSessionId: string,
+    line: CodexLine,
+    timestamp: Timestamp,
+    events: AdapterEvent[],
+    meta?: PathMeta,
+  ): SessionState {
     const connection = this.connection;
     if (!connection) throw new Error('not connected');
     const runtimeSessionId = `${this.id}:${connection.connectionId}:${sourceSessionId}`;
     const context = this.eventContext(sourceSessionId);
-    const seededModel = this.seededModels.get(sourceSessionId) ?? null;
-    if (seededModel !== null) this.seededModels.delete(sourceSessionId);
 
     let state = this.sessions.get(runtimeSessionId);
     if (!state) {
-      if (this.sessions.size >= 256) {
-        const oldest = this.sessions.keys().next().value;
-        if (oldest !== undefined) this.sessions.delete(oldest);
-      }
-      const projectId = projectIdFor(this.id, line.cwd);
-      const initialModel = line.model ?? seededModel;
+      const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      const initialModel = line.model ?? meta?.model ?? null;
       state = {
         runtimeSessionId,
         sourceSessionId,
@@ -483,7 +922,7 @@ export class CodexAdapter implements Adapter {
         startedAt: timestamp,
         lastObservedAt: timestamp,
       };
-      this.sessions.set(runtimeSessionId, state);
+      this.storeSession(state);
       this.push(events, 'agent.started', {
         status: state.status,
         statusProvenance: REPORTED_PROVENANCE,
@@ -500,10 +939,10 @@ export class CodexAdapter implements Adapter {
 
     state.lastObservedAt = timestamp;
     if (state.startedAt === null || Date.parse(timestamp) < Date.parse(state.startedAt)) state.startedAt = timestamp;
-    if (!state.model && seededModel) state.model = seededModel;
+    if (!state.model && meta?.model) state.model = meta.model;
     if (line.model && line.model !== state.model) state.model = line.model;
-    if (line.cwd && !state.projectId) {
-      const projectId = projectIdFor(this.id, line.cwd);
+    if (!state.projectId) {
+      const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
       if (projectId) state.projectId = projectId;
     }
     if (line.model && state.announcedModel !== line.model) {
@@ -775,7 +1214,10 @@ export class CodexAdapter implements Adapter {
   getDiagnostics(): {
     tailers: number; sessions: number; compressedSessions: number; outOfBoundaryLines: number;
     invalidLines: number; readFailures: number; sourceVersion: string | null;
+    filesSeen: number; hot: number; cold: number; evicted: number; skipped: number;
+    skippedReasons: Record<string, number>; newestIgnoredAgeMs: number | null;
   } {
+    const discovery = this.index.diagnostics();
     return {
       tailers: this.tailers.size,
       sessions: this.sessions.size,
@@ -784,6 +1226,13 @@ export class CodexAdapter implements Adapter {
       invalidLines: this.invalidLines,
       readFailures: this.readFailures,
       sourceVersion: this.sourceVersion,
+      filesSeen: discovery.filesSeen,
+      hot: discovery.hot,
+      cold: discovery.cold,
+      evicted: discovery.evicted,
+      skipped: discovery.skipped,
+      skippedReasons: discovery.skippedReasons,
+      newestIgnoredAgeMs: discovery.newestIgnoredAgeMs,
     };
   }
 }

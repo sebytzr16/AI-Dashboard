@@ -1,5 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
-
 /**
  * Adaptive poll cadence for passive adapters.
  *
@@ -24,6 +22,8 @@ export class PollScheduler {
   readonly errorMaxDelayMs: number;
   private lastOutcome: PollOutcome = 'unchanged';
   private errorStreak = 0;
+  private wakePending = false;
+  private wakeWaiter: (() => void) | null = null;
 
   constructor(options: PollSchedulerOptions = {}) {
     this.fastDelayMs = Math.max(1, options.fastDelayMs ?? 1000);
@@ -51,8 +51,38 @@ export class PollScheduler {
     return this.delayMs;
   }
 
+  /** Ends the current backoff early so a filesystem notification can run a poll now. */
+  wake(): void {
+    const waiter = this.wakeWaiter;
+    this.wakeWaiter = null;
+    if (waiter) waiter();
+    else this.wakePending = true;
+  }
+
+  private wait(ms: number, signal: AbortSignal): Promise<void> {
+    if (ms <= 0 || this.wakePending) {
+      this.wakePending = false;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        if (this.wakeWaiter === finish) this.wakeWaiter = null;
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      this.wakeWaiter = finish;
+      if (signal.aborted) finish();
+      else signal.addEventListener('abort', finish, { once: true });
+    });
+  }
+
   /** Runs until the signal aborts. Task exceptions are classified as poll errors. */
-  async run(task: () => Promise<PollOutcome> | PollOutcome, signal: AbortSignal): Promise<void> {
+  async run(task: () => Promise<PollOutcome> | PollOutcome, signal: AbortSignal, maxWait?: () => number): Promise<void> {
     while (!signal.aborted) {
       let outcome: PollOutcome;
       try {
@@ -61,23 +91,19 @@ export class PollScheduler {
         outcome = 'error';
       }
       if (signal.aborted) return;
-      try {
-        await delay(this.record(outcome), undefined, { signal });
-      } catch {
-        return;
-      }
+      await this.wait(Math.min(this.record(outcome), maxWait?.() ?? Infinity), signal);
     }
   }
 
   /** Starts the loop and returns a stop function. Stops if the external signal aborts. */
-  start(task: () => Promise<PollOutcome> | PollOutcome, signal?: AbortSignal): () => void {
+  start(task: () => Promise<PollOutcome> | PollOutcome, signal?: AbortSignal, maxWait?: () => number): () => void {
     const controller = new AbortController();
     const onAbort = (): void => controller.abort();
     if (signal) {
       if (signal.aborted) controller.abort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
-    void this.run(task, controller.signal);
+    void this.run(task, controller.signal, maxWait).finally(() => signal?.removeEventListener('abort', onAbort));
     return () => {
       signal?.removeEventListener('abort', onAbort);
       controller.abort();
