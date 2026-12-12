@@ -1,0 +1,78 @@
+/* Empty and offline states. Tokens only; no new colours or typography. */
+
+.states-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.states-last-seen {
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.states-hint {
+  display: block;
+  max-width: 40rem;
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.states-project-note {
+  display: block;
+  margin-top: var(--space-2);
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+}
+
+.states-adapters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.states-adapter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--outline-soft);
+  border-radius: var(--radius-pill);
+  background: var(--panel-muted);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.states-adapter-icon {
+  display: inline-flex;
+  color: var(--iris);
+}
+
+.states-adapter-name {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.states-adapter-location {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .states-adapter { transition: none; }
+}

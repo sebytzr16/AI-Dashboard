@@ -1,6 +1,6 @@
-import { Clock3, Filter, Pause, Play, Search } from 'lucide-react';
+import { Filter, Pause, Play, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { AgentInstance, NormalizedEvent, Project, Severity, Task } from '@aidash/contracts';
+import type { AgentInstance, Connection, NormalizedEvent, Project, Severity, Task, ToolIntegration } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { contextFromRollup, findRollup, isBusyStatus, workSessionRollup } from '../../store/selectors';
 import { maskAgentName, maskProjectName } from '../../store/privacy';
@@ -8,6 +8,9 @@ import {
   EmptyState, IconButton, MeasuredValue, Panel, QualityBadge, StatTile, Tag,
   formatCompact, formatCurrency, formatDuration,
 } from '../../components/ui';
+import { HostUnreachableState, NoAgentsState } from '../../components/states/EmptyStates';
+import { navigate } from '../../app/router';
+import { requestReconnect } from '../../net/stream';
 import { Donut } from '../../components/charts/Donut';
 import { CHART_COLORS } from '../../components/charts/palette';
 import { formatClock24h } from '../../lib/format';
@@ -29,6 +32,8 @@ import './timeline.css';
 const EMPTY_AGENTS: readonly AgentInstance[] = [];
 const EMPTY_TASKS: readonly Task[] = [];
 const EMPTY_PROJECTS: readonly Project[] = [];
+const EMPTY_CONNECTIONS: readonly Connection[] = [];
+const EMPTY_INTEGRATIONS: readonly ToolIntegration[] = [];
 const PAGE_SIZE = 128;
 const SEVERITIES: readonly Severity[] = ['info', 'warning', 'critical'];
 
@@ -176,11 +181,14 @@ export function Timeline() {
   const snapshot = useDashboard((state) => state.snapshot);
   const events = useDashboard((state) => state.events);
   const privacyMode = useDashboard((state) => state.privacyMode);
+  const connection = useDashboard((state) => state.connection);
   const nowMs = useNowMs();
   const fitRef = useTimelineFit<HTMLDivElement>(Boolean(snapshot));
 
   const agents = useMemo(() => snapshot?.agents ?? EMPTY_AGENTS, [snapshot]);
   const projects = useMemo(() => snapshot?.projects ?? EMPTY_PROJECTS, [snapshot]);
+  const connections = useMemo(() => snapshot?.connections ?? EMPTY_CONNECTIONS, [snapshot]);
+  const integrations = useMemo(() => snapshot?.integrations ?? EMPTY_INTEGRATIONS, [snapshot]);
   const pseudonyms = useMemo(() => buildPseudonymIndex(snapshot), [snapshot]);
   const tools = useMemo(() => collectTools(events), [events]);
 
@@ -223,13 +231,13 @@ export function Timeline() {
     }
   }
 
-  if (!snapshot) {
+  if (!snapshot || connection === 'disconnected' || connection === 'reconnecting') {
     return (
       <div className="page">
-        <EmptyState
-          title="Waiting for the host"
-          description="The timeline fills once the host publishes a WorkSession snapshot."
-          icon={<Clock3 size={20} />}
+        <HostUnreachableState
+          connection={connection}
+          asOf={snapshot?.asOf ?? null}
+          onRetry={requestReconnect}
         />
       </div>
     );
@@ -416,12 +424,21 @@ export function Timeline() {
             ) : null}
           >
             {noEvents ? (
-              <EmptyState
-                title={filtered ? 'No matching events' : 'No events yet'}
-                description={filtered
-                  ? 'Adjust the filters or search to widen the result.'
-                  : 'Events appear here as soon as an agent reports activity in this WorkSession.'}
-              />
+              agents.length === 0 ? (
+                <NoAgentsState
+                  snapshotConnections={connections}
+                  snapshotIntegrations={integrations}
+                  projects={projects}
+                  onOpenSettings={() => navigate('/settings')}
+                />
+              ) : (
+                <EmptyState
+                  title={filtered ? 'No matching events' : 'No events yet'}
+                  description={filtered
+                    ? 'Adjust the filters or search to widen the result.'
+                    : 'Events appear here as soon as an agent reports activity in this WorkSession.'}
+                />
+              )
             ) : (
               <ol className="tl-list tl-list-fill" aria-label="Event list">
                 {visible.map((row) => (

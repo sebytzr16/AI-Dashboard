@@ -286,6 +286,7 @@
 .empty-state-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--iris-soft); color: var(--iris); }
 .empty-state-title { color: var(--text); font-size: var(--text-base); font-weight: var(--weight-semibold); }
 .empty-state-description { max-width: 34rem; font-size: var(--text-sm); }
+.empty-state-body { display: flex; justify-content: center; width: 100%; min-width: 0; }
 
 .skeleton {
   display: block;

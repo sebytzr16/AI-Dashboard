@@ -1,13 +1,15 @@
-import { Radio, Sparkles } from 'lucide-react';
+import { Radio } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AgentInstance, MetricRollup, Project } from '@aidash/contracts';
+import type { AgentInstance, Connection, MetricRollup, Project, ToolIntegration } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
 import { connectionPill, selectWorkSessionCostSample, selectWorkSessionSeries } from '../../store/selectors';
 import { METRIC_NAMES } from '../../store/metrics';
 import { lastValue } from '../../components/charts';
+import { navigate } from '../../app/router';
 import { requestReconnect } from '../../net/stream';
 import { EmptyState, Panel, SkeletonPanel, Tag } from '../../components/ui';
+import { HostUnreachableState, NoAgentsState } from '../../components/states/EmptyStates';
 import {
   ContextOccupancyPanel, LatencyPanel, PerformanceFilterBar, PerformanceKpiRow, QuotaPanel,
   ResourcesPanel, TokenBreakdownPanel, PERFORMANCE_WIDE_MIN_WIDTH, useWideViewport,
@@ -27,6 +29,8 @@ import './performance.css';
 const EMPTY_AGENTS: readonly AgentInstance[] = [];
 const EMPTY_ROLLUPS: readonly MetricRollup[] = [];
 const EMPTY_PROJECTS: readonly Project[] = [];
+const EMPTY_CONNECTIONS: readonly Connection[] = [];
+const EMPTY_INTEGRATIONS: readonly ToolIntegration[] = [];
 
 /** Freshness ticks so resource rows stop claiming to be live without new events. */
 function useNow(intervalMs = 60_000): number {
@@ -66,8 +70,11 @@ export function Performance() {
   const agentsAll = useDashboard((state) => state.snapshot?.agents ?? EMPTY_AGENTS);
   const rollups = useDashboard((state) => state.snapshot?.rollups ?? EMPTY_ROLLUPS);
   const projects = useDashboard((state) => state.snapshot?.projects ?? EMPTY_PROJECTS);
+  const connections = useDashboard((state) => state.snapshot?.connections ?? EMPTY_CONNECTIONS);
+  const integrations = useDashboard((state) => state.snapshot?.integrations ?? EMPTY_INTEGRATIONS);
   const workSession = useDashboard((state) => state.snapshot?.workSession ?? null);
   const hasSnapshot = useDashboard((state) => state.snapshot !== null);
+  const snapshotAsOf = useDashboard((state) => state.snapshot?.asOf ?? null);
   const snapshotMode = useDashboard((state) => state.snapshot?.mode ?? null);
   const seriesIndex = useDashboard((state) => state.series);
   const sessionRateSeries = useDashboard((state) => selectWorkSessionSeries(state, METRIC_NAMES.tokensPerSecond));
@@ -158,18 +165,15 @@ export function Performance() {
     [agents, rollups],
   );
 
+  if (connection === 'disconnected' || connection === 'reconnecting') {
+    return (
+      <div className="page">
+        <HostUnreachableState connection={connection} asOf={snapshotAsOf} onRetry={requestReconnect} />
+      </div>
+    );
+  }
+
   if (!hasSnapshot) {
-    if (connection === 'disconnected' || connection === 'reconnecting') {
-      return (
-        <div className="page">
-          <EmptyState
-            title="Waiting for the host"
-            description="The dashboard has no snapshot yet. Keep the host service running on this computer and reconnect."
-            action={<button type="button" className="btn btn-primary" onClick={requestReconnect}>Retry now</button>}
-          />
-        </div>
-      );
-    }
     return (
       <div className="page" aria-busy="true">
         <SkeletonPanel label="Loading performance" />
@@ -238,10 +242,11 @@ export function Performance() {
       />
 
       {agentsAll.length === 0 ? (
-        <EmptyState
-          title="No agents detected yet"
-          description="Connect a coding tool or start the demo source, then keep a WorkSession open while you work. Performance metrics appear once activity arrives."
-          icon={<Sparkles size={20} />}
+        <NoAgentsState
+          snapshotConnections={connections}
+          snapshotIntegrations={integrations}
+          projects={projects}
+          onOpenSettings={() => navigate('/settings')}
         />
       ) : period !== 'session' ? (
         <Panel title={period === 'today' ? 'Today (retained)' : 'History (retained)'}>

@@ -1,7 +1,9 @@
-import { Bot, MessageSquare, Radio, Sparkles, Users } from 'lucide-react';
+import { Bot, MessageSquare, Radio, Users } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import type { AgentInstance, Alert, Measured, MetricRollup, Task, Worktree } from '@aidash/contracts';
+import type {
+  AgentInstance, Alert, Connection, Measured, MetricRollup, Project, Task, ToolIntegration, Worktree,
+} from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { METRIC_NAMES, seriesKey, windowRate } from '../../store/metrics';
 import {
@@ -13,6 +15,7 @@ import {
   EmptyState, MeasuredValue, Panel, QualityBadge, SkeletonPanel, StatusChip, Tag,
   formatCompact, formatPercent,
 } from '../../components/ui';
+import { HostUnreachableState, NoAgentsState } from '../../components/states/EmptyStates';
 import {
   AgentContextSummary, AgentEventsPanel, BottleneckBanner, GitPanel, RelationshipList,
   WorkflowKpiRow, WorkflowProgress, WorkflowTaskList, relationshipRows,
@@ -32,6 +35,9 @@ const EMPTY_TASKS: readonly Task[] = [];
 const EMPTY_ROLLUPS: readonly MetricRollup[] = [];
 const EMPTY_WORKTREES: readonly Worktree[] = [];
 const EMPTY_ALERTS: readonly Alert[] = [];
+const EMPTY_PROJECTS: readonly Project[] = [];
+const EMPTY_CONNECTIONS: readonly Connection[] = [];
+const EMPTY_INTEGRATIONS: readonly ToolIntegration[] = [];
 
 function deltaDirection(value: number | null): 'up' | 'down' | 'flat' {
   if (value === null || value === 0) return 'flat';
@@ -50,8 +56,12 @@ export function Workflow() {
   const rollups = useDashboard((state) => state.snapshot?.rollups ?? EMPTY_ROLLUPS);
   const worktrees = useDashboard((state) => state.snapshot?.worktrees ?? EMPTY_WORKTREES);
   const alerts = useDashboard((state) => state.snapshot?.alerts ?? EMPTY_ALERTS);
+  const projects = useDashboard((state) => state.snapshot?.projects ?? EMPTY_PROJECTS);
+  const connections = useDashboard((state) => state.snapshot?.connections ?? EMPTY_CONNECTIONS);
+  const integrations = useDashboard((state) => state.snapshot?.integrations ?? EMPTY_INTEGRATIONS);
   const workSession = useDashboard((state) => state.snapshot?.workSession ?? null);
   const hasSnapshot = useDashboard((state) => state.snapshot !== null);
+  const snapshotAsOf = useDashboard((state) => state.snapshot?.asOf ?? null);
   const snapshotMode = useDashboard((state) => state.snapshot?.mode ?? null);
   const seriesIndex = useDashboard((state) => state.series);
   const privacyMode = useDashboard((state) => state.privacyMode);
@@ -131,18 +141,15 @@ export function Workflow() {
   const reviewers = useMemo(() => reviewerIds(tasks), [tasks]);
   const hint = useMemo(() => bottleneckFromTimes(tasks, blockedSince), [tasks, blockedSince]);
 
+  if (connection === 'disconnected' || connection === 'reconnecting') {
+    return (
+      <div className="page">
+        <HostUnreachableState connection={connection} asOf={snapshotAsOf} onRetry={requestReconnect} />
+      </div>
+    );
+  }
+
   if (!hasSnapshot) {
-    if (connection === 'disconnected' || connection === 'reconnecting') {
-      return (
-        <div className="page">
-          <EmptyState
-            title="Waiting for the host"
-            description="The dashboard has no snapshot yet. Keep the host service running on this computer and reconnect."
-            action={<button type="button" className="btn btn-primary" onClick={requestReconnect}>Retry now</button>}
-          />
-        </div>
-      );
-    }
     return (
       <div className="page" aria-busy="true">
         <SkeletonPanel label="Loading workflow" />
@@ -189,10 +196,11 @@ export function Workflow() {
       </header>
 
       {agentsAll.length === 0 ? (
-        <EmptyState
-          title="No agents detected yet"
-          description="Connect a coding tool or start the demo source, then keep a WorkSession open while you work. Tasks and worktrees appear once activity arrives."
-          icon={<Sparkles size={20} />}
+        <NoAgentsState
+          snapshotConnections={connections}
+          snapshotIntegrations={integrations}
+          projects={projects}
+          onOpenSettings={() => navigate('/settings')}
         />
       ) : (
         <>

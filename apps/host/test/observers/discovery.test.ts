@@ -52,6 +52,23 @@ describe('DiscoveryService', () => {
     }
   });
 
+  it('publishes home-relative source roots without exposing absolute paths', () => {
+    const home = fixtureHome();
+    const service = new DiscoveryService(
+      { home, appData: null, localAppData: null, platform: 'linux', env: {} },
+      () => ({ exists: false, lastModifiedAt: null }),
+    );
+    const roots = service.sourceRoots();
+    expect(roots.claude).toBe('~/.claude/projects');
+    expect(roots.codex).toBe('~/.codex/sessions');
+    expect(roots.copilot).toBe('~/.copilot/session-state');
+    expect(roots.gemini).toBe('~/.gemini/tmp');
+    for (const root of Object.values(roots)) {
+      expect(root.startsWith('~')).toBe(true);
+      expect(root).not.toContain(home);
+    }
+  });
+
   it('reports not found without throwing when nothing is installed', async () => {
     const home = fixtureHome();
     const probed: string[] = [];

@@ -198,6 +198,7 @@ export function registerIntegrationRoutes(
       detected: detection.entries,
       health,
       discovery: detection.discovery,
+      sourceRoots: discovery.sourceRoots(),
     };
   });
 
