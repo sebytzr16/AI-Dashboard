@@ -35,6 +35,7 @@ import { AggregateHistory } from './db/AggregateHistory.js';
 import { PlanStore } from './db/PlanStore.js';
 import type { AggregateStoreStats } from './db/AggregateHistory.js';
 import { DiagnosticsService } from './diagnostics/DiagnosticsService.js';
+import { RuntimeMonitor } from './diagnostics/RuntimeMonitor.js';
 import { RealtimeHub } from './realtime/RealtimeHub.js';
 import { DEFAULT_SCENARIO, MockSource } from './mock/MockSource.js';
 import { HEALTH_PATH, registerHealthRoutes } from './app/routes/health.js';
@@ -193,6 +194,8 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   // ingest activity rather than the mere existence of a session.
   let lastActivityAt = 0;
   const isHostActive = (): boolean => Date.now() - lastActivityAt < HOST_ACTIVITY_IDLE_MS;
+  const runtime = new RuntimeMonitor();
+  runtime.start();
   const aggregateHistory = new AggregateHistory({
     enabled: config.aggregateHistory === true,
     ...(config.dbPath ? { path: config.dbPath } : {}),
@@ -541,6 +544,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     await listeners.close();
   });
   app.addHook('onClose', async () => {
+    runtime.stop();
     await mock.disconnect();
     await auth.flush();
     await aggregateHistory.close();
@@ -670,7 +674,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
         console.warn('Aggregate history stats failed:',
           error instanceof Error ? error.message : 'unknown error');
       }
-      return { ingestion: diagnostics.ingestion(bus), store: storeStats };
+      return { ingestion: diagnostics.ingestion(bus), store: storeStats, runtime: runtime.snapshot() };
     });
     registerSnapshotRoutes(app, snapshot);
     registerTelemetryRoutes(app, store, snapshot);
@@ -731,6 +735,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     unsubscribeSettings();
     unsubscribeEnablement();
     stopSources();
+    runtime.stop();
     hub?.close();
     await app.close();
     throw error;
