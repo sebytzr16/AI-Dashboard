@@ -26,6 +26,8 @@ export interface DashboardStore {
   cursor: StreamCursor;
   connection: ConnectionState;
   hasGap: boolean;
+  /** Increments each time a new gap window starts, so a recurrence is distinguishable. */
+  gapGeneration: number;
   projectId: string | null;
   privacyMode: boolean;
   setConnection(connection: ConnectionState): void;
@@ -68,6 +70,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   cursor: EMPTY_CURSOR,
   connection: 'connecting',
   hasGap: false,
+  gapGeneration: 0,
   projectId: null,
   privacyMode: false,
 
@@ -77,7 +80,10 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   applySettingsPanels: (configuredPanels) => set({ configuredPanels }),
   applyAgentRoles: (agentRoles) => set({ agentRoles }),
   setPanelSelection: (panelSelection) => set({ panelSelection }),
-  setGap: (hasGap) => set({ hasGap }),
+  setGap: (hasGap) => set((state) => ({
+    hasGap,
+    gapGeneration: hasGap && !state.hasGap ? state.gapGeneration + 1 : state.gapGeneration,
+  })),
 
   applySnapshot: (snapshot) => set((state) => {
     const workSessionId = snapshot.workSession?.id ?? null;
@@ -151,7 +157,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
     return { snapshot: { ...state.snapshot, alerts } };
   }),
 
-  reset: (hasGap = false) => set({
+  reset: (hasGap = false) => set((state) => ({
     snapshot: null,
     events: [],
     samples: [],
@@ -160,5 +166,6 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
     cursor: EMPTY_CURSOR,
     projectId: null,
     hasGap,
-  }),
+    gapGeneration: hasGap && !state.hasGap ? state.gapGeneration + 1 : state.gapGeneration,
+  })),
 }));

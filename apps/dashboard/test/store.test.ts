@@ -252,6 +252,18 @@ describe('dashboard state', () => {
     });
   });
 
+  it('advances the gap generation only when the gap flips on again', () => {
+    const store = useDashboard.getState();
+    const start = store.gapGeneration;
+    store.setGap(true);
+    expect(useDashboard.getState().gapGeneration).toBe(start + 1);
+    store.setGap(true);
+    expect(useDashboard.getState().gapGeneration).toBe(start + 1);
+    store.setGap(false);
+    store.setGap(true);
+    expect(useDashboard.getState().gapGeneration).toBe(start + 2);
+  });
+
   it('deduplicates event batches by host sequence and event id', () => {
     const store = useDashboard.getState();
     store.applySnapshot(makeSnapshot());

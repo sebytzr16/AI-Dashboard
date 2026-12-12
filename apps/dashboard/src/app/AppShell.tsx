@@ -1,7 +1,7 @@
 import {
   Activity, Bell, Circle, Clock3, Eye, EyeOff, GitFork, LayoutGrid, Loader2, Maximize2, Minimize2, Settings, Wifi, WifiOff,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { EndWorkSessionRequest, EndWorkSessionResponse, SettingsResponse } from '@aidash/contracts';
 import { DEFAULT_AGENT_ROLES } from '@aidash/contracts';
@@ -18,6 +18,8 @@ import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson } from '../net/api';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
 import { ConfirmDialog, EmptyState, IconButton } from '../components/ui';
+import { AlertsCenter } from './AlertsCenter';
+import { collectAlerts, unacknowledgedAlertCount, useAcknowledgedAlerts } from './alerts';
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
 } from './router';
@@ -105,14 +107,22 @@ export function AppShell() {
   const snapshot = useDashboard((state) => state.snapshot);
   const connection = useDashboard((state) => state.connection);
   const hasGap = useDashboard((state) => state.hasGap);
+  const gapGeneration = useDashboard((state) => state.gapGeneration);
   const setGap = useDashboard((state) => state.setGap);
   const projectId = useDashboard((state) => state.projectId);
   const selectProject = useDashboard((state) => state.selectProject);
   const privacyMode = useDashboard((state) => state.privacyMode);
   const setPrivacyMode = useDashboard((state) => state.setPrivacyMode);
-  const alertCount = useDashboard((state) =>
-    (state.snapshot?.alerts ?? []).filter((alert) => alert.state === 'active' && !alert.suppressed).length);
 
+  const { acknowledged, acknowledge, clear: clearAlerts } = useAcknowledgedAlerts(snapshot?.workSession?.id ?? null);
+  const alertItems = useMemo(
+    () => collectAlerts(snapshot, { hasGap, gapOccurrence: gapGeneration, privacyMode }),
+    [snapshot, hasGap, gapGeneration, privacyMode],
+  );
+  const alertCount = unacknowledgedAlertCount(alertItems, acknowledged);
+
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const closeAlerts = useCallback(() => setAlertsOpen(false), []);
   const [targetSessionId, setTargetSessionId] = useState<string | null>(null);
   const [endOpen, setEndOpen] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -186,6 +196,7 @@ export function AppShell() {
       }
       const state = useDashboard.getState();
       if (state.cursor.workSessionId === targetSessionId) state.reset();
+      clearAlerts();
       setEndSuccess(result.retainedAnonymousAggregates
         ? 'Session deleted. Only the opted-in anonymous totals were retained. Ready for a new session.'
         : 'Session deleted. Ready for a new session.');
@@ -261,10 +272,17 @@ export function AppShell() {
           >
             {privacyMode ? <EyeOff size={19} aria-hidden="true" /> : <Eye size={19} aria-hidden="true" />}
           </IconButton>
-          <a className="shell-link shell-bell" href="/timeline" onClick={follow} aria-label={`Alerts${alertCount ? `, ${alertCount} active` : ''}`}>
+          <button
+            type="button"
+            className="shell-link shell-bell"
+            aria-haspopup="dialog"
+            aria-expanded={alertsOpen}
+            aria-label={`Alerts${alertCount ? `, ${alertCount} unacknowledged` : ''}`}
+            onClick={() => setAlertsOpen(true)}
+          >
             <Bell size={19} aria-hidden="true" />
             {alertCount > 0 ? <span className="shell-badge" aria-hidden="true">{alertCount > 99 ? '99+' : alertCount}</span> : null}
-          </a>
+          </button>
           <a className="shell-link" href="/settings" onClick={follow} aria-label="Settings" aria-current={path === '/settings' ? 'page' : undefined}>
             <Settings size={19} aria-hidden="true" />
           </a>
@@ -332,6 +350,14 @@ export function AppShell() {
           <Activity size={16} aria-hidden="true" /> Done Working for Today
         </button>
       </nav>
+
+      <AlertsCenter
+        open={alertsOpen}
+        alerts={alertItems}
+        acknowledged={acknowledged}
+        onAcknowledge={acknowledge}
+        onClose={closeAlerts}
+      />
 
       <ConfirmDialog
         open={endOpen}
