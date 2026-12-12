@@ -1,0 +1,1126 @@
+AI CODING DASHBOARD — COMPLETE PRODUCT + ENGINEERING SPECIFICATION — V2
+Working title: AI Command Center (placeholder; do not lock branding)
+Specification date: 2026-11-24
+Document status: Research-integrated implementation blueprint; original feature requirements preserved, seven upstream projects audited
+Audience: Claude Code, Codex, OpenCode, or any software engineering agent
+Research update: 2026-11-24. Repository file-level evidence and reuse guidance in Sections 29–36.
+Release model: Free, open-source, local-first, SOLO-DEVELOPER tool
+
+================================================================================
+0. START HERE — INSTRUCTIONS TO THE CODING AGENT
+================================================================================
+Build a polished, lightweight, extensible, local-first AI coding telemetry dashboard that lets a developer turn an older Android tablet into a dedicated, near-real-time monitor for AI coding agents running on their computer.
+
+DO NOT interpret this as a request to build an AI orchestrator, another coding assistant, a cloud SaaS product, or a remote-control system. The product OBSERVES coding workflows; it must not modify them in version 1.
+
+The feature set below is the full product vision, NOT an instruction to implement all features in a single untested pass. Use the phases in Section 22. First implement a working vertical slice with synthetic events and a truly responsive dashboard, then attach verified real tool integrations. Do not invent telemetry fields or fake 'live' data in production.
+
+First actions expected from the coding agent:
+  A. Inspect the repository and its current code, if any. Do not delete existing work.
+  B. Before choosing dependencies or implementing parsers, read Sections 29–36 (upstream audit, source-file pointers, licensing, differentiation, performance and research-derived build order). Confirm chosen implementation dependencies and current adapter interfaces.
+  C. Produce an architecture summary, data contracts, prioritized milestone checklist, and risk register in the repository.
+  D. Scaffold the project cleanly, then implement an end-to-end local simulation: mock source -> collector -> normalized event bus -> storage -> WebSocket -> tablet UI.
+  E. Add tests before implementing higher-risk integrations and session deletion.
+  F. Implement adapters incrementally, testing against actual installed versions; document unsupported data as unavailable.
+  G. Deliver runnable instructions, demo fixtures, and builds rather than a decorative static mockup.
+
+Explicit product decisions override assumptions. When something is ambiguous, prefer safe, simple, read-only, low-overhead behavior and mark it as a configurable extension.
+
+================================================================================
+1. THE CORE VISION
+================================================================================
+A developer places an old Android tablet next to a laptop or desktop while using Claude Code, Codex, OpenCode/DeepSeek, or other coding agents. The tablet displays a beautiful, information-rich, near-real-time dashboard: current agent activity, sessions, tasks, token usage, throughput, context, costs, Git activity, review stages, warnings, resource usage, and a combined chronological activity history.
+
+The original motivating device is a Samsung Galaxy Tab S5e, but the product must work on many old and new Android tablets, phones, and desktop browsers. It must support BOTH landscape and portrait orientation.
+
+The founder currently has a three-layer coding workflow:
+  * Claude Code: orchestrator, highest-level decision-maker and final reviewer.
+  * Codex: senior developer and code reviewer.
+  * OpenCode with DeepSeek: principal implementation workers; sometimes ~8 subagents run simultaneously, each in its own Git worktree.
+  * A subagent implements and may self-audit, then Codex reviews; Codex rejection escalates to Claude, who decides what to do next. A rejected task does NOT automatically go back to the original subagent. Work is not committed automatically after implementation; review precedes integration.
+
+CRITICAL: This is a TEST WORKFLOW, not a mandated workflow for users. The application must work equally well for one standalone coding agent, many independent sessions, hierarchies, parallel agents, custom models, and different review arrangements.
+
+The product is for SOLO DEVELOPERS first. Do not build organizations, multiuser teams, team sharing, billing, hosted accounts, or role-based collaboration in V1.
+
+Value proposition: 'Turn an unused tablet into a beautiful, real-time AI development command center — free, private, local, and tool-agnostic.'
+
+Research-informed market reality: other open-source apps already offer parts of this, including tablet access. Our release succeeds through exceptional second-screen Android design, low overhead, easy setup, safe manual deletion, and universal passive observation — not a false claim to be first.
+
+================================================================================
+2. NON-NEGOTIABLE PRODUCT PRINCIPLES
+================================================================================
+  1. Simple setup. Ideally install the host app, detect supported tools, and connect the tablet by a QR/pairing flow. The user must not need to edit config files just to get a basic view.
+  2. Universal adapters and workflows. Do not hardcode agent brands, review stages, or a fixed three-agent hierarchy into the data model.
+  3. Read-only in V1. Never silently send commands to agents, approve actions, switch models, edit source, commit code, or alter their orchestration.
+  4. Fast and light. No extra model inference, no repeated full-log scans, no heavyweight browser automation, no background screen recording.
+  5. Visual-first, technically accurate. Beautiful charts, color, line graphs, bars, timelines, and micro-interactions, but readable metrics, labels, and detailed views.
+  6. Honest telemetry. Distinguish exact, derived, estimated, unavailable, and stale values. Do not manufacture progress percentages, context utilization, quota values, or costs.
+  7. Privacy by design. No cloud account or vendor telemetry; avoid logging API keys, private code, system environment secrets, or chat bodies except when explicitly enabled for the active session.
+  8. Session deletion is user-controlled. The prominent 'Done working for today' action starts a deliberate deletion/reset sequence after confirmation.
+  9. Resilient to agent or Wi-Fi issues. Individual adapter failures must not break the dashboard; tablet reconnects and catches up from the host's retained session events.
+ 10. Works on older Android hardware. Avoid visually expensive WebGL, giant graph dependencies, unnecessary rerenders, and constantly repainting charts.
+ 11. Open-source and free; no requirement for remote infrastructure, tokens, or subscriptions to use the dashboard.
+
+================================================================================
+3. SCOPE — V1 / LATER
+================================================================================
+V1 MUST support:
+  * Local host service + tablet browser dashboard; attractive dark responsive UI.
+  * Four configurable primary dashboard PANELS/GROUPS, not a limit of four monitored agents. Unlimited-by-architecture sessions, with tested support for >=20 simulated agents.
+  * Automatic discovery where reliable; manual connection/session selection fallback.
+  * Per-session and combined summaries; basic project grouping.
+  * Real-time normalized event stream, state and active task/activity indicators.
+  * Unified chronological timeline with expandable event detail; filters.
+  * Read-only compact Chat Inspector, opened only when the user taps an agent; temporary prompt/response capture only when supported and explicitly enabled.
+  * Usage and throughput data, context and quotas only when verifiably available; derived estimates clearly labeled.
+  * Agent health indicators, alerts, Git/worktree overview, resource-monitor opt-in.
+  * Manual End Work Session -> confirmation -> erase/reset; reconnect behavior; pairing and access control.
+  * Three polished layouts: Overview, Performance, Workflow.
+  * Basic notes, privacy mode, settings, and onboarding.
+
+V1.1 / next updates (depending on effort and verified telemetry):
+  * More accurate task identity and delegation edges, richer review lifecycle tracking.
+  * Deeper context and quota integrations; optional historical analytics with user-selected retention.
+  * Model comparison, task-level efficiency, dependencies, bottleneck identification, token budgets and richer plots.
+  * One-click installers for Windows/macOS/Linux if not already included; local HTTPS installable PWA path.
+  * More providers and custom adapter SDK, configurable layouts beyond predefined presets.
+  * Export of LOCAL anonymized stats for personal backup, not sharing/team collaboration.
+
+FUTURE, NOT V1:
+  * Tablet-based approval of Claude/Codex permissions or responding to agent questions.
+  * Sending commands, controlling agents, rerouting jobs, changing models.
+  * Team collaboration, sharing sessions with coworkers, cloud hosting, remote internet access.
+  * Full visual session replay, screen captures/video recording, automated LLM summaries.
+
+================================================================================
+4. USER EXPERIENCE AND NAVIGATION
+================================================================================
+Default use case: tablet sits next to computer for 2 minutes to many hours. Developer should understand the whole workflow at a glance. The full prompts are already visible on the computer, so keep conversations hidden unless tapped.
+
+Three main modes (preset layouts):
+
+A) OVERVIEW (default)
+  * Top slim status bar: current project or 'All projects'; connected host, connection quality, number active/idle/blocked agents, token total, estimated cost; alerts bell, privacy toggle, session menu.
+  * Main body: up to FOUR monitoring tiles, each configured to show an individual session, agent type, provider, project or a whole group of subagents.
+  * Each tile: name, tool, model/provider, status and current activity/task, group member count, context bar if known, token use, throughput if known, duration; expand on tap.
+  * Compact recent activity strip and critical alert indicator.
+  * 'Add panel' tile when fewer than four are configured. Allow rearrange/remove and rename.
+
+B) PERFORMANCE
+  * Selected time period: current active work session, Today (if retained), History (if opted in).
+  * Token usage: input, output, cache reads/writes if provided, per-model/per-provider and team total with deduplication.
+  * Live speed time series (true streaming measured when possible, otherwise per-completion average or absent).
+  * Context window occupancy and compaction markers when available.
+  * Latency, request duration, costs (actual/estimated), errors, quotas and refresh/reset time if directly reported.
+  * Optional local CPU, RAM, GPU and VRAM charts with opt-in sensor plugin.
+  * Filter by provider/model/agent/project.
+
+C) WORKFLOW
+  * Task progress board: Queued, Working, Reviewing, Blocked, Completed (only explicit or credibly derived statuses).
+  * Parent/child agent relationships and review stages, but NO mandatory hierarchy.
+  * Git worktree and branch details, pending changes, tests and review status if observable.
+  * Unified chronological activity timeline with expandable details and filters.
+  * Optional compact dependency map and bottleneck hints where actual task relationships are known.
+
+Other views / overlays:
+  * Agent Detail: live metrics, current task, tool activity, related worktree, recent events, alerts, and explicit 'Open chat' action.
+  * Chat Inspector: compact, readable prompt/response entries with timestamps and the correct agent/session; scroll back; expand long content; optional search; read-only; current work session only.
+  * Activity Timeline: global chronological list; quick filters for project, session, agent, category, severity, task. Expand a row to inspect tool call metadata and the corresponding conversation if available.
+  * Project Switcher: each project separated logically; 'All projects' provides combined statistics without losing individual grouping.
+  * Settings: host connection, tool integrations, privacy/content capture, metrics choices, graphics/motion, history retention, thresholds, session cleanup, and pairing devices.
+  * First-run Wizard: detect tools -> configure -> pair -> show live status and sample/real distinction.
+
+No mandatory login. No need to keep the tablet display awake forever; optional user-controlled 'keep screen awake' guidance where browser/device limitations allow.
+
+================================================================================
+5. VISUAL DESIGN SYSTEM
+================================================================================
+Aesthetic: modern professional analytics dashboard with subtle futuristic technology cues; NOT sci-fi clutter, flashing neon, or a giant wall of text. Favor contrast and information hierarchy.
+
+  * Default dark color theme suitable for AMOLED; optional light theme later.
+  * Panels with gentle visual separation, rounded corners, clean typography, consistent padding, useful whitespace.
+  * Carefully chosen accent palette for providers / data series and status colors. Status MUST also have visible icon/text (accessibility).
+  * Live line charts for token throughput, usage over time and hardware; slim progress bars for context and budgets; compact bar charts for agent breakdowns; simple donut/pie only if useful.
+  * Smooth 150-250ms transitions for panel expansion, number updates, and state changes; avoid continuous expensive animation.
+  * No fake progress percentages. A task progress indicator can be a known milestone or 'stage 2/4' when stages are explicit, otherwise indeterminate.
+  * 1-second graph rendering cadence maximum for rapidly changing charts; batch telemetry/updates. Avoid rerendering all tiles for one changed datum.
+  * Responsive: landscape with 2x2 tiles; portrait with 1-column or 2-column depending on width; adaptable fonts and touch target sizes.
+  * Optimize for Galaxy Tab S5e-class hardware and browsers, and for desktop use.
+  * Include loading skeletons, disconnected state, adapter unsupported state, no-data onboarding, and obvious 'estimated' badges/labels.
+  * Accessibility: contrast, keyboard navigation on desktop, reduced-motion media query, readable digits/tabular numerals, no color-only status.
+
+
+================================================================================
+5A. TABLET-FIRST VISUAL PRODUCT STRATEGY — THE PRIMARY DIFFERENTIATOR
+================================================================================
+Several competitors already have dashboards, charts, multi-agent support, and even LAN access. Therefore differentiation CANNOT simply be "we have a dashboard," "we track tokens," or "we can open on a tablet." Our focus is the distinctive combination of glanceable visual quality, old-tablet performance, universal read-only coverage, no-friction installation, and owner-controlled deletion.
+
+DESIGN NORTH STAR: An idle, second-screen companion for a solo developer. The developer works on a PC; the tablet is their beautifully composed peripheral information display. Prioritize 2-second comprehension from 60 cm away, not a terminal emulator or full-control SaaS.
+
+VISUAL REFERENCE ASSETS: The conversation produced these reference-image filenames. If the images are provided with this spec, inspect all of them, preserve the overall visual language, and translate them into REAL components—not screenshots displayed as app UI:
+  * neon_ai_coding_dashboard_on_tablet.png — landscape summary reference.
+  * ai_coding_dashboard_workflow_inspector.png — workflow and read-only chat inspector.
+  * a_detailed_high_fidelity_dark_ui_dashboard_screen.png — dense but balanced overview and resource charts.
+  * a_high_detail_dark_mode_futuristic_dashboard_ui_f.png — agent drill-down screen.
+  * a_high_fidelity_dark_futuristic_ai_coding_dashbo.png — chronological timeline, filters and event details.
+  * a_high_fidelity_dark_ui_dashboard_settings_screen.png — discovery, pairing, alerts, privacy settings.
+  * Reference assets depict SAMPLE DATA AND SOME OPTIONAL/FUTURE CONTROLS. Do not make the production app claim invented usage totals, precision progress percentages, or implement agent-stop controls in V1 merely because a decorative mockup shows them.
+
+DESIGN TOKENS (starting suggestions, adjust through visual testing):
+  App canvas: very deep navy #080E18 / charcoal #101722; panels #141F30 and #1A2538.
+  Primary accent: vibrant iris #9E6AFF; secondary: cyan #30C9EF; success: mint #41D9A3; warning: amber #F5B85C; danger: coral #FB6B7C.
+  Fonts: optimized system/variable sans, numeric tabular figures; don't download large font families or require internet.
+  Components: luminous but subtle 1px outlines, 10–18px radius, restrained micro-glow, crisp contrast, clean backgrounds, light sparklines, context meters, status chips; clear hierarchy with whitespace. Avoid thick repeated shadows and excessive neon, especially on older AMOLED screens.
+  Presence: always pair colors with text/icons. Provide reduced motion and high-contrast options. Use real 'stale' and 'not available' treatments.
+
+SIX CORE SCREENS: 1) Overview, 2) Agent group and individual drilldown, 3) Performance/analytics, 4) Workflow and worktrees, 5) Timeline with expanding event drawer, 6) Settings/first-run LAN pairing. The compact Chat Inspector is an on-demand panel inside agent drilldown, not a top-level chat-first UI.
+
+AT-A-GLANCE PRIORITY: Top six stats (agent count, aggregate measured tokens, live rate only if available, cost estimate, alerts, and context when known); four main configurable panels; clearly grouped parallel subagents; a short recent activity feed; session-ending control with two-step confirmation. Do not show eight tiny charts on the Overview when an expandable OpenCode group is a better visual.
+
+LANDSCAPE: preserve information density without becoming a wall of text. PORTRAIT: stacked card/grid layout, sticky compact navigation, draggable or scrollable panel selection; no forced landscape. Widths and touch targets are based on actual responsive CSS container queries, not device-model sniffing.
+
+DATA VIZ SPECIFICALLY: a) per-agent sparkline showing known historical samples; b) larger tokens/sec plot with pan-safe touch and aggregated samples; c) model/provider breakdown bar; d) context/limit segmented progress bars; e) session agent-state ring/donut; f) sparse activity histogram; g) distinct workflow stage indicators that do not fake percent completion. Tooltips must work on tapping, not hover only. All chart values need an exact/derived/estimated/unavailable marker.
+
+MOTION & RENDERING: animate meaningful changes, not the entire screen. Target 150–220ms transforms/opacity, CSS transform and opacity only where possible; throttle chart paints to <=1Hz and coalesce streaming samples. Virtualize long subagent lists, chats and timeline feeds. Keep 20-agent activity from re-rendering all chart components. Use canvas-based charting where advantageous and inline SVG for tiny sparklines if measurements justify it. Prefer a small documented MIT-compatible graph library over a large animation framework.
+
+VISUAL ACCEPTANCE: polished dark UI reviewed in both orientations on Galaxy Tab S5e-class device (or equivalent low-power tablet), screenshot diffs for six key pages, no horizontal overflow at 800px/600px/400px CSS view widths, readable touch targets, stable 30–60fps according to hardware, and no app-wide layout jumps under sustained incoming events.
+
+================================================================================
+6. THE CORRECT DOMAIN MODEL
+================================================================================
+Do NOT merge 'tool', 'agent', 'session', 'project', 'task', 'worktree' and 'panel' into one entity.
+
+Entity definitions:
+  ToolIntegration: adapter for Claude Code, Codex, OpenCode, custom.
+  Connection: a configured instance/source with a specific local endpoint, log source, or hook setup.
+  Project: repo/workspace identity, resolved preferably from normalized repo root + configurable friendly name; project detection can be unknown.
+  RuntimeSession: one original coding tool process/session identity (source-specific ID).
+  AgentInstance: a worker/assistant with name, model/provider, role if known, possibly a child of another agent; one or more sessions over time.
+  AgentGroup: user's collection of agent instances or sessions, possibly based on project/tool/subagent hierarchy.
+  DashboardPanel: one of four visible slots pointing to a RuntimeSession, AgentInstance, AgentGroup, Connection, or Project.
+  Task: a unit of work; task owner, assignment, timestamps, milestones and review lifecycle are OPTIONAL, not assumed.
+  Worktree: root path, repo, branch, owner if known; worktree and task mapping may be inferred and must have provenance.
+  Event: immutable normalized observation from one adapter or derived metric.
+  MetricSample: an attributed numeric observation with units, source, quality, sample window.
+  WorkSession: manual monitoring boundary controlled by the user; independent of underlying coding tool sessions.
+  Alert: rule, state, severity, source and acknowledged/suppressed status.
+  Bookmark/Note: user-created marker associated with a timestamp, agent/task/project and current WorkSession.
+
+Relationships:
+  one work session -> many runtime sessions, agents, events and projects;
+  one project -> many worktrees, tasks, runtime sessions;
+  one agent -> zero/many child agents;
+  one dashboard tile -> one target scope (could aggregate many agents);
+  one task -> any number of review events/agents, NOT hardcoded two reviewers;
+  multiple tasks may be independent; dependency links are optional.
+
+Treat 'model' as separate from 'tool'. DeepSeek via OpenCode is a tool/provider/model combination, not necessarily a distinct desktop app.
+
+================================================================================
+7. MONITORING DATA — WHAT TO SHOW
+================================================================================
+Core per-agent/session fields:
+  * name, runtime ID, tool, model, provider, active/idle/waiting/blocked/error/offline state;
+  * current visible task/activity (tool invocation, file operation, code execution, review, handoff if observable);
+  * time since last event, time since task start, duration of current work session;
+  * input/output/cache tokens (respect source semantics), cumulative and recent deltas;
+  * tokens/sec, first token latency, response duration when timing events make it measurable;
+  * context occupancy tokens/max and percentage only if BOTH are reliably known and semantically valid;
+  * request/error/retry counts; provider quota/rate limit usage when exposed;
+  * cost in currency only if reported or explicitly estimated from a supported pricing table; specify pricing snapshot and any uncertainty;
+  * repo/project, worktree, branch, changed files count, insertions/deletions and dirty status;
+  * task progress stages, review outcome, blocking reason, parent/child agent relationship if observable.
+
+Combined view:
+  * aggregate usage and cost by model/provider/tool and project;
+  * concurrent agents and states;
+  * task statuses, failures, review queue and bottlenecks;
+  * do NOT double count parent agent usage if an adapter's total already includes child sessions; track attribution and source billing semantics.
+
+Metrics quality enum:
+  EXACT: directly provided, clear semantics and timing.
+  DERIVED: mathematically calculated from trustworthy events; formula/window documented.
+  ESTIMATED: heuristic, pricing catalog, sampled or inferred.
+  UNAVAILABLE: tool did not expose reliable information.
+  STALE: valid prior metric but update is delayed; display age.
+
+Examples of pitfalls:
+  * Divide emitted output tokens by the actual observed streaming-generation interval, not an arbitrary wall-clock interval including tool calls. If only completion timestamps exist, label 'average response throughput'.
+  * Context percentage is NOT equal to cumulative tokens used in the entire session; avoid claiming it is.
+  * A review 'pass' must not be assumed just because an agent stops generating.
+  * A stopped process is not proof a task has finished, and no events for two minutes does not necessarily mean an agent is stuck.
+  * Quotas can be provider or subscription specific, and may not be exposed at all.
+  * Token prices differ by model, input/output/cache tier, and provider; avoid fake $ figures.
+  * Hardware GPU utilization often cannot be reliably assigned to a single agent using a shared local model.
+
+================================================================================
+8. TELEMETRY ARCHITECTURE — LOW OVERHEAD
+================================================================================
+Implement as a local, event-driven data pipeline:
+
+  Existing coding tools (Claude/Codex/OpenCode/custom)
+      -> independent adapters (native events/hooks, streaming API, incremental file tails)
+      -> validation + source-specific normalization + redaction
+      -> bounded in-process event queue (single host process initially)
+      -> state projections + metric aggregation + alert rules
+      -> ephemeral WorkSession store + optional SQLite aggregate history
+      -> local authenticated WebSocket/HTTP API
+      -> React tablet dashboard and reconnection/replay of MISSED EVENTS (not video replay)
+
+Preferred V1 stack (modifiable if research justifies changes):
+  * Host service: Node.js LTS + TypeScript, Fastify or similarly small HTTP framework, native WebSocket implementation. One small process; do not introduce Kafka/Redis/containers/microservices for V1.
+  * Web client: TypeScript, React, Vite, lightweight state store; CSS variables and restrained charting library with downsampling.
+  * Data: in-memory ring buffers for temporary prompts and high-frequency samples, SQLite for opt-in aggregate history and durable session event catch-up where allowed. WAL mode where appropriate.
+  * Packaging: host as user-level desktop app/service; installers as milestone. Prefer an easily audited single-service core.
+  * Adapter interface: TypeScript plugin interface and a test fixture SDK; one broken adapter must not crash host service.
+  * Hardware: optional separate sensor module with OS-specific implementations and capability detection.
+
+Avoid per-token WebSocket flooding. The adapter may ingest token deltas, but UI can render compact batches on a 250-1000ms cadence. Provide cursor/sequence numbers for reconnect and bounded backlog.
+
+Target budgets to TEST, not assume:
+  * Idle host: very low CPU and memory; profile before promising thresholds.
+  * Active host with ~20 simulated agents: target <1-2% average CPU on a typical desktop and <150MB additional RAM for the core without retaining huge transcripts; these are aspirational acceptance targets and should be revised against benchmark evidence.
+  * Browser: remain responsive on older tablets at 30-60fps according to device capacity, not guaranteed 60fps under all workloads.
+  * Typical event-to-visible-state latency on LAN: goal <1 second for promptly emitted source events; source reporting delay remains the limiting factor.
+  * Storage growth bounded with configurable event caps and sampling/retention, never unbounded buffers.
+
+No additional LLM calls for monitoring, summaries, labels, or setup by default: zero ADDITIONAL inference tokens when configured passively. Monitoring hooks and API subscriptions have CPU/I/O/network costs; quantify those experimentally. Do not claim literally zero computer cost.
+
+================================================================================
+9. ADAPTERS — CONNECTION STRATEGY AND HONEST LIMITATIONS
+================================================================================
+Each adapter must implement roughly:
+  id, name, supportedVersions, detect(), connect(), disconnect(), listSessions(),
+  backfill(sinceCursor), subscribe(onEvent), getCapabilities(), getHealth(),
+  and optionally getMessageHistory(sessionId), getUsage(sessionId).
+
+Adapter capabilities should enumerate:
+  sessions, messageContents, messageMetadata, tokenTotals, streamDeltas,
+  contextCapacity, quota, costs, toolCalls, subagents, taskRelationships,
+  fileChanges, worktrees, reviewEvents, status, processMetrics.
+
+Never assume a source supports all capability flags. Display capability status and offer a manual configuration flow.
+
+OPENCode / DeepSeek:
+  * Prefer documented OpenCode server or SDK event subscriptions and session data for supported versions.
+  * Current official API surface has events such as session.* lifecycle, session.usage.updated, session.step.*, session.tool.*, compaction, worktree updates, and more. Exact names and shapes must be validated against installed versions.
+  * Read-only local connection; do not activate or route new model requests just to observe sessions.
+  * Follow child-session IDs and source parentID where exposed, not by guessing based on process names.
+  * Support eight or more OpenCode subagents and distinct worktrees.
+  * Distinguish OpenCode application from DeepSeek model/provider; capture actual selected model and version if exposed.
+
+CLAUDE CODE:
+  * Prefer official lifecycle/tool/subagent hooks where appropriate (e.g. SessionStart, PreToolUse, PostToolUse, SubagentStart, SubagentStop, Stop; verify names and permissions in current docs).
+  * Hooks must be fast and fail-open; never block a coding workflow because dashboard is offline. Queue tiny metadata payloads only, use short timeouts, no LLM requests.
+  * Evaluate available session metadata/logs for token data and optional chat history, respecting user permission and privacy.
+  * Hooks may not expose exact per-token streaming speed or every available context token; show absent/derived metric instead of inventing it.
+  * Provide a tool integration setup/rollback workflow; do not silently rewrite user settings or replace existing hook configuration.
+
+CODEX:
+  * Official Codex app-server protocol streams structured events for sessions it manages. This DOES NOT guarantee that one can silently attach to an arbitrary already-running Codex CLI process and receive all app-server events. Treat attaching to independent CLI sessions as separate compatibility work.
+  * For standalone Codex CLI, investigate user-authorized hooks/notifications and incremental local session logs, with versioned parsers and privacy-safe read-only access.
+  * If integrating through app-server would require launching/managing Codex, only propose it as an optional distinct mode, since V1 must not change how existing agents operate.
+  * Maintain version compatibility fixtures and respect different subscription-vs-API usage semantics; don't misreport account quota.
+
+CUSTOM / OTHER TOOLS:
+  * Document a normalized read-only event ingestion contract for community adapters, including a localhost-only event socket option.
+  * Adapters must declare explicit capabilities, source version, permissions and risk level.
+  * Sandbox/validate untrusted plugins or allow built-in audited adapters initially; do not execute arbitrary downloaded adapter scripts automatically.
+
+INTEGRATION VALIDATION:
+  * Test tools against actual installed versions and the official documentation before relying on any event name, log field, or session path.
+  * No regular tail -f shell process for every file if an incremental watcher with bounded rescan can suffice. Handle log rotations and session resume.
+  * Provide a diagnostics screen per adapter: detected, permission requested, connected, last event, supported fields, error reason, and manual fallback.
+  * If task delegation is done through arbitrary terminal commands, its semantic parent-child relation may not be reconstructable automatically; support explicit annotations and show 'relationship unknown'.
+
+
+================================================================================
+9A. RESEARCH-INFORMED COLLECTION STRATEGY — NO NEED TO REINVENT PARSERS
+================================================================================
+Implement two complementary observation paths PER provider, not separate UIs:
+  PASSIVE path — read permitted native logs and read-only stores, discover sessions without launching/changing agents; baseline and preferred first path.
+  OPTIONAL PUSH path — user-authorized Claude hook, Codex notify hook or OpenCode plugin delivering cheap metadata to localhost; faster state transitions and fewer scans; add only after reversible install/rollback is tested.
+  OPTIONAL HARNESS path — distinct DeepSeek Harness adapter for native .dsh compressed sessions. Do not conflate "DeepSeek model used through OpenCode" with a separately running DeepSeek Harness application.
+
+The code references in Section 30 demonstrate concrete examples: Agent Deck's incremental JSONL tailer, OpenCode's readonly SQLite reader; OpenUsage's adaptive poller and reversible hooks; OpenUsage's SQLite watermark-with-overlap; TokenTelemetry's session scan cache and DeepSeek Harness fixtures; AgentHUD's merged diffed follow stream. Use these as engineering templates, not a new mandatory runtime dependency on any competitor.
+
+PRIORITY 1: shared thin source scanners: JSONL incremental offsets (with rotation/truncation/partial lines), SQLite read-only query transactions, safe path discovery, optional compressed-file decoder; event schema+source fields; fixtures and version probes. The source path must never be accidentally written to or modified.
+PRIORITY 2: Claude Code and Codex basic local sessions; OpenCode multi-agent SQLite and optional API; correct usage ownership/dedup; project grouping and worktrees.
+PRIORITY 3: optional push hooks to lower latency; DeepSeek Harness native logs; richer agent relationships; additional providers.
+
+Correctness rules learned from upstream:
+  * OpenCode SQLite rows can commit after their time_updated timestamp. Incremental scans should overlap the prior watermark (OpenUsage uses a two-minute safety window), then deduplicate event identities. Do not rely on timestamp-only `>` scans.
+  * Usage can appear both as a streaming assistant chunk and a completed message. Store by stable turn/step/request identity; count once. Treat cumulative provider totals as DIFFERENT from per-request deltas. Parent and subagent aggregate must not double-count.
+  * Missing context window MUST remain missing, not zero. Billing estimates and plan rate limits are distinct, as are response token streams and snapshots received after generation finishes.
+  * Alert 'agent possibly stalled' when expected-running activity is silent beyond a tuned threshold, not merely because an intentionally long tool call has run for several minutes.
+  * Whenever a tool's data format changes, adapt capability gating, invalidate only relevant parser caches, and signal degraded status rather than guessing.
+  * Separate observing a task hierarchy from INFERRED reviewer relationships. Record confirmed parent IDs or explicit orchestration annotations; otherwise display 'link unverified'.
+
+Critical integration behavior: no requirement to put providers' API keys into the dashboard to see local telemetry. Features that call outside providers to determine quota/balance must be opt-in, clearly labeled as extra network activity, and never run merely to populate a missing UI value.
+
+================================================================================
+10. NORMALIZED EVENT CONTRACT
+================================================================================
+All events must be versioned and deterministic enough for deduplication and ordering.
+
+Recommended fields (conceptual TypeScript interface):
+  eventId: string (source event ID or stable derived deduplication ID)
+  schemaVersion: integer
+  source: { integrationId, sourceVersion, connectionId, sourceSessionId }
+  workSessionId: string
+  projectId?: string
+  runtimeSessionId?: string
+  agentId?: string
+  parentAgentId?: string
+  taskId?: string
+  worktreeId?: string
+  type: enum (agent.started/idle/stopped, task.assigned/started/...,
+              prompt.created, response.started/delta/completed,
+              tool.started/completed/failed, git.changed,
+              review.requested/passed/rejected, alert.raised,
+              metric.usage, metric.context, process.resource, adapter.health, etc.)
+  sourceTimestamp?: RFC3339 UTC with precision
+  observedTimestamp: RFC3339 UTC (host receipt time)
+  hostSequence: monotonic integer assigned on ingestion
+  severity: info/warning/critical
+  quality: exact/derived/estimated/unavailable/stale
+  payload: bounded, validated event-type-specific object
+  containsSensitiveContent: boolean
+  correlationId?: string
+  sourceCursor?: string
+
+All identifiers should be namespaced by integration/source to prevent collision. A source event might lack timestamp or ID; use host timestamp and a stable deduplication strategy.
+
+Example event (SYNTHETIC; not a real vendor payload):
+{
+  "eventId": "opencode:connA:evt-0042",
+  "schemaVersion": 1,
+  "source": {"integrationId":"opencode","sourceVersion":"unknown","connectionId":"connA","sourceSessionId":"sess4"},
+  "workSessionId": "work-001",
+  "projectId": "project-demo",
+  "runtimeSessionId": "runtime-4",
+  "agentId": "worker-3",
+  "type": "tool.completed",
+  "sourceTimestamp": "2026-11-24T21:10:04.200Z",
+  "observedTimestamp": "2026-11-24T21:10:04.230Z",
+  "hostSequence": 42,
+  "severity": "info",
+  "quality": "exact",
+  "containsSensitiveContent": false,
+  "payload": {"tool":"edit","status":"completed","durationMs":560}
+}
+
+TIMELINE ORDER: Provide a stable chronological display using normalized source timestamps where trustworthy, with host ingest sequence as tie-breaker and a marker for clock uncertainty/delayed delivery. Do not claim millisecond-exact global causality across unsynchronized tools. Keep causal links when explicit task IDs/correlation IDs are available.
+
+METRICS: Include unit, attribution, periodStart/periodEnd, value, delta/cumulative flag, source quality and any price/limit assumptions. Always dedupe cumulative usage updates before adding to total; avoid counting the same value repeatedly.
+
+================================================================================
+11. GIT AND WORKTREE OBSERVABILITY
+================================================================================
+  * Detect git repo roots/worktrees locally when a connection's cwd is known and user permission allows scanning.
+  * Read worktree list, branch, staged/unstaged status, changed files count, additions/deletions as available without altering any Git state.
+  * Rate-limit Git queries; never scan complete repository trees every second.
+  * Attribute change to an agent only if the worktree/actor mapping is known; otherwise show 'changed in worktree' and don't assert authorship.
+  * No commits, merges, rebases, checkout, or file writes in V1.
+  * Warn of potentially overlapping changes only when comparison is well-grounded; separate worktrees can still conflict during merge.
+  * Show a simple worktree status card inside each agent group.
+
+The founder's workflow for demo/test fixtures:
+  (1) Claude orchestrator delegates work to several independent OpenCode/DeepSeek workers.
+  (2) Each worker edits a distinct Git worktree.
+  (3) A worker may self-audit.
+  (4) Codex reviews the result.
+  (5) If rejected, Codex reports to Claude; Claude decides next action.
+  (6) Claude has final approval; merge/commit are separate and not assumed to happen automatically.
+
+This workflow should be represented by GENERIC task events and relations, not special-case code branches named 'Claude', 'DeepSeek', or 'Codex'.
+
+================================================================================
+12. AGENT HEALTH, ALERTS AND DEPENDENCIES
+================================================================================
+Agent statuses: connecting, active, awaiting_tool, awaiting_other_agent,
+idle, completed, blocked, failed, disconnected, unknown.
+
+Provide user-visible status provenance: 'reported by source', 'derived from no activity for N minutes', etc. Do not equate 'quiet' with 'stuck' or label agent health 'failed' without evidence.
+
+Alert classes:
+  INFO: task completed, review passed, new subagent, reconnection.
+  WARNING: review rejected, no observable activity for a configurable time, context near limit when known, quota nearly exhausted if known.
+  CRITICAL: repeated request failure, agent process crash, adapter failure, actual confirmed quota exhaustion.
+
+Notifications should be subtle by default: in-dashboard icon/event list, restrained color highlighting, optional sound (off by default), configurable rules and per-type suppression.
+
+Agent dependencies: represent explicit handoff/waiting edges when known. Any calculated bottleneck indicator (e.g. many workers awaiting one review agent) must be based on actual relationships and labeled as a heuristic if inferred. Do not have a mandatory orchestrator or fixed number of reviewers.
+
+================================================================================
+13. CHAT INSPECTOR AND SESSION CONTENT
+================================================================================
+Main dashboard = METADATA ONLY, NOT full prompts/responses.
+
+When user taps an agent and chooses Open Chat:
+  * Show compact, clearly separated prompt and response cards in chronological order; timestamps and model/agent names.
+  * Scroll backward to earlier messages within the ACTIVE WorkSession; avoid dumping huge full transcripts into browser state.
+  * Expand long responses, link or fold associated tool activity, basic in-session search if affordable.
+  * Read-only, never send a prompt from the tablet in V1.
+  * Clearly distinguish incomplete content, redacted content, unavailable history, and content not captured before monitoring began.
+  * If integration cannot safely provide message bodies, explain and show metadata only.
+
+CONTENT RETENTION:
+  * WorkSession content should exist ONLY while a user-controlled monitoring session remains open.
+  * Prefer in-memory, bounded content cache on host; optionally encrypted ephemeral on-disk store ONLY if crash resilience is intentionally enabled with explicit consent. Avoid relying on swap/OS forensic erasure guarantees.
+  * Never copy prompts, responses, secrets, terminal stdout, or code into ordinary persistent analytics records or application logs.
+  * No sensitive content in crash reports, analytics, browser service-worker cache, URL parameters, or notifications.
+  * Redact likely credentials in tool outputs; honor sensitive-content opt-out and per-tool capabilities.
+  * Source tools' own logs/transcript histories are NOT within our deletion scope. Warn user clearly.
+
+================================================================================
+14. MANUAL WORK SESSION LIFECYCLE AND DELETION
+================================================================================
+This is a high-priority explicit product requirement.
+
+The monitoring WorkSession starts explicitly or automatically after setup, with clearly visible state and a unique ID. It remains active regardless of whether individual agents finish tasks, are waiting for review, or processes remain open.
+
+The user taps 'Done working for today' from the tablet. Show an honest confirmation:
+  'End this monitoring session and delete its collected prompts, responses, timeline details, temporary notes and session data? Original coding-tool histories, source code, and Git worktrees will not be touched.'
+  Options: Cancel; Delete and reset.
+
+After confirmed deletion:
+  1. Mark current WorkSession closing atomically; stop accepting events into that session.
+  2. Disconnect/pause its sensitive collection, revoke its content read cursors and prevent reimport of deleted content.
+  3. Purge in-memory prompt/response buffers, session-specific event detail, browser transient content and caches; expire session-specific WebSocket history and invalidate session UI state.
+  4. Remove any optional temporary disk content and logical DB rows; if stronger deletion assurance is required, encrypt at rest and destroy the session key. Explain limits of SSD and backups; avoid false claims about forensic secure erase.
+  5. Reset all live counters/timeline/panels to a clean 'Ready for new session' state. Keep tool CONNECTION settings, paired devices and dashboard layout, but do not display deleted session events again.
+  6. Preserve aggregated anonymous statistics ONLY if the user has explicitly enabled retention and the confirmation clearly says what survives. Default to deleting EVERYTHING collected for that session, matching the founder's requested reset.
+  7. Underlying Claude/Codex/OpenCode sessions and source files are NOT stopped or changed.
+  8. Prevent race conditions: late/replayed events associated with closed WorkSession must be discarded, not resurrected. Starting a new session creates a fresh collection boundary; do not backfill content from before this boundary.
+  9. Show a clear success/failure state after verified cleanup, not an optimistic success toast.
+
+If tablet goes offline, the HOST CONTINUES to capture until user ends the WorkSession (subject to consent and storage caps). If the host service itself restarts, transient prompt/response content in RAM is intentionally lost; this is acceptable and must be explained. Host reconnect/resume should not pull old sensitive content without a user opt-in.
+
+Settings can offer 'keep only anonymized totals after session' as an explicit opt-in. The user's statement to delete everything takes precedence by default.
+
+================================================================================
+15. LOCAL CONNECTIVITY, PAIRING, OFFLINE AND PWA REALITY
+================================================================================
+V1 works ONLY on the SAME LOCAL NETWORK. No internet access to the dashboard, no router port forwarding, no mandatory cloud services, no VPN requirement.
+
+Host binds to a specific LAN interface when enabled; loopback-only is default before pairing. Display local network address and QR code for a pairing URL. QR should use short-lived, one-time pairing credentials, not a permanent bearer token embedded in an easily copied link. A paired device receives a scoped session credential; provide revoke and rotate options.
+
+Security requirements:
+  * Authentication on every HTTP/WebSocket connection.
+  * Origin checks and CSRF strategy where applicable, local firewall awareness, rate-limited pairing, secure credential storage.
+  * Never expose external coding-tool tokens, provider credentials or raw connection endpoints to tablet JavaScript.
+  * Sensitive chat content should not traverse an unencrypted LAN connection; require an authenticated TLS path before enabling full Chat Inspector content over Wi-Fi, or explain that this feature is unavailable until the user completes secure setup. A pairing token alone does not encrypt traffic.
+  * Never blindly use 0.0.0.0 for Codex/OpenCode/other tool internal API listeners or expose those tools directly to LAN; only the dedicated monitoring gateway may be reachable from paired tablet.
+
+IMPORTANT PWA INSTALLATION CONSTRAINT:
+  A LAN URL such as http://192.168.1.10:PORT is NOT equivalent to localhost on the tablet. Browser-installable PWAs and service workers generally require HTTPS / secure context, or localhost/loopback on the SAME DEVICE. Scanning a plain HTTP LAN URL may open the dashboard in browser but cannot be promised to install as a full PWA on Android. Implement an ordinary responsive browser dashboard as the proven baseline. For actual installable PWA, provide a tested local HTTPS certificate/trust onboarding flow (or a separately packaged native Android wrapper later), not a misleading one-click promise.
+
+Tablet reconnect:
+  * On WebSocket interruption show 'Disconnected / attempting to reconnect'.
+  * Host keeps an authorized bounded, session-scoped event buffer and sequence cursor while active.
+  * Client resumes with last accepted hostSequence; host sends missed allowed events and a fresh snapshot, with deduplication.
+  * If buffer gap exceeds retention, indicate 'Some events unavailable', restore current state and never fake a complete history.
+  * Long idle/sleep recovery should work; avoid battery-heavy keepalive frequency.
+
+
+================================================================================
+15A. SECURITY AND RESET DETAILS DERIVED FROM THE SOURCE AUDIT
+================================================================================
+DO NOT blindly import a competitor's authentication or web-listener code. For example, Orbit's current tauri/src/services/http_server.rs uses Rust DefaultHasher to hash stored API keys; it is not a cryptographic token hash. Our service must generate cryptographically random high-entropy pairing/session tokens, keep only cryptographic digests or authenticated encryption references at rest, compare them in constant time when applicable, use short-lived one-time QR invitations, and revoke all session capabilities on logout/end-session. Do not reuse any upstream authentication implementation without a targeted security review.
+
+Host endpoints used by a tablet are not the same trust boundary as loopback endpoints. Start bound to 127.0.0.1. Explicitly enable LAN binding only for the approved interface; require authentication, origin protection, rate limits and a short-lived pairing code. Pairing does not encrypt HTTP traffic. Until a verified TLS route is working, full prompt/response inspection over Wi-Fi must be disabled or clearly limited; metadata-only mode over the LAN can be the v1 connectivity baseline subject to an explicit privacy warning. Investigate an optional Android app wrapper only if it improves pairing and security without forcing a Play Store dependency.
+
+Protect against browser cache leakage by sending no-store for chat routes, avoiding SW caching of private conversations, clearing client-side state after reset, and rotating per-WorkSession secrets. When a tablet is disconnected at reset time, its previously received plaintext may still exist until reconnected or its browser process is closed; do not claim we can erase an offline device remotely. New session reconnection must not backfill source-tool logs that predate the newly-created WorkSession, even though the underlying original tool histories remain.
+
+Zero outbound analytics is a differentiator and requirement. Several upstream tools use opt-in/out update checks or product telemetry; our application should require explicit user action for network updates and never phone home by default. Do not reuse the opt-out analytics design from TokenTelemetry. Add an automated test that fails if the dashboard initiates non-LAN network requests without an explicitly enabled action.
+
+================================================================================
+16. BACKEND SERVICE COMPONENTS
+================================================================================
+Suggested modules:
+  /server/app: app initialization, API router, auth/pairing
+  /server/adapters: per-tool connection and normalization
+  /server/discovery: enumerates installed tools, server sockets, permitted log dirs
+  /server/events: schemas, queue, dedupe, time ordering, event store
+  /server/state: projections, sessions, agents, tasks, groups
+  /server/metrics: usage, throughput, price/limits quality, aggregation
+  /server/git: safe read-only worktree monitor
+  /server/hardware: optional OS-specific process and GPU readers
+  /server/alerts: rule evaluation and notification preferences
+  /server/privacy: content capture, redaction, session cleanup, retention
+  /server/db: migrations and optional aggregate history
+  /server/realtime: WebSocket stream, cursors, snapshot/backfill
+  /server/diagnostics: health, benchmarks, local debug logs excluding secrets
+
+Key robustness behaviors:
+  * Adapter errors are caught per plugin, surfaced as adapter degraded; auto retry with bounded exponential backoff.
+  * Event payload and transcript size capped before storage/transmission; sanitize HTML/markdown displayed to avoid injection.
+  * Token counting uses absolute vs delta semantics correctly; dedupe by source cursor/event ID.
+  * SQL writes batched; high-rate metrics samples decimated/downsampled and archived at lower resolution.
+  * Consistent unit conversions: seconds vs ms, tokens, currency, percent. UTC timestamps internally, local timezone in UI.
+  * Config updates transactional; no hook recursion or repeated process spawning.
+  * Capture only necessary filesystem paths and never crawl entire home directory for discovery without user permission.
+
+================================================================================
+17. LOCAL API / STREAM CONTRACT (PROPOSED)
+================================================================================
+All URLs below are internal proposals, not existing endpoints. Use typed contracts and versioned routes.
+
+HTTP:
+  GET  /api/v1/health                 - host health and version
+  GET  /api/v1/capabilities           - platform/features supported
+  GET  /api/v1/integrations           - detected/configured integrations
+  POST /api/v1/integrations/connect   - user-authorized connection setup
+  GET  /api/v1/projects              - projects and identity
+  GET  /api/v1/work-sessions/current  - current monitoring boundary
+  POST /api/v1/work-sessions/start    - start fresh boundary
+  POST /api/v1/work-sessions/end      - destructive end, explicit confirmation credential
+  GET  /api/v1/snapshot               - normalized current state and quality labels
+  GET  /api/v1/events?cursor=...      - bounded authorized catch-up
+  GET  /api/v1/metrics?scope=...      - rollups / recent samples
+  GET  /api/v1/conversations/:id      - authenticated, in-session, explicitly enabled
+  GET  /api/v1/settings               - settings
+  PATCH /api/v1/settings             - update settings
+  POST /api/v1/pair/begin             - local pairing flow
+  POST /api/v1/pair/complete          - accept one-time pairing
+  POST /api/v1/pair/revoke            - revoke device
+
+Realtime:
+  WS /api/v1/stream
+  messages: hello (schema/cursor), snapshot, event.batch, metric.batch, alert,
+            adapter.health, session.closed, reset, heartbeat, gap, error.
+
+Avoid giant server-sent snapshots every second. Internal source subscriptions (some sources may use SSE) and tablet WebSocket are different connection boundaries.
+
+================================================================================
+18. OPTIONAL METRICS AND EXTRA FEATURES (AGREED ROADMAP)
+================================================================================
+These fit the solo-developer vision and should be implemented as lightweight modular features:
+  1) Agent health monitor: quiet/stalled heuristics, repeated failures, connection health.
+  2) Live task progress board: explicit states and known milestones; no fictitious percentage.
+  3) Git change monitor: modified files, +/- lines, dirty worktrees.
+  4) Context window warning: only if context and capacity data available; configurable threshold.
+  5) Privacy mode: instantly hide names, prompts, paths and sensitive info on-screen; preserve non-sensitive metrics.
+  6) Agent dependency map: known waits/handoffs, optional heuristic bottleneck indicator.
+  7) Personal quick notes/bookmarks: help remember decisions and stopped points; follow session deletion settings.
+  8) Hardware monitor overlay: optional CPU/RAM/GPU/VRAM stats with permission/capability detection.
+  9) Easy setup/onboarding wizard: detection, setup, fallback, pairing, permission explanation, integration status.
+
+Additional ideas from the earlier brainstorm that fit SOLO use but can follow later:
+  - Token/cost budget visualization and near-limit warnings.
+  - Model/provider performance comparison over time.
+  - Session summary report made from observed metadata (no model inference).
+  - Cost and efficiency per task if correct attribution exists.
+  - Optional local-only anonymized export for PERSONAL backup; exclude team sharing features.
+
+No unnecessary widgets when data is unavailable. Each module should be independently enabled/disabled.
+
+================================================================================
+19. DATA RETENTION, DATABASE AND SECRET HANDLING
+================================================================================
+Data classes:
+  A) SETTINGS: user-selected layout, tool connections, capability metadata, device pairing; retained until uninstalled/revoked.
+  B) ACTIVE SENSITIVE CONTENT: prompts, responses, tool outputs, raw chat excerpts; ephemeral, opt-in, session-scoped; delete on 'Done'.
+  C) SESSION EVENTS: task history, timeline details, file paths, note text; session-scoped, delete by default at 'Done'.
+  D) AGGREGATE STATS: anonymized totals/samples with no prompt text; store persistently ONLY if explicit history-retention preference is enabled.
+  E) DIAGNOSTICS: minimal redacted errors, version and adapter health; no secrets, paths and prompt bodies by default.
+
+Use distinct persistence boundaries/tables so deletion is auditable and can be integration-tested. Do not leave content in SQLite journal/backups inadvertently; prefer RAM for sensitive records. If aggregate history is enabled, document what remains and allow selective/full deletion.
+
+API keys and provider credentials should NOT be copied from or displayed from integration tools. If a third-party adapter needs a local auth token, store it in OS credential manager or locked permissions and never return it to the client.
+
+================================================================================
+20. SECURITY AND CORRECTNESS TEST PLAN
+================================================================================
+Automated:
+  * Event parsers: schema validation, malformed payloads, repeated token totals, log rotation, version compatibility.
+  * Aggregation: 8 worker children, 3 parent supervisors, no double counting, provider price variation and cache tokens.
+  * Unknown fields: UI shows 'Not available', NOT zero.
+  * Context: unknown capacity never yields a percentage.
+  * Throughput: ensure calculations use correct time window and label estimate vs exact.
+  * Timeline: ordering, clock skew, late events, source timestamps with ties, dedupe.
+  * Session deletion: races, late events, browser reconnect after deletion, caches cleared, no resurrection, no deletion of original tool files.
+  * Reconnect: 10s/2min Wi-Fi drop, sleep/reopen, event gap, host crash/restart.
+  * Adapter fail-open: kill monitored process / telemetry service; original coding tools still work.
+  * Auth: unauthenticated LAN client denied; pairing timeout; credential revocation, WebSocket origin validation.
+  * XSS/injection: malicious prompt content, terminal log escape sequences, path strings, large tool outputs.
+  * Git: reading status does not modify repository; worktrees map correctly.
+  * Resource budgets: synthetic load with >=20 agents and bursty event sources.
+
+Manual UX:
+  * Galaxy Tab S5e on current installed browser, landscape and portrait.
+  * Chrome/Samsung Internet if available, desktop Chrome/Edge/Firefox as browser.
+  * Connect by QR, rotate orientation, expand panel, scroll Chat Inspector, hide privacy, disconnect/reconnect, press Done then confirm.
+  * Optional reduced-motion and touch readability.
+  * Version drift tests with multiple Codex/Claude/OpenCode installations.
+
+Performance measurement:
+  * Benchmark host CPU/RAM with monitoring OFF vs ON (idle, 3 agents, 8 agents, 20 synthetic agents), 15-min and 2-hour runs.
+  * Measure added file I/O, event drop rate, latency p50/p95, UI main-thread long tasks, battery/thermals on tablet.
+  * Set budgets from measured results and keep regression tests.
+
+================================================================================
+21. ACCEPTANCE CRITERIA / DEFINITION OF DONE
+================================================================================
+A credible V1 demonstration must show:
+  [ ] Host service launches locally and safely, with human-readable errors.
+  [ ] Tablet connects and pairs over local Wi-Fi; unauthenticated devices denied.
+  [ ] Browser UI responsive in both orientations on Galaxy Tab S5e-class screen.
+  [ ] Four configurable tiles; one tile can represent eight subagents, no artificial four-agent limit.
+  [ ] Overview / Performance / Workflow presets are visually polished and genuinely functional.
+  [ ] Synthetic events drive real near-live graphs and timeline; no hardcoded fake stats after real integration is enabled.
+  [ ] At least one verified real adapter; then validated Claude Code, Codex, OpenCode adapter paths as integrations become available.
+  [ ] Each adapter documents available vs unavailable telemetry.
+  [ ] Global and per-agent totals are correct and do not double count.
+  [ ] Unified chronological timeline filters and expands events.
+  [ ] Read-only Chat Inspector is only opened on demand; sensitive capture opt-in and clearly bounded.
+  [ ] Git/worktree and task/health states degrade honestly when unknown.
+  [ ] Live warnings and optional local resource monitor function when source supports them.
+  [ ] Reconnection catches up missing retained events and reveals retention gaps.
+  [ ] 'Done working for today' confirmation resets session and purges dashboard-held temporary content, including late-event races; originals untouched.
+  [ ] No unintended LLM calls, no mandatory external network infrastructure, no hidden telemetry uploads.
+  [ ] Automated tests, setup docs and real benchmark results included.
+  [ ] Demo mode clearly labeled, accessible without setting up Claude/Codex/OpenCode.
+  [ ] Open-source license, contributor docs and safe default config included.
+
+================================================================================
+22. IMPLEMENTATION ROADMAP — BUILD IN SMALL, PROVABLE INCREMENTS
+================================================================================
+PHASE 0 — Project setup / technical spikes
+  - Choose clean monorepo organization; document performance/security budgets.
+  - Test host LAN and Android browser/PWA/HTTPS behavior on actual device.
+  - Prove one read-only integration for each available tool, measuring event quality and token accessibility.
+  - Inventory what cannot be reliably monitored; write a capability matrix and compatibility note.
+  - Establish screenshots/visual design tokens, fixture data and UI test harness.
+
+PHASE 1 — Vertical slice, full UI with SIMULATED events
+  - Host HTTP + WebSocket + normalized events, WorkSession state, SQLite aggregates opt-in.
+  - Mock generator for 1, 3, 8, 20+ agents, nested groups, task review rejections, worktree changes.
+  - Build beautiful Overview layout and reusable graphs/panels, performance and workflow shells.
+  - Add basic timeline, device reconnect/cursor, manual reset, privacy mode, simple settings.
+  - Mark all fixture content 'Demo', with no fake live data in production.
+
+PHASE 2 — Real adapters and correct metrics
+  - OpenCode read-only event/source integration, sessions/subagents, tool activity, usage.
+  - Claude Code hook integration and safe install/uninstall, event normalization.
+  - Codex app-server and/or CLI logs/hooks integration with proven compatibility; don't pretend attach-to-CLI if unsupported.
+  - Implement exact/derived/estimated/unavailable flags, source diagnostics, dedupe and tests.
+  - Add Git worktrees, aggregation, live charts, error handling and group tiles.
+
+PHASE 3 — Product completeness and security
+  - Read-only Chat Inspector with explicit content capture; privacy redaction and secure LAN strategy.
+  - Full project filters, task board, alert rules, optional resource overlay, notes/bookmarks.
+  - Onboarding, device pairing/revoke, thorough deletion behavior, diagnostics and self-test.
+  - Visual polish, portrait/landscape and older-device optimization.
+
+PHASE 4 — Distributable open-source release
+  - Installers / simple guided install (Windows prioritized, macOS/Linux planned), auto-start optional.
+  - Local HTTPS onboarding or tested alternate for true installable PWA; browser mode remains supported.
+  - Automated cross-platform tests, security review, performance benchmarks on real hardware.
+  - README, screenshots, FAQ, provider support matrix, troubleshooting, release builds, license.
+
+PHASE 5 — Extensions (NOT blockers for V1)
+  - More sources; community adapter SDK; historical comparisons, quotas, bottleneck hints and budget monitoring.
+  - Richer customizable widgets, better source attribution and task summaries.
+  - Eventually, a separately permissioned V2 interactive control/approval capability.
+
+
+================================================================================
+22A. CODE-REUSE-AWARE MILESTONES — VALIDATE BEFORE IMPLEMENTING
+================================================================================
+GATE 0 — Produce `UPSTREAM_AUDIT.md` with each candidate project's MIT license and file-level provenance. Save specific upstream commit SHA for ALL borrowed code. For each file chosen, decide whether to: (a) reference only, (b) port/refactor with attribution, or (c) vendor a small MIT module. Record why. NEVER silently copy in full projects, logos, trademarks or unrelated scripts.
+GATE 1 — Ship actual responsive visual skeleton and synthetic event feed. Establish performance harness on older tablet before engineering long-running scanners. Use the attached visual mockups as VISUAL references only.
+GATE 2 — Build minimal backend: bounded queue, stable schema and capabilities, adapters, SQLite optional rollups, tagged timestamps/sequence, LAN pairing, exact session reset. Verify that no real prompts or credentials leak.
+GATE 3 — Prototype passive collectors from representative fixtures: Claude JSONL (inspired by Agent Deck/AgentTelemetry), Codex JSONL (Agent Deck/AgentHUD), OpenCode readonly SQLite (Agent Deck/OpenUsage). Include Windows path behavior. Test 8 parallel OpenCode subagents.
+GATE 4 — Add read-only subagent tree, Git worktree mapping, chronological feed with expandable details, known usage/cost. Use Orbit, AgentHUD and TokenTelemetry patterns, with traceable source identity.
+GATE 5 — Optional, reversible hooks/plugins for Claude/Codex/OpenCode following OpenUsage; native DeepSeek Harness compressed session support following TokenTelemetry's fixtures. Re-run failure/compatibility tests after installation/uninstallation.
+GATE 6 — Visual polish, historical aggregates opt-in, alerts, context correctness, performance+privacy benchmarks, Windows installer and Android pairing runbook; then macOS/Linux packaging.
+GATE 7 — Release audit: licenses, SBOM/dependency security, exact telemetry labels, LAN threat model, documented non-observable data and upstream-source citations.
+
+Do NOT spend three months harvesting every upstream feature before the app looks and feels correct on an actual tablet. The product's strongest differentiation is the finished second-screen experience; show early visual milestones even while integrations mature.
+
+================================================================================
+23. SUGGESTED REPOSITORY STRUCTURE
+================================================================================
+/
+  apps/
+    dashboard/          # React responsive client
+    host/               # Node/TypeScript local monitoring service
+  packages/
+    contracts/          # versioned schemas and types
+    adapter-sdk/        # adapter interfaces and fixtures
+    ui/                 # shared lightweight UI elements and chart wrappers
+  adapters/
+    opencode/
+    claude-code/
+    codex/
+    example-custom/
+  tests/
+    fixtures/
+    integration/
+    e2e/
+    load/
+  docs/
+    architecture.md
+    telemetry-capabilities.md
+    privacy-and-deletion.md
+    performance-benchmarks.md
+    installation.md
+    contribution-guide.md
+  scripts/
+  README.md
+  LICENSE
+
+Use strict TypeScript, type-safe validated events, concise modules, and explicit error handling. Avoid speculative abstractions until at least two adapters justify them. Do not put everything in a single file. Do not add unnecessary cloud infrastructure, container orchestration or AI dependencies.
+
+================================================================================
+24. SAMPLE DEMO / ACCEPTANCE SCENARIOS
+================================================================================
+Scenario A — Solo agent:
+  One Codex session; a single large tile and basic graph; missing quota represented accurately.
+
+Scenario B — Founder workflow:
+  Claude orchestrates, Codex reviews, OpenCode has eight parallel DeepSeek workers in separate Git worktrees. One OpenCode group tile summarizes all eight, another tile shows Claude, another Codex, and the fourth remains user-configurable. A worker self-audits, Codex rejects, Claude investigates and chooses reassignment. Timeline must preserve who did what and when, without asserting review decisions that were not captured.
+
+Scenario C — 20 mixed independent agents:
+  Four main tiles show groups/projects, timeline/filter works, CPU and memory stay within measured targets, no freezes.
+
+Scenario D — Tablet disconnects:
+  Host continues collecting bounded events; reconnect resumes; tablet gets delta+snapshot and indicator if events aged out.
+
+Scenario E — End working session:
+  User runs several sessions/tools for two hours, taps 'Done working for today', confirms; temporary prompts, responses, activity event details and notes go away, all counters reset, source tool histories/worktrees remain. User starts a new WorkSession while original coding processes may still be running; nothing from the prior monitoring boundary reappears.
+
+Scenario F — Unsupported telemetry:
+  Adapter exposes tool statuses but no exact context or token speed. UI remains attractive and shows unavailable, not 0, not random sample data.
+
+================================================================================
+25. ENGINEERING TRADEOFFS / OPEN RISKS
+================================================================================
+RISK 1: Not all coding tools offer uniform, externally attachable telemetry. Remedy: capability negotiation, native integrations where possible, incremental logs, no unsupported claims.
+RISK 2: Local LAN HTTP is not automatically secure or installable as PWA. Remedy: browser-first, proper HTTPS/trust plan before sending sensitive content or promising app installation.
+RISK 3: Exact task/delegation/review relationships often live only in natural-language commands. Remedy: capture observable explicit events, allow user annotations, mark inferred links as uncertain.
+RISK 4: Token/window/cost/quota data semantics vary. Remedy: explicit source quality and correct aggregation.
+RISK 5: Privacy deletion cannot remove third-party app histories, OS swap, existing screenshots, backups or SSD forensic remnants. Remedy: minimize collection, RAM for sensitive text, clear user messaging, optional key destruction.
+RISK 6: Rich graphs may overwhelm old tablets. Remedy: constrained draw cadence, downsampling, lazy expansions, CSS over WebGL, render profiling.
+RISK 7: Hardcoding the founder's workflow breaks adoption. Remedy: generic graph/task/work session model; three-layer workflow is a test fixture only.
+RISK 8: 'Simple installer' conflicts with supporting every OS and browser from day one. Remedy: one tested path first, reproducible cross-platform packaging next; do not claim unimplemented one-click support.
+RISK 9: Hardware monitor may require OS-specific permissions/drivers and be expensive. Remedy: optional and reduced-frequency polling; disable when unsupported.
+RISK 10: Existing Codex/Claude hooks may be slow/blocking or conflict with user settings. Remedy: fail-open, isolated short handlers, reversible setup, smoke tests.
+
+================================================================================
+26. WHAT NOT TO BUILD
+================================================================================
+  * No hosted back end, subscriptions, accounts, analytics uploads, ads, or mandatory internet login.
+  * No new AI inference used to analyze sessions by default, and no extra model to classify logs.
+  * No agent controlling/approval actions in V1; those are future opt-in V2 features.
+  * No forced team workflow, mandatory review pipeline, mandatory Git repo, or mandatory agent hierarchy.
+  * No 4-agent cap; four is a panel-layout choice.
+  * No assumption that a 'completed coding task' means a task was approved, committed, or merged.
+  * No continuous video capture or timeline replay player.
+  * No automatic permanent storage of full prompts or responses.
+  * No assumption that a static sample graph is real usage data.
+  * No excessive animation, constant high-frequency polling or oversized frontend bundles.
+
+================================================================================
+27. VERIFIED PUBLIC DOCUMENTATION LINKS (CHECK AGAINST INSTALLED VERSIONS)
+================================================================================
+The following were inspected around 2026-11-24. These are implementation research links, not a guarantee that every currently installed edition exposes every field.
+
+Claude Code official hooks reference:
+https://code.claude.com/docs/en/hooks
+
+Claude Code official settings reference:
+https://code.claude.com/docs/en/settings
+
+OpenCode official API specification and events:
+https://opencode.ai/docs/api
+
+OpenCode official SDK:
+https://opencode.ai/docs/build/sdk/
+
+Codex official app-server protocol:
+https://developers.openai.com/codex/app-server
+
+Codex official open agent harness explanation:
+https://developers.openai.com/blog/codex-as-a-platform
+
+Codex hooks documentation:
+https://learn.chatgpt.com/docs/hooks
+
+MDN — PWA installability requirements (HTTPS or same-device localhost):
+https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable
+
+MDN — secure contexts:
+https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts
+
+Important: Before implementing a version-specific API, consult installed binary help/schema and source docs; pin tested versions and include compatibility tests.
+
+================================================================================
+28. FINAL GUIDANCE TO THE IMPLEMENTING AGENT
+================================================================================
+Build a real product, not a slide deck or mockup. Preserve the guiding experience: beautifully visual, immediately understandable, powerful when expanded, fast, local, private, read-only, and flexible for one or twenty agents.
+
+Do not overwhelm the first release with every optional feature. Make the first vertical slice extremely reliable: pairing, one source, per-agent cards, token/activity stream, combined timeline, reconnect, and deliberate secure deletion. Then broaden to Claude/Codex/OpenCode adapters, source-aware telemetry, worktrees, metrics, charts, health, and polish.
+
+Report actual progress at the end of each milestone: implemented and tested components, proof (screenshots/logs/tests/benchmarks), remaining unsupported vendor metrics, security limitations, and next steps. Never present estimates as measured results or unfinished placeholders as production integrations.
+
+END OF ORIGINAL V1 CORE SPECIFICATION (V2 research additions follow)
+
+================================================================================
+29. RESEARCH UPDATE: WHY THIS PRODUCT NEEDS A DIFFERENT POSITIONING
+================================================================================
+Audit date: 2026-11-24. Evidence: public repository code, repository metadata, README, selected implementation files, and product documentation; no local execution or benchmarks of upstream binaries were performed. Claims about performance should be independently tested. Repository defaults, tool paths, dependencies and schemas can change. These are engineering leads, not guarantees that every listed integration works on the user's exact installed version.
+
+There is already material functional overlap with existing tools. In particular, Orbit supports local web/tablet access, AgentTelemetry provides browser dashboards and paired-device features, TokenTelemetry has detailed token/cost analytics, and AgentHUD has a merged cross-agent timeline. DO NOT market this project as the first multi-agent coding monitor, the first tablet dashboard, or the first unified usage tracker.
+
+Our strongest positioning instead is:
+  "The beautiful, ultra-lightweight, genuinely glanceable AI coding observability display for solo developers' existing tablets. Works with the tools you already use; never becomes your agent launcher, never requires a cloud account, and never consumes AI tokens just to watch."
+
+The specific product advantages to engineer and VALIDATE are:
+  D1 — Android second-screen FIRST, not an incidental compressed desktop page. Real 400–1000 CSS-pixel responsive layouts, AMOLED-aware visuals, portrait+landscape.
+  D2 — Deliberately rich yet clear charts: smooth sparklines, timelines, state bars, context, costs, worktrees, resource trends; labels for unknown data.
+  D3 — Auto-discovery + one-click local host install + QR pairing; no default external account, no custom CLI changes without a user-confirmed and reversible integration step.
+  D4 — 'Done working for today' with verified temporary data deletion and clean new session boundary; optional anonymous historical rollups only by explicit retention opt-in.
+  D5 — Observe existing independent terminals, CLIs, subagent trees and projects. Do not force an agent manager, PTY wrapper, IDE extension or fixed hierarchy.
+  D6 — A single live event timeline with expandable rows and compact on-demand Chat Inspector. No screen recording, no AI summary tokens, no full visual replay.
+  D7 — Never crash a coding tool, pause its workflows, require its API keys, or silently connect to a paid provider endpoint.
+  D8 — Lightweight and measurable: incremental read, source capability flags, adaptive polling, event batching, responsive virtualized frontend, 20-agent stress test.
+
+The app will be useful even when it is only tracking one Claude session; users shouldn't need eight subagents or a complex orchestration hierarchy to benefit. Multi-agent density is a major power-user mode, not a prerequisite.
+
+================================================================================
+30. SOURCE-LEVEL AUDIT: SEVEN UPSTREAM PROJECTS
+================================================================================
+Notation: "INSPECTED CODE" means the actual public source content was read. "DOCUMENTED" means a feature is described in the README/docs but was not exercised. "PROPOSAL" means our intended implementation, not an upstream guarantee. The exact blob SHA recorded beside each inspected file can aid later provenance tracking; before reusing, pin the repository COMMIT SHA and compare file-level diffs.
+
+A. ORBIT — https://github.com/xinnaider/orbit
+Repo branch at audit: master. GitHub's license metadata and LICENSE indicate MIT. Language/architecture: Rust/Tauri local desktop backend and Svelte frontend (INSPECTED repository tree). README documents Claude Code/Codex/OpenCode support, managed multi-session UI, subagents, token/cost/context status, Git worktrees, local HTTP/browser/tablet access and QR keys (DOCUMENTED). It also actively creates/stops agents and persists chats: our product should NOT inherit this active-control design.
+BEST IDEAS TO ADAPT:
+  • Explicit provider-neutral event -> presentational feed mapping. The file ui/lib/daemon-feed.ts classifies a source-normalized event vocabulary into 'render' or 'ignore'. A matching test enforces a deliberate decision for every event type, including tool, usage and control events. Implement an exhaustiveness test for our Event schema so new vendor events cannot be silently ignored. (INSPECTED CODE: blob d638824122693695152c415e9c735adc67edce69, test blob 9ad6305869bf8d7d30698c907b266710f8edd634.)
+  • agent tree and session/subagent grouping based on source metadata. See tauri/src/agent_tree.rs (INSPECTED CODE blob 76ba6dd64cc2ff001a440bdf736a4fef61d74e32). Be aware that its simplified JSONL existence/size liveness rule is not enough for our status classification; don't copy it uncritically.
+  • Git worktree status snapshots and change-triggered updates. See tauri/src/services/git_service.rs (INSPECTED CODE blob 0fb25b92f03a7a7a762b69ac14f1d11424e0f423). It illustrates a 5-second status poll; our implementation should coalesce and throttle when observing 8+ worktrees.
+  • Single local gateway/websocket and UI separation. See tauri/src/services/http_server.rs (INSPECTED CODE blob b1c36753b06c5a1a0e517fe67a5730fd1299a608).
+DO NOT TRANSPLANT: managed agent spawning, interactive chats, arbitrary stop/send endpoints, Tauri as a compulsory runtime, its stored conversation persistence defaults, or any unreviewed API-token authentication. In particular, its observed hash_api_key uses noncryptographic DefaultHasher: implement cryptographically safe token handling instead.
+USABILITY TAKEAWAY: make four panels customizable and allow grouping many subagents under one panel; render original worktree as secondary detail, not a new top-level tile for each branch.
+
+B. TOKENTELEMETRY — https://github.com/VasiHemanth/tokentelemetry
+Repo branch at audit: main; MIT metadata/LICENSE. Architecture is multi-part Python/FastAPI backend and Next.js frontend (INSPECTED tree / DOCUMENTED docs). Wide local log source coverage, token/cost analytics, plan limits, trace views, optional cache and history (DOCUMENTED). Feature richness exceeds our initial source coverage, but packaging two servers and many optional capabilities may be too heavy for the target.
+BEST IDEAS TO ADAPT:
+  • Source adapters for agent session telemetry; special focus on DeepSeek Harness separate from OpenCode. Test fixture backend/test_dsh_scan.py demonstrates native DSH files at ~/.dsh/sessions/<slug>/<id>/session.jsonl.zstd and models duplicated usage at assistant/chunk and assistant/message. (INSPECTED CODE blob 1637e0dab4e00833cb5c95e1d539bf9d663092f4.) Build a stream-capable zstd reader, deduplicate by turn/step identity, and verify installed Harness format before claiming native support.
+  • Optional DSH Cordis lifecycle plugin produces a thin JSONL sidecar from plugin state transitions, no prompts or model output. See integrations/dsh-lifecycle-plugin/README.md (INSPECTED CODE blob 5e6e15071e05ed70472fda61dde097d7ae161e55). We can learn from fail-open batching and explicit limitations; do not silently modify DSH profiles.
+  • Versioned parse cache under this app's data directory, keyed by source freshness, not embedded in an observed agent's directory. See backend/scan_cache.py (INSPECTED CODE blob 045f3b6f1470c98a613031c6f7fc29001c3ae13d).
+  • Tiered SQLite rollups, optional compressed transcripts, lazy DB initialization, WAL snapshots. See backend/history_store.py (INSPECTED CODE blob 4838f101742a1b1a710f0481c33e48370d60ed49). Our default content retention is SHORTER, by deliberate session purge; do not copy durable transcript retention.
+  • Vendor-secret-pattern redaction, with tests, see backend/redact.py (INSPECTED CODE blob ca2b9dbca00cfc56cd5c907201e8990509782efd). Redaction is defense in depth and never a guarantee. Metadata-only capture and path allowlists remain the first defense.
+  • Usage attribution tests. See backend/test_trace_usage_ownership.py (INSPECTED CODE blob d3740ff28f532c55010a64333e5615e8789972f5); preserve model/tool event identity and avoid row-level double counting.
+DO NOT TRANSPLANT: optional LLM summarizers, cloud-backup flows, default outbound anonymous product telemetry, automatic broad secret discovery, persistent full transcripts, heavyweight multi-runtime deployment. backend/telemetry.py (INSPECTED CODE blob 0f90e187a3f6b6ad3bd654da2770857376759450) explicitly defaults anonymous product telemetry ON; OUR APP MUST DEFAULT TO NO EXTERNAL TELEMETRY.
+
+C. OPENUSAGE — https://github.com/janekbaraniewski/openusage
+Repo branch: main; MIT metadata/LICENSE. Go-based local daemon and terminal usage dashboard, many providers and extensive provider/token/quotas work (INSPECTED tree, DOCUMENTED docs). Primary best practices are the collector and integration management rather than terminal UI.
+BEST IDEAS TO ADAPT:
+  • Adaptive poll scheduler: per-provider backoff tiers on unchanged snapshots, exponential cooldown after errors/rate limits, and Retry-After handling. See internal/daemon/poll_scheduler.go (INSPECTED CODE blob 18e1b187dbf41722ff275cd70d8b91c41041e6dc). Prevents a background app from needlessly polling idle sources.
+  • Install/uninstall official hooks/plugins with version detection, file backup, config-preserving patching and rollback. See internal/integrations/installer.go (INSPECTED CODE; exact upstream file to inspect before porting); documented at https://openusage.sh/docs/daemon/integrations/. Supported patterns include a Claude Code settings hook, a Codex notify hook and an OpenCode plugin. Our install must ask first, show exactly which files will be touched and preserve any user-managed hooks.
+  • Lightweight local hook ingestion: internal/daemon/hook_ingest.go (INSPECTED CODE blob 7189c712113f0e30e1d984143e9a9c8280d69f7c), a narrow source parser rather than full inference pipeline.
+  • Read-only incremental OpenCode SQLite polling with a safety overlap. internal/providers/opencode/telemetry_sqlite_incremental.go (INSPECTED CODE blob f0b3a8729c4cd86723a1449a415a275786594611) uses a two-minute overlap from stored time_updated watermark and deduplicates. This specifically addresses late-committing rows, database replacement and rollback.
+  • Source-provider attribution without requiring model/API keys simply to view local usage. Avoid a design that hides local events unless a provider billing account is also configured.
+DO NOT TRANSPLANT: broad API-account key management or external provider polling by default, terminal UI, permanent outbound calls, background services that exceed our monitoring scope, or blind modification of a user's tool configuration.
+
+D. AGENT DECK — https://github.com/NVitlam/agent-deck
+Repo branch: main; MIT metadata/LICENSE. IDE extension specializing in real-time session tree, subagents, event stats and read-only monitoring (DOCUMENTED). Strong correctness and privacy engineering exemplars.
+BEST IDEAS TO ADAPT:
+  • Incremental JSONL tailing by byte offset with handling for truncated/malformed/unfinished lines and quantitative diagnostics, with no writes to source files. src/parser/tailer.ts (INSPECTED CODE blob 53d16b09b1998b02f07c8fbe910ffea82825c81e). This is among the highest-value files to port into our passive log reader.
+  • Safe read-only OpenCode SQLite opening and fixed SELECT statements; no arbitrary caller-supplied SQL and no exposed DB handle. src/opencode/db.ts (INSPECTED CODE blob 48812d8312b5406b3838490f4666033c3c72760c). Match its safe handling of WAL and corrupt/absent databases in adapter tests.
+  • Explicit Codex filesystem exclusion list, audited by tests. src/codex/never-open.ts (INSPECTED CODE blob bad9a1ff66238c4b4d78838143a5ef4462297d7f). Our crawler must never open credentials, machine identifiers, sandbox secrets or unrelated sensitive stores; maintain denylist PLUS positive allowed paths.
+  • Presence-gated statistics: absent field -> unavailable, not 0. src/stats/context.ts (INSPECTED CODE blob 5603da71c99bdcfa26239c00e6405c672e5db678).
+  • Stall logic based on silence during an apparently running state, not raw wall-clock duration. src/stats/stalls.ts (INSPECTED CODE blob 8beaf8ff898041708bcb69d3e31d131da083ffde); use source heartbeat evidence where available.
+DO NOT TRANSPLANT: VS Code editor dependency or sidebar as primary surface; its long-term on-disk weekly JSONL storage defaults where they conflict with manually deleted work sessions. Its public API can be an optional later bridge for users already running the extension, not a mandatory dependency.
+
+E. CLIDECK — https://github.com/rustykuntz/clideck
+Repo branch: main; MIT metadata/LICENSE. Browser workspace for live coding terminals, projects and agent sessions (DOCUMENTED). The project is deliberately an interactive agent manager rather than our passive companion.
+BEST IDEAS TO ADAPT:
+  • Simple project/session grouping and glanceable live statuses/unread needs-attention indicators.
+  • Hook-transport patterns: src/claude-hook.js (INSPECTED CODE blob 5655da270eac1c9701be027126c1e9b608dcd0fc) forwards the event payload to a local listener; src/codex-hook.js (INSPECTED CODE blob 78f32c8ecca8120456e5dc330a56a5eb601200c9) caps stdin payload and uses a short timeout. Our hook must have hard payload/time limits and fail open.
+  • Small plugin contract and message validation; see src/plugin-contract.js (INSPECTED CODE blob b42dd2437e52932bfc97b43d03e3973b5721ce9f). Its documented PLUGIN-SDK.md (INSPECTED CODE blob 55d575598097f740d8d62561b06883ff1cf01d8b) demonstrates manifest validation/versioning. Our plugin interface should be telemetry ONLY, with explicit capability declaration and no arbitrary code execution by default.
+  • Conversation search preserving scroll position and user-selected detail; useful for our compact on-demand Chat Inspector.
+DO NOT TRANSPLANT: pseudo-terminal management, terminal playback, prompt sending, Autopilot task orchestration, controls to stop user processes, always-persistent chats or remote control beyond LAN; they enlarge the attack surface and defeat the companion-display goal.
+
+F. AGENTTELEMETRY — https://github.com/uttamdeb/agent-telemetry
+Repo branch: main; MIT metadata/LICENSE. Python standard-library local analytics and browser UI with vendored Chart.js, plus optional desktop installers and paid separate extension service (DOCUMENTED). Pro offering and team features are outside our scope.
+BEST IDEAS TO ADAPT:
+  • Minimal-dependency incremental log parsing: parser.py (INSPECTED CODE blob daf0b37d5497b4537adfde517f56ff5b0dc153ec) reads JSONL by byte offsets, guards compressed Codex suffixes and handles cross-platform paths and changed SQLite stores.
+  • Bounded, privacy-safe on-demand event timeline: session_timeline.py (INSPECTED CODE blob d002b8f3233341c571f27774a92ef9a95e060fe3). Useful for our expandable timeline and agent drilldowns; avoid wholesale historical transcript persistence.
+  • Retention correctness tests: tests/test_retention.py (INSPECTED CODE blob 19e4835df11540747992338dc2ca2f3845332740) verify durable usage aggregates do not inadvertently disappear when agent log content is rewritten/deleted. Our analogous tests must additionally ensure that intentionally PURGED session content never silently reappears after a restart or rescan.
+  • Local server inventory with bounded command timeouts and process identity: local_servers.py (INSPECTED CODE blob f693bf3fdc3288111107a65c5afd4f5f9a04bdc7). Favor safe discovery with explicit user confirmation before connections.
+DO NOT TRANSPLANT: vendor accounts, paid Pro dependencies, persistent conversation access from outside home, zero-dependency Python requirement if it compromises the preferred TypeScript app, or broad always-on processes that are unnecessary for our core feature set.
+
+G. AGENTHUD — https://github.com/neochoon/agenthud
+Repo branch: main; README states MIT. Node-based TUI monitor, with session discovery, OpenCode read-only SQLite, multi-session subagents and NDJSON follow commands (DOCUMENTED and INSPECTED). Node 22+ for native SQLite OpenCode support; earlier versions degrade gracefully.
+BEST IDEAS TO ADAPT:
+  • Merge per-node event deltas and state transitions into a single chronological feed, including lifecycle spawn/stop events, without mixing up sessions. src/data/followStream.ts (INSPECTED CODE blob 3f2da60eae7b78c77831cada8fa6eecdfee13601). Its logic uses a per-node emittedCount cursor and tests ordering across sessions; we should refine this to source event IDs, stable sequence and incremental tailing for performance.
+  • Discovery tree with project->session->subagent hierarchy and per-scope attribution. src/data/followRunner.ts (INSPECTED CODE blob cf00f657c03ea3780ea4177111528840746a7a22). 'follow --json' NDJSON output can be evaluated as an OPTIONAL fallback adapter, but does require running the external agenthud process.
+  • Read-only native OpenCode provider and synthetic session identity prefix: src/data/providers/opencode.ts (INSPECTED CODE blob 634cd40d52dc9f4e856c8f76f0580fcd02199309); protect against runtime incompatibilities.
+DO NOT TRANSPLANT: LLM-generated daily digest (adds tokens), full TUI, broad repeated full-history parse per refresh (if profiling shows unnecessary load), or conflating a reconstructed event order with a globally provable order.
+
+PRACTICAL REUSE RANKING:
+  Tier A — inspect/port small, auditable patterns early: Agent Deck tailer and readonly SQLite; OpenUsage incremental OpenCode + adaptive polling and reversible hook config; AgentHUD pure event-diff logic; TokenTelemetry DSH fixture/dedup rules.
+  Tier B — adapt after basic backend works: Orbit provider-neutral event classification and worktree concepts; TokenTelemetry price/cache/history; AgentTelemetry bounded timeline and cross-OS parser; CliDeck plugin manifest/hook ergonomics.
+  Tier C — inspiration only / exclude: complete desktops, agent launch and orchestration, code editing/commit actions, full transcript archives, account management, cloud telemetry, LLM summaries.
+
+================================================================================
+31. REQUIRED MODULE AND FILE REUSE MAP FOR THE IMPLEMENTING CODING AGENT
+================================================================================
+Do not simply browse the seven READMEs then recreate every parser from memory. In the project repository, create docs/upstream-reuse-matrix.md with the following working mapping, verifying current pinned upstream COMMIT hashes first:
+
+OUR MODULE                                  MOST RELEVANT UPSTREAM REFERENCE
+server/adapters/shared/incremental-jsonl    Agent Deck src/parser/tailer.ts; AgentTelemetry parser.py
+server/adapters/shared/sqlite-readonly       Agent Deck src/opencode/db.ts; AgentHUD src/data/providers/opencode.ts
+server/adapters/opencode                    OpenUsage internal/providers/opencode/telemetry_sqlite_incremental.go
+server/adapters/claude                      Agent Deck src/parser/tailer.ts, src/watch/watcher.ts; OpenUsage hook templates
+server/adapters/codex                       Agent Deck src/codex/parse.ts + never-open.ts; AgentHUD src/data/providers/codex.ts
+server/adapters/deepseek-harness            TokenTelemetry backend/test_dsh_scan.py + integrations/dsh-lifecycle-plugin/
+server/discovery                            AgentTelemetry parser.py, local_servers.py; OpenUsage internal/providers/* local paths
+server/event-normalization                  Orbit ui/lib/daemon-feed.ts; AgentHUD src/data/followStream.ts
+server/hook-installer                       OpenUsage internal/integrations/installer.go + docs tool integrations
+server/poll-scheduler                       OpenUsage internal/daemon/poll_scheduler.go
+server/privacy/redaction                    TokenTelemetry backend/redact.py; Agent Deck src/codex/never-open.ts
+server/usage-normalization                  TokenTelemetry backend/test_trace_usage_ownership.py; Agent Deck src/stats/context.ts
+server/storage/summary                      TokenTelemetry backend/history_store.py; AgentTelemetry tests/test_retention.py
+server/history/timeline                     AgentTelemetry session_timeline.py; AgentHUD followStream.ts
+server/git/                                 Orbit tauri/src/services/git_service.rs plus ordinary local git plumbing
+server/health/                              Agent Deck src/stats/stalls.ts
+server/plugins/                             CliDeck PLUGIN-SDK.md and src/plugin-contract.js; OpenUsage integration definitions
+ui/overview/                                Original generated visual reference screenshots; NOT upstream app code
+ui/agent-details/                           Original generated visual reference screenshots; Orbit UI conceptual interaction
+ui/timeline/                                Original generated visual reference screenshots; AgentTelemetry timeline concept
+ui/settings/                                Original generated visual reference screenshots; OpenUsage reversible setup UX
+
+For every candidate port:
+  1. Read the file and its tests; compare against the currently installed source format.
+  2. Capture upstream repo, exact commit SHA, file path, license, copyright holder and modification notes.
+  3. Preserve attribution/license notices for copied code, including all required MIT conditions; maintain third-party notices file.
+  4. Port the SMALLEST unit possible; conform it to OUR normalized schema; do not import a competing full application or unneeded dependencies.
+  5. Add fixtures from allowed synthetic examples; don't redistribute users' transcript data or private source code.
+  6. Run behavior tests and performance benchmarks before and after adaptation.
+  7. Periodically recheck upstream updates and security fixes; do not automatically sync unaudited upstream code into releases.
+
+Inability to fetch an upstream source should not block app development. Implement a small independent module based on the documented data contract and tests. Never pretend source was inspected when it was not.
+
+================================================================================
+32. ENGINEERING DESIGN: NORMALIZED COLLECTOR, PROVENANCE, DEDUP AND LOW OVERHEAD
+================================================================================
+Full vendor log material must not be held in the metric store. Normalize events into a narrow envelope, with a separate opt-in temporary content channel. Example contract (illustrative, not vendor output):
+
+{
+  "schemaVersion": 1,
+  "eventId": "provider:session:source_event_id",
+  "source": {"tool": "opencode", "adapterVersion": "1.0", "sourceVersion": "unknown", "method": "read_only_sqlite", "quality": "observed"},
+  "scope": {"workSessionId": "ws_...", "projectId": "pr_...", "sessionId": "s_...", "agentId": "a_...", "parentAgentId": null, "taskId": null, "worktreeId": null},
+  "time": {"sourceTimeUnixMs": 0, "ingestTimeUnixMs": 0, "hostSequence": 1},
+  "kind": "usage.updated",
+  "payload": {"usageMode": "cumulative|delta|snapshot", "inputTokens": null, "outputTokens": null, "cacheReadTokens": null, "cacheWriteTokens": null, "reasoningTokens": null},
+  "provenance": {"exactness": "reported|derived|estimated|unavailable", "confidence": "high", "warning": null},
+  "redaction": {"contentCaptured": false}
+}
+
+Requirements:
+  * eventId is stable across rescan; if source has no stable ID derive a deterministic fingerprint from source identity + session + stable ordinal/content hash, not from ingest time alone.
+  * sourceTime vs ingestTime vs hostSequence must remain distinct. Sort visible activity primarily by trusted source timestamp, with tie-breakers and a warning about cross-process clock ambiguity. On reconnect use hostSequence to provide a deterministic catch-up order.
+  * Maintain source cursor offset/DB watermark and per-WorkSession origin boundary; source events present before reset may NOT be ingested into the new session.
+  * Dedup across hook + log path, chunk + message summary, cumulative + delta, parent + child aggregates. Reconciliation should identify duplicate semantic events even where IDs differ.
+  * Use UNKNOWN status rather than guessing idle/done when source process liveness or event delivery cannot be confirmed. Always show last observed timestamp.
+  * Bound queues, streams, per-panel sample arrays, SQLite event history, import size, decompression size, and chat content size. For bursts or duplicate updates coalesce safely but do not lose failures or lifecycle events silently.
+  * One adapter failure should generate a health event; no uncaught exception should crash the dashboard or an observed coding tool.
+  * Price metrics must separate provider billed token type (input/output/cached), API vs subscription usage and source version. Don't invent subscription marginal costs or remaining quota.
+  * Formulas: tokens-per-second = actual output token delta / actual observation interval only when data is sufficiently granular, otherwise show per-turn effective throughput or 'unavailable'. Cache hit ratio only if numerator and denominator are both known and compatible.
+
+Update strategy: host receives source events as they arrive; tiny state/counter messages may flush every 250–500ms; live plot points aggregate at ~1Hz; git polls at a stable 5s or on verified file events with debounce; idle provider/adapters back off automatically. No 60Hz WebSocket streaming. Browser pauses non-visible charts and resumes from latest snapshot on visibility change.
+
+================================================================================
+33. INSTALLATION, INTEGRATION WIZARD AND READ-ONLY GUARANTEES
+================================================================================
+Public UX must be simple despite legitimate underlying complexity:
+  Step 1 — Install host from signed/verified platform release (Windows first). No Python/Node runtime manually required for normal use; bundle what is needed.
+  Step 2 — Host scans permitted known coding-tool paths. It lists "Found Claude Code / Codex / OpenCode" or "Could not detect" with last-seen source and permissions. Users may manually add any adapter source.
+  Step 3 — A safe baseline read-only connection starts automatically when sources are readable. Optional hooks offer a clear before/after diff and [Enable] button; do not silently edit config files.
+  Step 4 — User explicitly enables 'Allow LAN dashboard'. Show local address, QR invitation, a pairing confirmation screen on host; bind only selected interface and firewall allowlist if practical.
+  Step 5 — On the Android tablet, open the address/scan QR. Full responsive browser experience is the baseline; a home-screen shortcut is helpful. Claim installable PWA only when HTTPS/security constraints are actually satisfied. No requirement to buy an app or register with a vendor.
+  Step 6 — Onboarding assigns detected sessions to up to four visible panels; allow simple templates (Solo / Multiple tools / Parallel swarm), hide data layers the user doesn't need.
+  Step 7 — Confirm metrics work from actual local source and highlight unsupported fields with '?' badges. Provide a diagnostic page to identify why a source is not updating.
+
+Every user-authorized hook/plugin install and uninstall must be idempotent, preserve existing config, back up before modification, handle JSONC and TOML safely, and have a tested rollback path. Never overwrite a prior hook from another project. Fail-open hooks must finish quickly without delaying agent inference; cap stdin bytes and local delivery time.
+
+Security and deletion are not 'later polish'. Write tests before public release: no credential reads, no accidental LAN ports, no external telemetry requests, no unrestricted source path scanning, paired-origin checks, no retained sensitive browser caches, and no resurrection of data after 'Done working for today'.
+
+================================================================================
+34. TEST SCENARIOS LEARNED FROM UPSTREAM EDGE CASES
+================================================================================
+T1: Claude JSONL grows by one incomplete line. Emit only complete lines, then process the completed line once; no crash.
+T2: Claude/Codex transcript rotates or truncates. Detect inode/size changes, reseed offset safely without duplicating usage.
+T3: Codex credential file placed beside session JSONL. A denylist+allowlist guard prevents any read attempt; test via filesystem spy.
+T4: OpenCode hot SQLite WAL. Read-only snapshot reflects committed data without writes; absent/corrupt DB becomes degraded capability.
+T5: OpenCode row commits after prior time_updated watermark. Overlap and dedup capture it exactly once.
+T6: DeepSeek Harness compressed session contains usage in assistant/chunk and assistant/message. Aggregate only one true step total.
+T7: Child worker usage also appears in parent-side summaries. Avoid double-counting in a project rollup.
+T8: A long tool call emits periodic heartbeats. Do not call it stalled; an agent with a known running state and no output for threshold can be flagged as 'possibly stalled'.
+T9: 8 worktrees update rapidly. Coalesce git status checks, avoid per-agent full tree scans, keep UI fluid.
+T10: Another app already installed Claude hooks. Hook installation merges config correctly; uninstall preserves sibling hooks and original file formatting where feasible.
+T11: Tablet sleeps for ten minutes. Host catches up; client dedups. If cursor gap cannot be filled, show partial-history marker, not fictional continuity.
+T12: User ends monitoring session while 20 agents emit events. Atomically close the old WorkSession, clear temporary content and ignore late-arriving old events.
+T13: After reset, source logs still contain prior prompts. They must NOT be imported back into the empty new monitoring session.
+T14: One paired tablet was offline during reset. Revoke credentials and remove retained server content, warn that an offline browser's preexisting plaintext cannot be remotely guaranteed deleted until it reconnects or closes.
+T15: 20 agents sustain 100 event updates/second, with 8 OpenCode workers and 4 provider adapters. Verify CPU/RAM, browser frame pacing, queue boundedness, chart throttling, status accuracy, and local network traffic.
+T16: Network disconnected, host agent crashed or data denied. Display clearly stale or unavailable data rather than green 'working'.
+T17: Source changes timezone/format/provider/model fields. Maintain versioned fixtures and degrade gracefully.
+T18: Default app launched on fresh computer. Verify no outbound network requests for analytics, update checks or model calls. Verify no prompt contents saved durably without opt-in.
+T19: Android portrait and landscape, small phone view and desktop: inspect six key screens, tap targets, charts, scrolling and high contrast/reduced-motion behavior.
+T20: Multiple agents in independent projects or worktrees, no supervisor hierarchy: overview and timeline still work without a fabricated task graph.
+
+================================================================================
+35. UPSTREAM LICENSE, ATTRIBUTION AND SUPPLY-CHAIN POLICY
+================================================================================
+The seven referenced GitHub projects displayed MIT licensing in repository metadata and/or their own README/LICENSE as of 2026-11-24:
+  xinnaider/orbit (MIT); VasiHemanth/tokentelemetry (MIT); janekbaraniewski/openusage (MIT); NVitlam/agent-deck (MIT); rustykuntz/clideck (MIT); uttamdeb/agent-telemetry (MIT); neochoon/agenthud (README MIT).
+This is not legal advice and it does not assert that every bundled asset, font, icon or transitive dependency in those projects shares that license. Review the exact LICENSE, vendored third-party notices and assets before copying.
+
+COPYING CODE: MIT permits copying/modifying/distributing code, including in an open-source project, provided required copyright and permission notices are included. Maintain THIRD_PARTY_NOTICES.md with each reused component/file, upstream URL, pinned commit, original copyright attribution, license text, local modifications and test evidence. NEVER remove license headers. Use original app logos/branding only if separately permitted: trademarks and screenshots have different issues from source license.
+
+REFERENCE ONLY: Architectural ideas, algorithms and test strategies can inspire independent code without bulk copying; record useful links and avoid importing unused dependencies or code not reviewed by the developer. Prefer this where source is in a different language (Rust/Go/Python) and only a small pattern is needed.
+
+DEPENDENCY LOCKING: lockfile, reproducible CI build, source/commit pinning, license scanner, dependency vulnerability scanning, optional SBOM, signed/checksummed releases, and a repeatable setup/uninstall process. Do not run `curl | sh` automatically inside the application. No unaudited third-party plugin auto-installation.
+
+README positioning should credit upstream inspiration honestly; do not disparage existing authors. Clearly state which capabilities are implementation-complete and tested vs scheduled, especially DeepSeek Harness and tablet HTTPS/PWA.
+
+================================================================================
+36. FINAL IMPLEMENTATION INSTRUCTIONS — UPDATED FOR CLAUDE CODE / CODEX
+================================================================================
+This V2 document supersedes V1 only in the sense that it adds researched implementation guidance and stronger performance/privacy/differentiation constraints; it DOES NOT erase any previously accepted feature unless this document explicitly marks it future/out of scope. The user's agreed priority remains: free open-source, solo-dev, easy to install, fast, lightweight, visually beautiful, portrait/landscape, universal, local, read-only, no extra AI-token usage, short-lived chats, manual 'Done working for today' reset.
+
+CODING AGENT: DO THIS BEFORE ANY SCaffolding:
+  A. Inspect the project directory and look for existing work. Read the ENTIRE product specification AND the upstream audit.
+  B. Fetch or inspect the exact upstream code files listed in Sections 30–31. Pin repo commit SHA and verify MIT notices/licenses. Explicitly rank reuse as Port / Reference / Skip. Summarize major assumptions and updated compatibility risks.
+  C. Review provided six mockup images if available; implement the visual language in actual responsive components. Present an early fully working fake-data prototype before deep multi-provider integrations.
+  D. Create architecture contracts, small milestone tasks, test fixtures, and a current truth table: every metric labeled Observed / Derived / Estimated / Not Available. Do not claim that all telemetry fields are universally exposed.
+  E. Implement the thin host, source collectors and read-only stream, and stress-test prior to importing complex third-party features. Add hook integrations only with tested reversible installation.
+  F. Guarantee safe pairing, no outbound product telemetry, safe storage/deletion, token-free passive monitoring, and non-interference with the underlying coding tools.
+  G. Deliver runnable binaries, actual screenshots on tablet viewports, benchmark results, test coverage, a working setup guide and license notices. Report what IS and IS NOT implemented after each milestone.
+
+PRODUCT SUCCESS MEANS: user installs host; opens on an older Android tablet via LAN; sees a remarkable, very responsive, visual overview of their active Claude/Codex/OpenCode sessions with subagents and metrics where known; taps into timeline/events/chats when necessary; receives useful alerts; and can end a work session with a clear and correctly enforced reset. That outcome is more important than matching the longest feature list of a competing project.
+
+REFERENCE REPOSITORIES / DOCS (verified 2026-11-24):
+  https://github.com/xinnaider/orbit
+  https://github.com/VasiHemanth/tokentelemetry
+  https://tokentelemetry.com/docs/
+  https://github.com/janekbaraniewski/openusage
+  https://openusage.sh/docs/daemon/integrations/
+  https://github.com/NVitlam/agent-deck
+  https://agent-deck.app/
+  https://github.com/rustykuntz/clideck
+  https://clideck.dev/
+  https://github.com/uttamdeb/agent-telemetry
+  https://github.com/neochoon/agenthud
+  https://github.com/neochoon/agenthud/blob/main/FEATURES.md
+
+END OF RESEARCH-INTEGRATED V2 SPECIFICATION
+
