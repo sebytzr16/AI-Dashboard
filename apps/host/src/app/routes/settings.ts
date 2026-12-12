@@ -16,8 +16,8 @@ export interface SettingsRouteOptions {
   startupNetworkSettings?: Pick<DashboardSettings, 'lanEnabled' | 'lanInterface' | 'port'>;
   /** Live socket truth; absent in route-only tests. */
   listeners?: () => readonly ListenerStatus[];
-  /** Cached read-only Windows network categories. */
-  networkProfiles?: () => Promise<readonly NetworkProfile[]>;
+  /** Cached read-only Windows network categories; undefined when unsupported. */
+  networkProfiles?: () => Promise<readonly NetworkProfile[] | undefined>;
 }
 
 const DEVICE_PREFERENCES = new Set([

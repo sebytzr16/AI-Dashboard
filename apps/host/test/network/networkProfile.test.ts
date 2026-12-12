@@ -2,7 +2,8 @@ import { platform } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  normalizeNetworkCategory, parseNetworkProfiles, PROFILE_TIMEOUT_MS, readNetworkProfiles, resetNetworkProfileCache,
+  normalizeNetworkCategory, parseNetworkProfiles, PROFILE_COMMAND, PROFILE_TIMEOUT_MS, readNetworkProfiles,
+  resetNetworkProfileCache,
 } from '../../src/network/networkProfile.js';
 
 const { execFileMock } = vi.hoisted(() => ({ execFileMock: vi.fn() }));
@@ -35,6 +36,17 @@ afterEach(() => {
 });
 
 describe('parseNetworkProfiles', () => {
+  it('forces UTF-8 console output before the alias query', () => {
+    expect(PROFILE_COMMAND).toMatch(/\[Console\]::OutputEncoding\s*=\s*\[System\.Text\.UTF8Encoding\]/);
+    expect(PROFILE_COMMAND.indexOf('OutputEncoding'))
+      .toBeLessThan(PROFILE_COMMAND.indexOf('Get-NetConnectionProfile'));
+  });
+
+  it('round-trips a non-ASCII interface alias', () => {
+    expect(parseNetworkProfiles(json([{ InterfaceAlias: 'Café Wi-Fi', NetworkCategory: 'Private' }])))
+      .toEqual([{ interfaceAlias: 'Café Wi-Fi', category: 'Private' }]);
+  });
+
   it('parses an array with numeric enum values', () => {
     expect(parseNetworkProfiles(json([
       { InterfaceAlias: 'Wi-Fi', NetworkCategory: 0 },
@@ -72,9 +84,9 @@ describe('parseNetworkProfiles', () => {
 });
 
 describe('readNetworkProfiles', () => {
-  it('returns [] off Windows without running a child process', async () => {
+  it('returns undefined off Windows without running a child process', async () => {
     vi.mocked(platform).mockReturnValue('darwin');
-    await expect(readNetworkProfiles()).resolves.toEqual([]);
+    await expect(readNetworkProfiles()).resolves.toBeUndefined();
     expect(execFileMock).not.toHaveBeenCalled();
   });
 

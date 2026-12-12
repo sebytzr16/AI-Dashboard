@@ -233,12 +233,20 @@ export class SettingsService {
           next.lanInterface = name;
           next.lanLastAddress = requested;
         } else {
-          next.lanLastAddress = addressForInterface(requested, interfaces) ?? next.lanLastAddress;
+          // A new adapter identity must never inherit the previous adapter's last
+          // address; only a verified address for this choice is retained.
+          const resolved = addressForInterface(requested, interfaces);
+          next.lanLastAddress = resolved ?? (requested === previous.lanInterface ? next.lanLastAddress : null);
         }
       } else if (changesLanChoice) {
-        next.lanLastAddress = next.lanInterface === null
-          ? automaticLanAddress ?? next.lanLastAddress
-          : addressForInterface(next.lanInterface, interfaces) ?? next.lanLastAddress;
+        if (next.lanInterface === null) {
+          next.lanLastAddress = automaticLanAddress ??
+            (previous.lanInterface === null ? next.lanLastAddress : null);
+        } else {
+          const resolved = addressForInterface(next.lanInterface, interfaces);
+          next.lanLastAddress = resolved ??
+            (next.lanInterface === previous.lanInterface ? next.lanLastAddress : null);
+        }
       }
       if (next.lanEnabled && changesLanChoice) {
         // The LAN listener binds IPv4 only, so an IPv6-only interface is unavailable.

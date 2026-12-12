@@ -1,3 +1,4 @@
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { DashboardSettings, NetworkProfile } from '@aidash/contracts';
 import { DEFAULT_SCENARIO, listScenarios } from '../mock/MockSource.js';
 import type { MockScenario } from '../mock/MockSource.js';
@@ -35,9 +36,11 @@ export interface AppConfig {
   /** Silence before a known-running agent is flagged as possibly stalled. */
   stallMs?: number;
   /** Read-only Windows network categories surfaced to the Settings screen. */
-  networkProfiles?: () => Promise<readonly NetworkProfile[]>;
+  networkProfiles?: () => Promise<readonly NetworkProfile[] | undefined>;
   /** Startup warnings from environment and settings validation; empty when omitted. */
   configWarnings?: readonly string[];
+  /** Test seam for the LAN socket; production uses node:http createServer. */
+  createLanListener?: (handler: (request: IncomingMessage, response: ServerResponse) => void) => Server;
 }
 
 /** Env value wins only for the exact literal `demo`; everything else is live. */

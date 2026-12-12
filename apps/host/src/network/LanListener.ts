@@ -6,9 +6,9 @@ import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { LanListenerState, ListenerStatus } from '@aidash/contracts';
 import {
-  interfaceNameForAddress, ipv4AddressForInterface, listLanInterfaces, sortLanInterfacesForPicker,
+  interfaceNameForAddress, ipv4AddressForInterface, lanInterfaceSnapshot, sortLanInterfacesForPicker,
 } from '../settings/LanInterfaces.js';
-import type { LanInterface } from '../settings/LanInterfaces.js';
+import type { LanInterface, LanInterfaceSnapshot } from '../settings/LanInterfaces.js';
 import type { TabletTlsMaterial } from '../tls/TabletTls.js';
 
 export interface LanListenerTarget {
@@ -79,6 +79,10 @@ export class LanListener {
   private watchInterface: string | null = null;
   /** Last IPv4 enumeration result for the watched interface. */
   private observedAddress: string | null = null;
+  /** Last observation whose write succeeded; a failed write is retried on the next tick. */
+  private persistedAddress: string | null = null;
+  /** Observation currently being written, so ticks coalesce onto the latest address. */
+  private pendingAddress: string | null = null;
   private error: string | null = null;
   private lastAddressChange: string | null = null;
   private closing = false;
@@ -111,6 +115,9 @@ export class LanListener {
   start(port: number, target: LanListenerTarget): Promise<void> {
     this.closing = false;
     this.stopWatch();
+    // A startup candidate is not a live address: clear it before the socket binds
+    // so capabilities and pairing never advertise an unbound interface.
+    this.setState('off', null, null);
     return this.enqueue(async () => {
       await this.closeServer();
       this.port = port;
@@ -121,15 +128,17 @@ export class LanListener {
       this.boundAddress = null;
       this.appliedInterface = null;
       this.observedAddress = null;
+      this.persistedAddress = null;
+      this.pendingAddress = null;
       this.watchInterface = target.watchInterface ?? target.savedInterface;
       if (!target.enabled) {
         this.setState('off', null, null);
         return;
       }
       if (this.closing) return;
-      let interfaces: readonly LanInterface[];
+      let snapshot: LanInterfaceSnapshot;
       try {
-        interfaces = listLanInterfaces();
+        snapshot = lanInterfaceSnapshot();
       } catch (error) {
         // A transient enumeration failure is recoverable; the watcher retries.
         console.warn('LAN interface discovery failed:', error instanceof Error ? error.message : 'unknown error');
@@ -139,7 +148,7 @@ export class LanListener {
       }
       // Resolve from the fresh enumeration; the startup address only prefers one of
       // the watched interface's own records, so a moved address cannot be bound here.
-      const resolved = this.resolveWatched(interfaces, target.address);
+      const resolved = this.resolveWatched(snapshot.interfaces, snapshot.names, target.address);
       const initial = resolved.address;
       this.attemptAddress = initial;
       this.observedAddress = initial;
@@ -158,6 +167,8 @@ export class LanListener {
       this.port = null;
       this.lastAddressChange = null;
       this.observedAddress = null;
+      this.persistedAddress = null;
+      this.pendingAddress = null;
       this.watchInterface = null;
       this.attemptAddress = null;
       this.setState('off', null, null);
@@ -183,6 +194,7 @@ export class LanListener {
    */
   private resolveWatched(
     interfaces: readonly LanInterface[],
+    presentNames: ReadonlySet<string>,
     preferred: string | null = null,
   ): { name: string | null; address: string | null } {
     const target = this.target;
@@ -205,7 +217,9 @@ export class LanListener {
       return { name, address: ipv4AddressForInterface(name, interfaces, preferred ?? saved) };
     }
     let name = saved ?? this.watchInterface;
-    if (name !== null && saved === null && !interfaces.some((entry) => entry.name === name)) {
+    // Adapter presence comes from the raw OS keys: an interface that temporarily
+    // lost its address must stay selected instead of moving Automatic to another.
+    if (name !== null && saved === null && !presentNames.has(name)) {
       name = null;
     }
     if (name === null) name = automaticInterface(interfaces)?.name ?? null;
@@ -239,25 +253,40 @@ export class LanListener {
       server.on('connection', (socket: Socket) => this.track(socket));
 
       let settled = false;
+      let releasing = false;
       const finish = (bound: boolean): void => {
         if (settled) return;
         settled = true;
         resolve(bound);
       };
+      // A canceled or failed server stays owned until its close callback completes,
+      // so a queued stop never reports completion while the socket is still closing.
+      const closeOwned = (): void => {
+        if (releasing || settled) return;
+        releasing = true;
+        this.server = server;
+        // Ownership lasts until the close callback completes. A rejected close must
+        // still settle this bind so the serialized queue never stays occupied.
+        void this.closeServer().then(
+          () => finish(false),
+          (error: unknown) => {
+            console.warn('LAN listener close failed:', error instanceof Error ? error.message : 'unknown error');
+            finish(false);
+          },
+        );
+      };
       const fail = (error: NodeJS.ErrnoException): void => {
-        if (settled) return;
+        if (settled || releasing) return;
         server.off('listening', onListening);
-        server.close(() => undefined);
         this.setState('failed', address, error.code ?? 'EUNKNOWN');
-        finish(false);
+        closeOwned();
       };
       const onListening = (): void => {
         if (settled) return;
         server.off('error', fail);
         // A bind cancelled by shutdown must never publish a live socket.
         if (this.closing) {
-          server.close(() => undefined);
-          finish(false);
+          closeOwned();
           return;
         }
         this.server = server;
@@ -335,15 +364,21 @@ export class LanListener {
   private async reconcile(): Promise<void> {
     const target = this.target;
     if (this.closing || target === null || !target.enabled) return;
-    let interfaces: readonly LanInterface[];
+    let snapshot: LanInterfaceSnapshot;
     try {
-      interfaces = listLanInterfaces();
+      // The watcher only needs raw OS enumeration; sysfs virtual classification is
+      // reserved for startup and the picker, not the 10 s tick.
+      snapshot = lanInterfaceSnapshot({ classifyVirtual: false });
     } catch (error) {
       // Network enumeration is best effort; the next tick retries.
       console.warn('LAN interface discovery failed:', error instanceof Error ? error.message : 'unknown error');
       return;
     }
-    const resolved = this.resolveWatched(interfaces);
+    const resolved = this.resolveWatched(
+      snapshot.interfaces,
+      snapshot.names,
+      this.boundAddress ?? this.observedAddress,
+    );
     this.observe(resolved.name, resolved.address);
     // Retry a failed bind on every tick, including the same address.
     if (this.state === 'listening' && resolved.address !== null && this.boundAddress === resolved.address) {
@@ -361,28 +396,46 @@ export class LanListener {
         return;
       }
     }
-    // Stop advertising the old address before the socket closes.
-    this.setState('failed', resolved.address, null);
+    // Keep advertising the old binding until its socket actually closes; the
+    // unbound gap is off, never a failure that has not happened yet.
+    const wasListening = this.state === 'listening';
     await this.closeServer();
+    if (this.closing) return;
+    if (wasListening) this.setState('off', null, null);
     await this.applyAddress(resolved.address);
   }
 
   private observe(name: string | null, address: string | null): void {
-    if (address === this.observedAddress) return;
-    this.observedAddress = address;
-    this.lastAddressChange = new Date(this.now()).toISOString();
-    if (address !== null) this.notifyObserved(name, address);
+    if (address !== this.observedAddress) {
+      this.observedAddress = address;
+      this.lastAddressChange = new Date(this.now()).toISOString();
+    }
+    // Persist until the newest observation is the one already saved; a transient
+    // write failure is retried on the next tick instead of being marked handled.
+    if (address !== null && address !== this.persistedAddress && address !== this.pendingAddress) {
+      this.notifyObserved(name, address);
+    }
   }
 
   private notifyObserved(name: string | null, address: string): void {
     if (name === null) return;
+    this.pendingAddress = address;
+    const settle = (saved: boolean): void => {
+      if (this.pendingAddress === address) this.pendingAddress = null;
+      if (saved && address === this.observedAddress) this.persistedAddress = address;
+    };
     const report = (error: unknown): void => {
+      settle(false);
       console.warn('LAN address observation could not be saved:',
         error instanceof Error ? error.message : 'unknown error');
     };
     try {
       const result = this.options.onAddressObserved?.(name, address);
-      if (result !== undefined) void Promise.resolve(result).catch(report);
+      if (result === undefined) {
+        settle(true);
+        return;
+      }
+      void Promise.resolve(result).then(() => settle(true), report);
     } catch (error) {
       report(error);
     }

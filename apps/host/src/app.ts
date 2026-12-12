@@ -131,9 +131,10 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   let currentSettings: DashboardSettings = startupSettings;
   const port = config.port ?? currentSettings.port ?? DEFAULT_PORT;
   const lanTarget = await resolveLanTarget(currentSettings, config.bindAddress);
-  // Kept in sync with the listener so Host validation and pairing URLs follow
-  // an automatic rebind. The startup target is also the pre-listen answer.
-  let currentLanAddress = lanTarget.address;
+  // Only a confirmed listening socket may advertise a LAN address: `onStatus` is the
+  // sole writer. The startup target is never seeded here, so an address that has not
+  // bound yet cannot reach capabilities, Host validation or pairing URLs.
+  let currentLanAddress: string | null = null;
   const tls = new TabletTls(config.dataDir);
   if (startupSettings.lanEnabled && lanTarget.address === null) {
     console.warn('LAN access is enabled, but no LAN listener address resolved at startup. Restart the host with an available LAN interface.');
@@ -142,9 +143,11 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     dispatchRequest: (request, response) => app.server.emit('request', request, response),
     dispatchUpgrade: (request, socket, head) => app.server.emit('upgrade', request, socket, head),
     tlsMaterial: (address) => tls.materialFor(address),
+    ...(config.createLanListener === undefined ? {} : { createListener: config.createLanListener }),
     onStatus: (status) => {
-      if (status.state === 'listening') currentLanAddress = status.address;
-      else if (status.state === 'failed') currentLanAddress = null;
+      // Only a confirmed listening socket may advertise a LAN address; a startup
+      // candidate or a closed binding is never treated as a live address.
+      currentLanAddress = status.state === 'listening' ? status.address : null;
     },
     onAddressObserved: (interfaceName, address) => settingsService.recordLanAddress(interfaceName, address),
     savedInterface: () => settingsService.read().lanInterface,

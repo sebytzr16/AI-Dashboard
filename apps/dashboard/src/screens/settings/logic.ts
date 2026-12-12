@@ -1,7 +1,7 @@
 import type {
   AdapterCapabilities, AgentRole, AgentStatus, DashboardSettings, IntegrationsResponse, ListenerStatus,
-  NetworkProfile, NotificationSettings, PairedDeviceSummary, ThresholdSettings, Timestamp, ToolIntegration,
-  UpdateSettingsRequest, WorkSession,
+  NetworkProfile, NotificationSettings, PairedDeviceSummary, SettingsResponse, ThresholdSettings, Timestamp,
+  ToolIntegration, UpdateSettingsRequest, WorkSession,
 } from '@aidash/contracts';
 import QRCode from 'qrcode';
 import { AGENT_ROLE_VALUES } from '@aidash/contracts';
@@ -252,6 +252,24 @@ export function listenerAddress(listener: ListenerStatus | undefined): string | 
   if (!listener || listener.state !== 'listening' || listener.address === null || listener.port === null) return null;
   const host = listener.address.includes(':') ? `[${listener.address}]` : listener.address;
   return `${listener.protocol}://${host}:${listener.port}`;
+}
+
+/**
+ * Applies a periodic listener refresh without rolling back saved settings: only
+ * host-derived network fields move, so a delayed poll cannot revert a save.
+ */
+export function mergeNetworkSnapshot(latest: SettingsResponse, refreshed: SettingsResponse): SettingsResponse {
+  const merged: SettingsResponse = {
+    ...latest,
+    lanInterfaces: refreshed.lanInterfaces,
+    lanLastAddress: refreshed.lanLastAddress,
+  };
+  if (refreshed.automaticLanAddress !== undefined) merged.automaticLanAddress = refreshed.automaticLanAddress;
+  if (refreshed.lanResolvable !== undefined) merged.lanResolvable = refreshed.lanResolvable;
+  if (refreshed.restartRequired !== undefined) merged.restartRequired = refreshed.restartRequired;
+  if (refreshed.listeners !== undefined) merged.listeners = refreshed.listeners;
+  if (refreshed.networkProfiles !== undefined) merged.networkProfiles = refreshed.networkProfiles;
+  return merged;
 }
 
 /** Troubleshooting only when a real listener state is known and cannot be reached. */

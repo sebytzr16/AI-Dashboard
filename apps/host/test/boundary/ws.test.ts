@@ -1,5 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -195,6 +196,29 @@ const allowedOrigin = 'http://127.0.0.1:5173';
 const LAN_ADDRESS = '192.168.1.10';
 const LAN_CLIENT = '192.168.1.20';
 
+interface FakeLanServer extends EventEmitter {
+  listening: boolean;
+  listen(options: { host: string; port: number }): FakeLanServer;
+  close(callback?: () => void): FakeLanServer;
+}
+
+/** A LAN socket that reports listening without owning a real private address. */
+function createFakeLanServer(): Server {
+  const server = new EventEmitter() as FakeLanServer;
+  server.listening = false;
+  server.listen = () => {
+    server.listening = true;
+    server.emit('listening');
+    return server;
+  };
+  server.close = (callback) => {
+    server.listening = false;
+    callback?.();
+    return server;
+  };
+  return server as unknown as Server;
+}
+
 const sockets = new Set<WebSocket>();
 let app: Awaited<ReturnType<typeof buildApp>>;
 let base: string;
@@ -221,8 +245,12 @@ beforeAll(async () => {
   await settings.update({ lanEnabled: true, lanInterface: LAN_ADDRESS });
   // Live mode with no integration enabled is inert, so the whole host state can be
   // compared before and after each payload without racing the demo source.
-  app = await buildApp({ allowedOrigins: [allowedOrigin], mode: 'live', settings, dataDir });
-  base = await app.listen({ host: '127.0.0.1', port: 0 });
+  app = await buildApp({
+    allowedOrigins: [allowedOrigin], mode: 'live', settings, dataDir,
+    port: 0, bindAddress: LAN_ADDRESS, createLanListener: createFakeLanServer,
+  });
+  // Start the LAN listener: pairing only advertises a confirmed listening socket.
+  base = await app.listenHost();
 
   const invite = await app.inject({ method: 'POST', url: '/api/v1/pair/begin', payload: {} });
   expect(invite.statusCode).toBe(200);

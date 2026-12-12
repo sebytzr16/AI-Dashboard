@@ -56,14 +56,14 @@ describe('settings listener truth', () => {
     });
   });
 
-  it('reports the persisted interface as saved while keeping the bound interface separate', async () => {
+  it('reports the newly saved interface while keeping the bound interface separate', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'aidash-status-saved-'));
     const settings = new SettingsService({ dataDir });
     const running: ListenerStatus = {
       ...lanFailed,
       state: 'listening',
       error: null,
-      savedInterface: 'Ethernet',
+      savedInterface: 'Wi-Fi',
       appliedInterface: 'Wi-Fi',
       appliedAddress: '192.168.1.10',
     };
@@ -82,14 +82,15 @@ describe('settings listener truth', () => {
       rmSync(dataDir, { recursive: true, force: true });
     });
 
-    await settings.update({ lanInterface: 'Wi-Fi' });
+    await settings.update({ lanInterface: 'Ethernet' });
     const response = await app.inject('/api/v1/settings');
     expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ restartRequired: true });
     expect(response.json().listeners[1]).toMatchObject({
-      savedInterface: 'Wi-Fi',
+      savedInterface: 'Ethernet',
       appliedInterface: 'Wi-Fi',
       appliedAddress: '192.168.1.10',
     });
-    expect(settings.read().lanInterface).toBe('Wi-Fi');
+    expect(settings.read().lanInterface).toBe('Ethernet');
   });
 });

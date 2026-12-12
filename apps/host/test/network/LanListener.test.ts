@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { Server } from 'node:http';
 import type { NetworkInterfaceInfo } from 'node:os';
 import { networkInterfaces, platform } from 'node:os';
+import type { ListenerStatus } from '@aidash/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LanListener } from '../../src/network/LanListener.js';
 
@@ -58,28 +59,45 @@ function fakeServers(config: {
   };
 }
 
-/** A bind that completes only when the test releases it, for shutdown races. */
-function deferredServers(): { create: () => Server; release: () => void; servers: FakeServer[] } {
+/** A bind and close that complete only when the test releases them, for shutdown races. */
+function deferredServers(): {
+  create: () => Server;
+  servers: FakeServer[];
+  entered: Promise<void>;
+  releaseListen: () => void;
+  releaseClose: () => void;
+} {
   const servers: FakeServer[] = [];
-  const pending: Array<() => void> = [];
+  const pendingListen: Array<() => void> = [];
+  const pendingClose: Array<() => void> = [];
+  let entered: (() => void) | undefined;
+  const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
   return {
     servers,
-    release: () => {
-      for (const release of pending.splice(0)) release();
+    entered: enteredPromise,
+    releaseListen: () => {
+      for (const release of pendingListen.splice(0)) release();
+    },
+    releaseClose: () => {
+      for (const release of pendingClose.splice(0)) release();
     },
     create: () => {
       const server = new EventEmitter() as FakeServer;
       server.listening = false;
       server.listen = () => {
-        pending.push(() => {
+        entered?.();
+        entered = undefined;
+        pendingListen.push(() => {
           server.listening = true;
           server.emit('listening');
         });
         return server;
       };
       server.close = (callback) => {
-        server.listening = false;
-        callback?.();
+        pendingClose.push(() => {
+          server.listening = false;
+          callback?.();
+        });
         return server;
       };
       servers.push(server);
@@ -406,18 +424,145 @@ describe('LanListener', () => {
     }
   });
 
-  it('waits for an in-flight bind during shutdown and leaves no socket listening', async () => {
+  it('clears the advertised address before binding and never reports a failed rebind', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'));
+    let address = '192.168.1.10';
+    vi.mocked(networkInterfaces).mockImplementation(() => ({ 'Wi-Fi': [ipv4(address)] }));
+    const statuses: ListenerStatus[] = [];
+    const listener = new LanListener({
+      dispatchRequest: noop, dispatchUpgrade: noop, createListener: fakeServers().create,
+      onStatus: (status) => statuses.push(status),
+    });
+    try {
+      // The startup candidate is not a live address until the socket binds.
+      await listener.start(4317, target);
+      expect(statuses[0]).toMatchObject({ state: 'off', address: null });
+
+      statuses.length = 0;
+      address = '192.168.1.20';
+      await vi.advanceTimersByTimeAsync(10_000);
+      // A healthy DHCP rebind must not publish a failure before the bind happens.
+      expect(statuses.some((status) => status.state === 'failed')).toBe(false);
+      expect(statuses.at(-1)).toMatchObject({ state: 'listening', address: '192.168.1.20' });
+    } finally {
+      await listener.stop();
+    }
+  });
+
+  it('keeps the bound address when the same interface reports reordered IPv4 records', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'));
+    let records = ['192.168.1.10', '192.168.1.20'];
+    vi.mocked(networkInterfaces).mockImplementation(() => ({ 'Wi-Fi': records.map(ipv4) }));
+    const servers = fakeServers();
+    const listener = new LanListener({
+      dispatchRequest: noop, dispatchUpgrade: noop, createListener: servers.create,
+    });
+    try {
+      await listener.start(4317, target);
+      expect(listener.status()).toMatchObject({ state: 'listening', address: '192.168.1.10' });
+
+      // Enumeration order changed but the bound address is still assigned.
+      records = ['192.168.1.20', '192.168.1.10'];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listener.status()).toMatchObject({ state: 'listening', address: '192.168.1.10' });
+      expect(servers.log.filter((entry) => entry.startsWith('listen:'))).toEqual(['listen:192.168.1.10:4317']);
+
+      // The bound address disappeared: pick the same replacement regardless of order.
+      records = ['192.168.1.30', '192.168.1.20'];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listener.status()).toMatchObject({ state: 'listening', address: '192.168.1.20' });
+
+      records = ['192.168.1.20', '192.168.1.30'];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listener.status()).toMatchObject({ state: 'listening', address: '192.168.1.20' });
+    } finally {
+      await listener.stop();
+    }
+  });
+
+  it('keeps following a selected adapter through a temporary address loss', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'));
+    vi.mocked(networkInterfaces).mockReturnValue({
+      'Wi-Fi': [ipv4('192.168.1.10')],
+      Ethernet: [ipv4('10.0.0.10')],
+    });
+    const servers = fakeServers();
+    const listener = new LanListener({
+      dispatchRequest: noop, dispatchUpgrade: noop, createListener: servers.create,
+    });
+    try {
+      await listener.start(4317, { enabled: true, savedInterface: null, watchInterface: null, address: '192.168.1.10' });
+      expect(listener.status()).toMatchObject({ state: 'listening', appliedInterface: 'Wi-Fi' });
+
+      // Wi-Fi still exists in the OS but has only a link-local address.
+      vi.mocked(networkInterfaces).mockReturnValue({
+        'Wi-Fi': [ipv4('169.254.10.20')],
+        Ethernet: [ipv4('10.0.0.10')],
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listener.status()).toMatchObject({ state: 'failed', error: 'EADDRNOTAVAIL', appliedInterface: null });
+      expect(servers.log).not.toContain('listen:10.0.0.10:4317');
+
+      // The adapter recovered: Automatic returns to Wi-Fi instead of Ethernet.
+      vi.mocked(networkInterfaces).mockReturnValue({
+        'Wi-Fi': [ipv4('192.168.1.11')],
+        Ethernet: [ipv4('10.0.0.10')],
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listener.status()).toMatchObject({ state: 'listening', address: '192.168.1.11', appliedInterface: 'Wi-Fi' });
+    } finally {
+      await listener.stop();
+    }
+  });
+
+  it('waits for an in-flight bind and its close during shutdown', async () => {
     const deferred = deferredServers();
     const listener = new LanListener({
       dispatchRequest: noop, dispatchUpgrade: noop, createListener: deferred.create, watchIntervalMs: 0,
     });
     const starting = listener.start(4317, target);
+    await deferred.entered;
     const stopping = listener.stop();
-    // Let the queued start reach its bind before releasing it.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    deferred.release();
+    let stopped = false;
+    void stopping.then(() => { stopped = true; });
+    // Let the queued start observe the closing flag and begin closing its socket.
+    await new Promise((resolve) => setImmediate(resolve));
+    deferred.releaseListen();
+    await new Promise((resolve) => setImmediate(resolve));
+    // The socket is still closing, so stop must not have resolved yet.
+    expect(stopped).toBe(false);
+    expect(deferred.servers.every((server) => !server.listening)).toBe(false);
+
+    deferred.releaseClose();
     await Promise.all([starting, stopping]);
     expect(listener.status()).toMatchObject({ state: 'off' });
     expect(deferred.servers.every((server) => !server.listening)).toBe(true);
+  });
+
+  it('settles a bind when closing its failed socket rejects', async () => {
+    const createListener = (): Server => {
+      const server = new EventEmitter() as FakeServer;
+      server.listening = false;
+      server.listen = () => {
+        throw Object.assign(new Error('invalid bind'), { code: 'EINVAL' });
+      };
+      server.close = () => {
+        throw new Error('close failed');
+      };
+      return server as unknown as Server;
+    };
+    const listener = new LanListener({
+      dispatchRequest: noop, dispatchUpgrade: noop, createListener, watchIntervalMs: 0,
+    });
+    try {
+      // A rejected close must not leave the bind (and serialized queue) unresolved.
+      await expect(listener.start(4317, target)).resolves.toBeUndefined();
+      expect(listener.status()).toMatchObject({ state: 'failed', error: 'EINVAL' });
+    } finally {
+      await listener.stop();
+    }
   });
 });
