@@ -484,6 +484,7 @@ class FakeAdapter implements Adapter {
   subscribes = 0;
   disconnects = 0;
   connection: ConnectionOptions | null = null;
+  requestReconciliation = vi.fn<NonNullable<Adapter['requestReconciliation']>>();
 
   constructor(readonly id: string) {}
 
@@ -573,6 +574,30 @@ function toggle(host: Awaited<ReturnType<typeof buildHost>>, integrationId: stri
 }
 
 describe('live host integration opt-in', () => {
+  it('reports one source gap and requests a passive reconciliation from the last committed cursor', () =>
+    withLiveHost(async ({ dataDir, connected, start }) => {
+      writeFileSync(join(dataDir, 'integrations.json'), JSON.stringify({ claude: { enabled: true } }));
+      const host = await start();
+      await waitFor(() => connected[0]?.listener != null);
+      const adapter = connected[0]!;
+      const { connectionId, workSessionId } = adapter.connection!;
+      for (let index = 0; index < 400; index++) {
+        const event = adapterEvent('agent.status', { status: 'active', statusProvenance: statusProvenance() }, {
+          integrationId: 'claude-code', connectionId, workSessionId, agentId: 'burst-agent',
+        });
+        adapter.listener!({ ...event, sourceCursor: `row:${index}` });
+      }
+
+      await waitFor(() => adapter.requestReconciliation.mock.calls.length > 0);
+      expect(adapter.requestReconciliation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ integrationId: 'claude-code', connectionId }), 'row:383',
+      );
+      const diagnostics = await host.inject('/api/v1/diagnostics');
+      expect(diagnostics.json()).toMatchObject({ ingestion: { accepted: 385, gap: 1, retried: 256, overloaded: 272 } });
+      const timeline = await host.inject('/api/v1/events?limit=256');
+      expect(timeline.json().events.at(-1)).toMatchObject({ type: 'ingestion.gap', payload: { reason: 'retry_capacity' } });
+    }));
+
   it('boots approved adapters with saved capture and purges captured text when it is turned off', () =>
     withLiveHost(async ({ dataDir, connected, start }) => {
       writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ captureContent: true }));
@@ -612,13 +637,9 @@ describe('live host integration opt-in', () => {
       expect(connected.at(-1)?.connection).toMatchObject({ workSessionId: after.workSession?.id, captureContent: false });
       expect(JSON.stringify(after)).not.toContain('Captured ');
       await waitFor(() => connected[1]?.listener != null);
-      const enqueue = vi.spyOn(EventBus.prototype, 'enqueue');
-      try {
-        connected[1]!.listener!(adapterEvent('task.started', { title: 'Captured late event' }, scope));
-        expect(enqueue.mock.results.at(-1)?.value).toBe('inactive');
-      } finally {
-        enqueue.mockRestore();
-      }
+      connected[1]!.listener!(adapterEvent('task.started', { title: 'Captured late event' }, scope));
+      const diagnostics = await host.inject('/api/v1/diagnostics');
+      expect(diagnostics.json()).toMatchObject({ ingestion: { lateDiscarded: 1, overloaded: 0, lastOverloadAt: null } });
       expect(JSON.stringify(await snapshot())).not.toContain('Captured ');
       expect((await host.inject(`/api/v1/events?workSessionId=${before.id}`)).json()).toMatchObject({
         kind: 'gap', reason: 'session_changed',

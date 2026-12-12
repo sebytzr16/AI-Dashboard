@@ -12,6 +12,7 @@ interface RunningSupervision {
   controller: AbortController;
   detach: () => void;
   adapter: Adapter | null;
+  lastCommittedCursors: Map<string, string>;
 }
 
 const INITIAL_RESTART_DELAY_MS = 1_000;
@@ -58,6 +59,7 @@ export class IntegrationSupervisor {
       controller,
       detach: () => sessionSignal.removeEventListener('abort', abort),
       adapter: null,
+      lastCommittedCursors: new Map(),
     };
     this.running.set(adapterId, supervision);
 
@@ -74,11 +76,14 @@ export class IntegrationSupervisor {
           signal: controller.signal,
         });
         controller.signal.throwIfAborted();
+        supervision.adapter = adapter;
         return await adapter.subscribe((event) => {
           if (accepting && !controller.signal.aborted) this.onEvent(event);
         });
       } catch (error) {
         accepting = false;
+        supervision.adapter = null;
+        supervision.lastCommittedCursors.clear();
         if (!controller.signal.aborted) this.onStop?.(connectionId);
         throw error;
       }
@@ -86,8 +91,19 @@ export class IntegrationSupervisor {
       signal: controller.signal,
       initialDelayMs: INITIAL_RESTART_DELAY_MS,
       restartMaxDelayMs: RESTART_MAX_DELAY_MS,
-      onReady: (adapter) => { supervision.adapter = adapter; },
     }).catch(() => undefined).finally(() => this.finish(adapterId, controller));
+  }
+
+  onCommitted(event: AdapterEvent): void {
+    const { connectionId, integrationId } = event.source;
+    if (!connectionId.startsWith('adapter:') || event.workSessionId !== this.session?.id) return;
+    const supervision = this.running.get(connectionId.slice('adapter:'.length));
+    if (!supervision?.adapter?.requestReconciliation || supervision.controller.signal.aborted) return;
+    if (event.type === 'ingestion.gap') {
+      supervision.adapter.requestReconciliation(event.source, supervision.lastCommittedCursors.get(integrationId) ?? null);
+    } else if (event.sourceCursor !== undefined) {
+      supervision.lastCommittedCursors.set(integrationId, event.sourceCursor);
+    }
   }
 
   currentAdapter(adapterId: string): Adapter | null {

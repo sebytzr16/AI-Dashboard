@@ -1,5 +1,6 @@
 import { SCHEMA_VERSION } from '@aidash/contracts';
 import type { AdapterHealthPayload, HealthResponse, Id } from '@aidash/contracts';
+import type { EventBus } from '../events/EventBus.js';
 
 const MAX_ADAPTERS = 64;
 const MAX_REASON_CHARS = 200;
@@ -19,8 +20,21 @@ function redactReason(reason: string | undefined): string | undefined {
 export class DiagnosticsService {
   private readonly adapterHealthMap = new Map<Id, AdapterHealthPayload>();
   private degradedSince: string | null = null;
+  private lastIngestionOverloadAt: string | null = null;
 
   constructor(private readonly version = '1.0.0') {}
+
+  noteIngestionOverload(): void {
+    this.lastIngestionOverloadAt = new Date().toISOString();
+  }
+
+  resetIngestion(): void {
+    this.lastIngestionOverloadAt = null;
+  }
+
+  ingestion(bus: EventBus) {
+    return { ...bus.statsSnapshot(), lastOverloadAt: this.lastIngestionOverloadAt };
+  }
 
   reportAdapter(adapterId: Id, health: AdapterHealthPayload): void {
     const reason = redactReason(health.reason);

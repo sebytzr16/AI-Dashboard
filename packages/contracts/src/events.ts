@@ -128,6 +128,7 @@ export interface EventPayloads {
   'metric.context': ContextPayload;
   'process.resource': ProcessResourcePayload;
   'adapter.health': AdapterHealthPayload;
+  'ingestion.gap': { reason: 'retry_capacity' };
 }
 
 export type EventType = keyof EventPayloads;
@@ -137,7 +138,7 @@ export const EVENT_TYPES = [
   'prompt.created', 'response.started', 'response.delta', 'response.completed',
   'tool.started', 'tool.completed', 'tool.failed', 'git.changed',
   'review.requested', 'review.passed', 'review.rejected', 'alert.raised',
-  'metric.usage', 'metric.context', 'process.resource', 'adapter.health',
+  'metric.usage', 'metric.context', 'process.resource', 'adapter.health', 'ingestion.gap',
 ] as const satisfies readonly EventType[];
 
 export const EVENT_FEED_CLASS: Readonly<Record<EventType, 'render' | 'ignore'>> = {
@@ -167,6 +168,7 @@ export const EVENT_FEED_CLASS: Readonly<Record<EventType, 'render' | 'ignore'>> 
   'metric.context': 'ignore',
   'process.resource': 'ignore',
   'adapter.health': 'render',
+  'ingestion.gap': 'render',
 };
 
 interface EventEnvelope extends Scope {

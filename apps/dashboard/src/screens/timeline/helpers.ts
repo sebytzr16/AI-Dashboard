@@ -60,6 +60,7 @@ const CATEGORY_BY_TYPE: Readonly<Record<EventType, EventCategory>> = {
   'metric.context': 'health',
   'process.resource': 'health',
   'adapter.health': 'health',
+  'ingestion.gap': 'health',
 };
 
 export function eventCategory(type: EventType): EventCategory {
@@ -182,6 +183,8 @@ export function eventDetail(event: NormalizedEvent, privacyMode = false): string
     }
     case 'adapter.health':
       return `${event.payload.status}${event.payload.reason ? ` · ${event.payload.reason}` : ''}`;
+    case 'ingestion.gap':
+      return 'Source observations missed after the retry buffer filled';
     case 'process.resource': {
       const cpu = event.payload.cpuPercent;
       const ram = event.payload.ramBytes;
@@ -228,6 +231,7 @@ export function eventTitle(event: NormalizedEvent, agentName: string): string {
     case 'response.delta': return 'Response streaming';
     case 'response.completed': return 'Response completed';
     case 'adapter.health': return `Adapter ${event.payload.status}`;
+    case 'ingestion.gap': return 'Ingestion gap';
     case 'process.resource': return 'Resource sample';
     case 'metric.usage': return 'Usage sample';
     case 'metric.context': return 'Context sample';

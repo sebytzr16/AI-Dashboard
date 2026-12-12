@@ -118,7 +118,14 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       projection.applyAlert(alert, event.source.integrationId);
       hub?.publishAlert(alert, event.hostSequence);
     }
+    supervisor.onCommitted(event);
   });
+
+  function ingest(event: AdapterEvent): void {
+    const overloaded = bus.overloadCount();
+    const [outcome] = bus.enqueueBatch([event]);
+    if (outcome === 'overloaded' && bus.overloadCount() > overloaded) diagnostics.noteIngestionOverload();
+  }
 
   function publishResolvedHealth(resolved: readonly Alert[]): void {
     for (const alert of resolved) {
@@ -129,7 +136,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
 
   const supervisor = new IntegrationSupervisor(
     registry, integrationEnablement,
-    (event) => { if (integrationEnablement.acceptsEvent(event)) bus.enqueue(event); },
+    (event) => { if (integrationEnablement.acceptsEvent(event)) ingest(event); },
     (connectionId) => publishResolvedHealth(alerts.resolveAdapterHealth((id) => id === connectionId)),
   );
   const integrationGenerations = new Map<string, number>();
@@ -193,7 +200,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       workSessionId: session.id, connectionId: 'mock:demo', captureContent: session.captureContent,
       boundary: { startedAt: session.startedAt, sourceCursor: null }, signal,
     });
-    stopDemo = await mock.subscribe((event) => bus.enqueue(event));
+    stopDemo = await mock.subscribe(ingest);
     bus.flush();
   }
 
@@ -214,7 +221,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     if (projects.length === 0 || !sourceAbort || sourceAbort.signal.aborted) return;
     const watcher = new GitWatcher();
     const signal = sourceAbort.signal;
-    void watcher.start(workSessionId, projects, (event) => bus.enqueue(event), signal)
+    void watcher.start(workSessionId, projects, ingest, signal)
       .then((stop) => { gitStop = stop; })
       .catch(() => undefined);
   }
@@ -233,7 +240,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     sampler = sampler ?? new ResourceSampler();
     samplerSessionId = sessionId;
     const signal = sourceAbort.signal;
-    void sampler.start(sessionId, (event) => bus.enqueue(event), signal)
+    void sampler.start(sessionId, ingest, signal)
       .then((stop) => { samplerStop = stop; })
       .catch(() => undefined);
   }
@@ -296,6 +303,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   function purgeSessionState(workSessionId: Id): void {
     content.purge(workSessionId);
     bus.purge();
+    diagnostics.resetIngestion();
     store.clear(workSessionId);
     store.reset(null);
     projection.reset(null);
@@ -510,6 +518,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       resourceSampling: () => currentSettings.resourceSampling,
       aggregateHistory: aggregateHistory.enabled,
     });
+    app.get('/api/v1/diagnostics', () => ({ ingestion: diagnostics.ingestion(bus) }));
     registerSnapshotRoutes(app, snapshot);
     registerTelemetryRoutes(app, store, snapshot);
     registerWorkSessionRoutes(app, sessions, startSession, publishBoundary, {
