@@ -1,9 +1,12 @@
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import {
   SettingsValidationError, defaultSettings, sanitizePersistedSettings, validateSettingsPatch,
 } from './schema.js';
 import type { HostSettings } from './schema.js';
-import { listLanInterfaces, primaryLanAddress } from './LanInterfaces.js';
+import {
+  addressForInterface, interfaceNameForAddress, isLanAddress, listLanInterfaces, primaryLanAddress,
+} from './LanInterfaces.js';
 import type { LanInterface } from './LanInterfaces.js';
 import { readJsonIfExists, resolveDataDir, writeJsonAtomic } from './storage.js';
 
@@ -46,6 +49,23 @@ interface LanDiscovery {
 const LAN_DISCOVERY_TTL_MS = 30_000;
 
 /**
+ * Older builds persisted an address in `lanInterface`. Map it to the interface
+ * name that currently owns it so a later DHCP lease change can be followed. If
+ * no interface has the address any more, clear the choice and warn instead of
+ * silently failing to listen.
+ */
+function migrateSavedInterface(settings: HostSettings, interfaces: readonly LanInterface[]): HostSettings {
+  const saved = settings.lanInterface;
+  if (saved === null || isIP(saved) === 0) return settings;
+  const name = interfaceNameForAddress(saved, interfaces);
+  if (name === null) {
+    console.warn('The saved LAN interface address no longer exists. Choose an interface again in Settings.');
+    return { ...settings, lanInterface: null, lanLastAddress: saved };
+  }
+  return { ...settings, lanInterface: name, lanLastAddress: saved };
+}
+
+/**
  * Validates and applies configuration changes transactionally. Updates are
  * serialized, written atomically to <dataDir>/settings.json and only then
  * committed in memory; failed writes leave both memory and disk unchanged.
@@ -58,6 +78,7 @@ export class SettingsService {
   private readonly listeners = new Set<SettingsChangeListener>();
   private readonly appliers = new Set<SettingsChangeListener>();
   private lanDiscovery: { expiresAt: number; value: Promise<LanDiscovery> } | undefined;
+  private migrationPending = true;
 
   constructor(options: SettingsServiceOptions = {}) {
     const dataDir = resolveDataDir(options.dataDir);
@@ -69,13 +90,78 @@ export class SettingsService {
     return structuredClone(this.current);
   }
 
-  discoverLan(): Promise<LanDiscovery> {
+  /**
+   * Replace a legacy saved address with the interface name that owns it and
+   * persist that migration, so a restart after a DHCP change keeps the user's
+   * interface choice. Enumeration failures are retried by later calls; they
+   * never block loopback startup.
+   */
+  async initialize(): Promise<void> {
+    if (!this.migrationPending) return;
+    // Only a legacy address needs enumeration; a saved name is already canonical.
+    if (this.current.lanInterface === null || isIP(this.current.lanInterface) === 0) {
+      this.migrationPending = false;
+      return;
+    }
+    const run = this.writeChain.then(async () => {
+      if (!this.migrationPending) return;
+      let interfaces: readonly LanInterface[];
+      try {
+        interfaces = listLanInterfaces();
+      } catch (error) {
+        console.warn('LAN interface discovery failed; the saved LAN interface choice stays unchanged:',
+          error instanceof Error ? error.message : 'unknown error');
+        return;
+      }
+      this.migrationPending = false;
+      const migrated = migrateSavedInterface(this.current, interfaces);
+      if (migrated === this.current) return;
+      try {
+        await writeJsonAtomic(this.filePath, migrated);
+      } catch (error) {
+        // The migration still applies to this run; the next start retries the write.
+        console.warn('The migrated LAN interface choice could not be saved:',
+          error instanceof Error ? error.message : 'unknown error');
+      }
+      this.current = migrated;
+    });
+    this.writeChain = run.then(() => undefined, () => undefined);
+    await run;
+  }
+
+  /**
+   * Record a verified address observation for the saved interface. Only the host
+   * may write this metadata, and a change of the saved interface discards it.
+   */
+  async recordLanAddress(interfaceName: string, address: string): Promise<void> {
+    if (!isLanAddress(address)) return;
+    const run = this.writeChain.then(async () => {
+      if (this.current.lanInterface !== interfaceName) return;
+      if (this.current.lanLastAddress === address) return;
+      const next = { ...this.current, lanLastAddress: address };
+      await writeJsonAtomic(this.filePath, next);
+      this.current = next;
+    });
+    this.writeChain = run.then(() => undefined, () => undefined);
+    await run;
+  }
+
+  async discoverLan(): Promise<LanDiscovery> {
+    await this.initialize();
     if (this.lanDiscovery && Date.now() < this.lanDiscovery.expiresAt) return this.lanDiscovery.value;
     return this.refreshLanDiscovery();
   }
 
   private refreshLanDiscovery(): Promise<LanDiscovery> {
-    const interfaces = listLanInterfaces();
+    let interfaces: readonly LanInterface[];
+    try {
+      interfaces = listLanInterfaces();
+    } catch (error) {
+      // Do not cache a failed enumeration; the next request retries it.
+      console.warn('LAN interface discovery failed:', error instanceof Error ? error.message : 'unknown error');
+      this.lanDiscovery = undefined;
+      return Promise.resolve({ interfaces: [], automaticLanAddress: null });
+    }
     const value = primaryLanAddress(interfaces).then((automaticLanAddress) => ({ interfaces, automaticLanAddress }));
     // Share the in-flight lookup. The TTL starts when discovery finishes.
     const entry = { expiresAt: Infinity, value };
@@ -105,6 +191,8 @@ export class SettingsService {
   async update(changes: SettingsPatch): Promise<HostSettings> {
     const patch = validateSettingsPatch(changes);
     if (Object.keys(patch).length === 0) return this.read();
+    // Retry a deferred migration before a user change is written over it.
+    await this.initialize();
     const run = this.writeChain.then(() => this.apply(patch));
     // Keep the chain usable after a rejected update without swallowing the error for callers.
     this.writeChain = run.then(() => undefined, () => undefined);
@@ -121,10 +209,31 @@ export class SettingsService {
     const changesLanChoice = patch.lanEnabled !== undefined || patch.lanInterface !== undefined;
     if (changesLanChoice || patch.port !== undefined) {
       const { interfaces, automaticLanAddress } = await this.refreshLanDiscovery();
+      if (patch.lanInterface !== undefined && next.lanInterface !== null) {
+        // A legacy address is mapped to the interface that owns it; the saved
+        // choice is always the interface name so a DHCP change keeps working.
+        const requested = next.lanInterface;
+        const requestedAddress = isIP(requested) !== 0;
+        if (requestedAddress) {
+          const name = interfaceNameForAddress(requested, interfaces);
+          // An explicit address choice without an owner must not silently become
+          // Automatic and move the listener to a different adapter.
+          if (name === null) throw new LanUnavailableError();
+          next.lanInterface = name;
+          next.lanLastAddress = requested;
+        } else {
+          next.lanLastAddress = addressForInterface(requested, interfaces) ?? next.lanLastAddress;
+        }
+      } else if (changesLanChoice) {
+        next.lanLastAddress = next.lanInterface === null
+          ? automaticLanAddress ?? next.lanLastAddress
+          : addressForInterface(next.lanInterface, interfaces) ?? next.lanLastAddress;
+      }
       if (next.lanEnabled && changesLanChoice) {
+        // The LAN listener binds IPv4 only, so an IPv6-only interface is unavailable.
         const available = next.lanInterface === null
           ? automaticLanAddress !== null
-          : interfaces.some(({ address }) => address === next.lanInterface);
+          : interfaces.some(({ name, family }) => name === next.lanInterface && family === 'IPv4');
         if (!available) throw new LanUnavailableError();
       }
     }

@@ -1,16 +1,23 @@
-import type { DashboardSettings, DashboardSnapshot, SettingsResponse } from '@aidash/contracts';
+import type {
+  DashboardSettings, DashboardSnapshot, ListenerStatus, NetworkProfile, SettingsResponse,
+} from '@aidash/contracts';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { requireAuth } from '../../auth/AuthService.js';
 import type { AuthService } from '../../auth/AuthService.js';
 import type { SettingsPatch, SettingsService } from '../../settings/SettingsService.js';
 import { CaptureChangeError, LanUnavailableError } from '../../settings/SettingsService.js';
 import { SettingsValidationError } from '../../settings/schema.js';
+import { sortLanInterfacesForPicker } from '../../settings/LanInterfaces.js';
 
 export interface SettingsRouteOptions {
   /** Shared instances so pairing/auth and settings agree on the data directory. */
   settings: SettingsService;
   auth: AuthService;
   startupNetworkSettings?: Pick<DashboardSettings, 'lanEnabled' | 'lanInterface' | 'port'>;
+  /** Live socket truth; absent in route-only tests. */
+  listeners?: () => readonly ListenerStatus[];
+  /** Cached read-only Windows network categories. */
+  networkProfiles?: () => Promise<readonly NetworkProfile[]>;
 }
 
 const DEVICE_PREFERENCES = new Set([
@@ -20,22 +27,33 @@ const DEVICE_PREFERENCES = new Set([
 export function registerSettingsRoutes(
   app: FastifyInstance,
   snapshot: () => DashboardSnapshot,
-  { settings, auth, startupNetworkSettings = settings.read() }: SettingsRouteOptions,
+  { settings, auth, startupNetworkSettings = settings.read(), listeners, networkProfiles }: SettingsRouteOptions,
 ): void {
   // The snapshot provider stays in the signature for W1 composition; the
   // persisted settings document is the source of truth for the panels list.
   void snapshot;
   async function response(current: DashboardSettings): Promise<SettingsResponse> {
     const { interfaces, automaticLanAddress } = await settings.discoverLan();
+    // The LAN listener binds IPv4 only, so only IPv4 records are offered.
+    const lanInterfaces = sortLanInterfacesForPicker(interfaces)
+      .filter(({ family }) => family === 'IPv4')
+      .map(({ name, address, family, virtual }) => ({ name, address, family, virtual }));
+    const profiles = networkProfiles === undefined ? undefined : await networkProfiles().catch(() => []);
+    // Live listener truth, but savedInterface always names the persisted choice;
+    // appliedInterface says which interface the socket actually bound.
+    const liveListeners = listeners === undefined ? undefined : listeners().map((listener) =>
+      listener.kind === 'lan' ? { ...listener, savedInterface: current.lanInterface } : listener);
     return {
       ...current,
-      lanInterfaces: interfaces.map(({ name, address, family, virtual }) => ({ name, address, family, virtual })),
+      lanInterfaces,
       automaticLanAddress,
       lanResolvable: current.lanInterface === null
         ? automaticLanAddress !== null
-        : interfaces.some(({ address }) => address === current.lanInterface),
+        : interfaces.some(({ name, family }) => name === current.lanInterface && family === 'IPv4'),
       restartRequired: current.lanEnabled !== startupNetworkSettings.lanEnabled ||
         current.lanInterface !== startupNetworkSettings.lanInterface || current.port !== startupNetworkSettings.port,
+      ...(liveListeners === undefined ? {} : { listeners: liveListeners }),
+      ...(profiles === undefined ? {} : { networkProfiles: profiles }),
     };
   }
   const preHandler = requireAuth(auth);
@@ -57,6 +75,8 @@ export function registerSettingsRoutes(
 
   app.get('/api/v1/settings', { preHandler }, async (_request, reply) => {
     reply.header('Cache-Control', 'no-store');
+    // A deferred migration can complete now; read the snapshot after it.
+    await settings.initialize();
     return response(settings.read());
   });
 

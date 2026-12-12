@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
-import { createConnection } from 'node:net';
+import { createConnection, createServer as createTcpServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,7 @@ import WebSocket from 'ws';
 import type { DashboardSnapshot, PairBeginResponse, PairCompleteResponse, ServerMessage } from '@aidash/contracts';
 import { buildApp } from '../src/app.js';
 import { formatUrlHost } from '../src/auth/request.js';
-import { primaryLanAddress } from '../src/settings/LanInterfaces.js';
+import { listLanInterfaces, primaryLanAddress } from '../src/settings/LanInterfaces.js';
 import { SettingsService } from '../src/settings/SettingsService.js';
 
 const allowedOrigin = 'http://127.0.0.1:5173';
@@ -24,10 +25,10 @@ const sockets = new Set<WebSocket>();
 vi.mock('../src/settings/LanInterfaces.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/settings/LanInterfaces.js')>(),
   primaryLanAddress: vi.fn(async (): Promise<string | null> => LAN_ADDRESS),
-  listLanInterfaces: () => [
+  listLanInterfaces: vi.fn(() => [
     { name: 'Test LAN', address: LAN_ADDRESS, family: 'IPv4', netmask: '255.255.255.0', cidr: null, mac: '', virtual: false },
     { name: 'Test LAN', address: LAN_ULA, family: 'IPv6', netmask: 'ffff:ffff:ffff:ffff::', cidr: null, mac: '', virtual: false },
-  ],
+  ]),
 }));
 
 beforeAll(async () => {
@@ -377,6 +378,73 @@ it('reports LAN unavailable when a saved Automatic selection cannot be resolved 
   }
 });
 
+it('starts loopback when LAN interface enumeration throws', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'aidash-enum-failed-'));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.mocked(listLanInterfaces).mockImplementationOnce(() => {
+    throw new Error('enumeration failed');
+  });
+  const host = await buildApp({ mode: 'demo', dataDir: directory, port: 0, bindAddress: null });
+  try {
+    const address = await host.listenHost();
+    const health = await fetch(`${address}/api/v1/health`);
+    expect(health.status).toBe(200);
+    expect(warn).toHaveBeenCalled();
+    expect((await host.inject('/api/v1/settings')).statusCode).toBe(200);
+  } finally {
+    warn.mockRestore();
+    await host.close();
+    removeDataDir(directory);
+  }
+});
+
+it('reports a real LAN bind failure through settings while loopback stays reachable', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'aidash-lan-failed-'));
+  const lanSettings = new SettingsService({ dataDir: directory });
+  let host: Awaited<ReturnType<typeof buildApp>> | undefined;
+  try {
+    // The mocked LAN address is not bound on this machine, so the real bind fails.
+    await lanSettings.update({ lanEnabled: true, lanInterface: LAN_ADDRESS });
+    host = await buildApp({ mode: 'demo', dataDir: directory, settings: lanSettings, port: 0 });
+    const address = await host.listenHost();
+
+    const health = await fetch(`${address}/api/v1/health`);
+    expect(health.status).toBe(200);
+    expect((await host.inject('/api/v1/capabilities')).json()).toMatchObject({ lan: false });
+
+    const settingsBody = (await host.inject('/api/v1/settings')).json();
+    expect(settingsBody.listeners).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'loopback', state: 'listening' }),
+      expect.objectContaining({
+        kind: 'lan', state: 'failed', error: 'EADDRNOTAVAIL', appliedInterface: null, appliedAddress: null,
+        savedInterface: 'Test LAN',
+      }),
+    ]));
+  } finally {
+    await host?.close();
+    removeDataDir(directory);
+  }
+});
+
+it('reports a failed loopback bind with its socket error code', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'aidash-loopback-failed-'));
+  const blocker = createTcpServer();
+  await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const port = (blocker.address() as AddressInfo).port;
+  const host = await buildApp({ mode: 'demo', dataDir: directory, port, bindAddress: null });
+  try {
+    await expect(host.listenHost()).rejects.toThrow();
+    const listeners = (await host.inject('/api/v1/settings')).json().listeners;
+    expect(listeners).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'loopback', state: 'failed', error: 'EADDRINUSE' }),
+    ]));
+  } finally {
+    await host.close();
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    removeDataDir(directory);
+  }
+});
+
 it.each([false, true])('gates Vite origins on dev=%s and refuses pairing without LAN', async (dev) => {
   const directory = mkdtempSync(join(tmpdir(), 'aidash-dev-origins-'));
   const host = await buildApp({ mode: 'demo', dataDir: directory, dev, bindAddress: null });
@@ -398,19 +466,18 @@ it.each([false, true])('gates Vite origins on dev=%s and refuses pairing without
   }
 });
 
-it.each([LAN_ADDRESS, LAN_ULA])('validates the configured LAN Host header for %s', async (lanAddress) => {
+it('validates the configured LAN Host header', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'aidash-lan-host-'));
   const lanSettings = new SettingsService({ dataDir: directory });
   let host: Awaited<ReturnType<typeof buildApp>> | undefined;
   try {
-    await lanSettings.update({ lanEnabled: true, lanInterface: lanAddress });
+    await lanSettings.update({ lanEnabled: true, lanInterface: LAN_ADDRESS });
     host = await buildApp({ mode: 'demo', dataDir: directory, settings: lanSettings });
-    const remoteAddress = lanAddress === LAN_ULA ? 'fd12:3456:789a::20' : LAN_CLIENT;
-    const request = { url: '/api/v1/health', remoteAddress };
-    const allowed = await host.inject({ ...request, headers: { host: `${formatUrlHost(lanAddress)}:4317` } });
+    const request = { url: '/api/v1/health', remoteAddress: LAN_CLIENT };
+    const allowed = await host.inject({ ...request, headers: { host: `${formatUrlHost(LAN_ADDRESS)}:4317` } });
     expect(allowed.statusCode).toBe(200);
     expect(Object.keys(allowed.json()).sort()).toEqual(['schemaVersion', 'status', 'version']);
-    for (const rejectedHost of ['127.0.0.1:4317', `${formatUrlHost(remoteAddress)}:4317`]) {
+    for (const rejectedHost of ['127.0.0.1:4317', `${formatUrlHost(LAN_CLIENT)}:4317`]) {
       const rejected = await host.inject({ ...request, headers: { host: rejectedHost } });
       expect(rejected.statusCode).toBe(403);
     }

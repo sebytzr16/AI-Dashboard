@@ -1,6 +1,7 @@
-import type { DashboardSettings } from '@aidash/contracts';
+import type { DashboardSettings, NetworkProfile } from '@aidash/contracts';
 import type { MockScenario } from '../mock/MockSource.js';
-import { isLanAddress, listLanInterfaces, primaryLanAddress } from '../settings/LanInterfaces.js';
+import { ipv4AddressForInterface, isLanAddress, listLanInterfaces, primaryLanAddress } from '../settings/LanInterfaces.js';
+import type { LanInterface } from '../settings/LanInterfaces.js';
 import type { SettingsService } from '../settings/SettingsService.js';
 
 export type AppMode = 'demo' | 'live';
@@ -30,6 +31,8 @@ export interface AppConfig {
   stalenessMs?: number;
   /** Silence before a known-running agent is flagged as possibly stalled. */
   stallMs?: number;
+  /** Read-only Windows network categories surfaced to the Settings screen. */
+  networkProfiles?: () => Promise<readonly NetworkProfile[]>;
 }
 
 /** Env value wins only for the exact literal `demo`; everything else is live. */
@@ -40,15 +43,85 @@ export function resolveMode(value: string | undefined = process.env.AIDASH_MODE)
 export const DEFAULT_BIND_ADDRESS = '127.0.0.1';
 export const DEFAULT_PORT = 4317;
 
+export interface LanTarget {
+  /** Whether the LAN listener should run at all. */
+  enabled: boolean;
+  /** Interface name persisted in settings; null means Automatic. */
+  savedInterface: string | null;
+  /** Interface the watcher follows, resolved from Automatic at startup. */
+  watchInterface: string | null;
+  /** Address to bind now, or null when LAN is disabled or currently unresolvable. */
+  address: string | null;
+  /** An explicit bindAddress override is fixed; it never follows a saved interface. */
+  fixedAddress?: boolean;
+}
+
+/**
+ * Resolve the saved interface name to the address it currently owns. The name
+ * stays the saved choice so a DHCP address change is followed by the watcher.
+ */
+export async function resolveLanTarget(
+  settings: DashboardSettings,
+  override?: string | null,
+): Promise<LanTarget> {
+  if (override !== undefined) {
+    if (override !== null && !isLanAddress(override)) {
+      throw new Error('The LAN listener requires a private interface address');
+    }
+    const interfaces = safeLanInterfaces();
+    return {
+      enabled: override !== null,
+      savedInterface: settings.lanInterface,
+      watchInterface: override === null ? null : nameForAddress(override, interfaces),
+      address: override,
+      fixedAddress: true,
+    };
+  }
+  if (!settings.lanEnabled) {
+    return { enabled: false, savedInterface: settings.lanInterface, watchInterface: null, address: null };
+  }
+  const interfaces = safeLanInterfaces();
+  if (settings.lanInterface !== null) {
+    // The saved name is followed; the last observed value only chooses among
+    // its IPv4 records, so a stale IPv6 value cannot mask a DHCP change.
+    const address = ipv4AddressForInterface(settings.lanInterface, interfaces, settings.lanLastAddress);
+    return {
+      enabled: true,
+      savedInterface: settings.lanInterface,
+      watchInterface: settings.lanInterface,
+      address: address !== null && isLanAddress(address) ? address : null,
+    };
+  }
+  let primary: string | null = null;
+  try {
+    primary = await primaryLanAddress(interfaces);
+  } catch (error) {
+    console.warn('LAN primary address lookup failed:', error instanceof Error ? error.message : 'unknown error');
+    primary = null;
+  }
+  const address = primary !== null && isLanAddress(primary) ? primary : null;
+  return {
+    enabled: true,
+    savedInterface: null,
+    watchInterface: address === null ? null : nameForAddress(address, interfaces),
+    address,
+  };
+}
+
+/** Enumeration is best effort: a transient OS failure must not block loopback startup. */
+function safeLanInterfaces(): readonly LanInterface[] {
+  try {
+    return listLanInterfaces();
+  } catch (error) {
+    console.warn('LAN interface discovery failed:', error instanceof Error ? error.message : 'unknown error');
+    return [];
+  }
+}
+
+function nameForAddress(address: string, interfaces: readonly LanInterface[]): string | null {
+  return interfaces.find((entry) => entry.address === address)?.name ?? null;
+}
+
 export async function resolveLanAddress(settings: DashboardSettings, override?: string | null): Promise<string | null> {
-  if (override === undefined && !settings.lanEnabled) return null;
-  const address = override === undefined ? settings.lanInterface ?? await primaryLanAddress() : override;
-  if (address !== null && !isLanAddress(address)) {
-    throw new Error('The LAN listener requires a private interface address');
-  }
-  if (override === undefined && settings.lanInterface !== null && address !== null &&
-      !listLanInterfaces().some((entry) => entry.address === address)) {
-    return null;
-  }
-  return address;
+  return (await resolveLanTarget(settings, override)).address;
 }

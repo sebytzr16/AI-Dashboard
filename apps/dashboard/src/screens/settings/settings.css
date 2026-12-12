@@ -166,6 +166,32 @@
 
 .settings-compact-btn { padding-inline: var(--space-3); }
 
+/* ---------- listener truth ---------- */
+
+.settings-listener { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.settings-listener-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--outline-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(16, 23, 34, .6);
+  min-width: 0;
+}
+.settings-listener-name { color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.settings-troubleshoot {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--line-body);
+}
+
 /* ---------- integrations ---------- */
 
 .integration-groups { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }

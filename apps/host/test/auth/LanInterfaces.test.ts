@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces, platform } from 'node:os';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { isLanAddress, listLanInterfaces, primaryLanAddress } from '../../src/settings/LanInterfaces.js';
+import { isLanAddress, listLanInterfaces, primaryLanAddress, sortLanInterfacesForPicker } from '../../src/settings/LanInterfaces.js';
 
 const { routeCommand } = vi.hoisted(() => ({
   routeCommand: vi.fn<(file: string, args: string[], options: unknown) => Promise<string>>(),
@@ -53,6 +53,45 @@ describe('private LAN addresses', () => {
     ]) {
       expect(isLanAddress(address), address).toBe(false);
     }
+  });
+
+  it('orders physical interfaces first, tags virtual adapters, and hides link-local/loopback', () => {
+    vi.mocked(platform).mockReturnValue('win32');
+    vi.mocked(networkInterfaces).mockReturnValue({
+      NordLynx: [ipv4('10.8.0.2')],
+      'Ethernet 3': [ipv4('10.10.0.2')],
+      'Wi-Fi': [ipv4('192.168.1.42')],
+      'Bluetooth Network Connection': [ipv4('169.254.1.1')],
+      'Loopback Pseudo-Interface 1': [{ ...ipv4('127.0.0.1'), internal: true }],
+    });
+
+    const entries = listLanInterfaces();
+    expect(entries.map(({ name }) => name)).not.toContain('Bluetooth Network Connection');
+    expect(entries.map(({ name }) => name)).not.toContain('Loopback Pseudo-Interface 1');
+    expect(entries.find(({ name }) => name === 'NordLynx')).toMatchObject({ virtual: true });
+    expect(sortLanInterfacesForPicker(entries).map(({ name }) => name))
+      .toEqual(['Wi-Fi', 'Ethernet 3', 'NordLynx']);
+  });
+
+  it('classifies embedded TAP/TUN and Bluetooth names as virtual and keeps them out of Automatic', async () => {
+    vi.mocked(platform).mockReturnValue('win32');
+    const embedded = {
+      'Acme TAP Adapter': [ipv4('192.168.50.2')],
+      'Acme TUN Adapter': [ipv4('192.168.51.2')],
+      'Bluetooth Network Connection': [ipv4('192.168.52.2')],
+      'Wi-Fi': [ipv4('192.168.1.42')],
+    };
+    vi.mocked(networkInterfaces).mockReturnValue(embedded);
+
+    const entries = listLanInterfaces();
+    for (const name of ['Acme TAP Adapter', 'Acme TUN Adapter', 'Bluetooth Network Connection']) {
+      expect(entries.find((entry) => entry.name === name), name).toMatchObject({ virtual: true });
+    }
+    expect(entries.find(({ name }) => name === 'Wi-Fi')).toMatchObject({ virtual: false });
+    expect(sortLanInterfacesForPicker(entries).map(({ name }) => name)).toEqual([
+      'Wi-Fi', 'Acme TAP Adapter', 'Acme TUN Adapter', 'Bluetooth Network Connection',
+    ]);
+    expect(await primaryLanAddress()).toBe('192.168.1.42');
   });
 
   it('keeps ULAs and marked virtual adapters available for manual selection only', async () => {

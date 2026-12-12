@@ -1,6 +1,7 @@
 import type {
-  AdapterCapabilities, AgentRole, AgentStatus, DashboardSettings, IntegrationsResponse, NotificationSettings,
-  PairedDeviceSummary, ThresholdSettings, Timestamp, ToolIntegration, UpdateSettingsRequest, WorkSession,
+  AdapterCapabilities, AgentRole, AgentStatus, DashboardSettings, IntegrationsResponse, ListenerStatus,
+  NetworkProfile, NotificationSettings, PairedDeviceSummary, ThresholdSettings, Timestamp, ToolIntegration,
+  UpdateSettingsRequest, WorkSession,
 } from '@aidash/contracts';
 import QRCode from 'qrcode';
 import { AGENT_ROLE_VALUES } from '@aidash/contracts';
@@ -10,6 +11,9 @@ import { ApiRequestError, readDeviceToken } from '../../net/api';
 export const SETUP_DONE_KEY = 'aidash.setupDone';
 
 export const CONNECTION_NOTICE = 'Local network only · No internet required · Traffic is not encrypted on plain HTTP (metadata only)';
+
+/** Keep the visible listener state aligned with the host's 10 s address watcher. */
+export const LAN_STATUS_REFRESH_MS = 10_000;
 
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -203,6 +207,33 @@ export function capabilitySummary(capabilities: AdapterCapabilities | null): str
 export function deviceCountLabel(count: number | null): string {
   if (count === null) return 'Device count available on the host PC';
   return `${count} device${count === 1 ? '' : 's'}`;
+}
+
+/** Chip for the real socket state, never inferred from the saved setting. */
+export function listenerChip(listener: ListenerStatus | undefined): { status: AgentStatus; label: string } | null {
+  if (!listener) return null;
+  switch (listener.state) {
+    case 'listening': return { status: 'active', label: 'Listening' };
+    case 'failed': return { status: 'failed', label: listener.error ? `Failed (${listener.error})` : 'Failed' };
+    case 'off': return { status: 'idle', label: 'Off' };
+  }
+}
+
+/** URL the tablet must open when the LAN listener is actually bound. */
+export function listenerAddress(listener: ListenerStatus | undefined): string | null {
+  if (!listener || listener.state !== 'listening' || listener.address === null || listener.port === null) return null;
+  const host = listener.address.includes(':') ? `[${listener.address}]` : listener.address;
+  return `http://${host}:${listener.port}`;
+}
+
+/** Troubleshooting only when a real listener state is known and cannot be reached. */
+export function needsLanTroubleshooting(
+  lanEnabled: boolean,
+  lan: ListenerStatus | undefined,
+  profile: NetworkProfile | undefined,
+): boolean {
+  if (!lanEnabled || lan === undefined) return false;
+  return lan.state !== 'listening' || profile?.category === 'Public';
 }
 
 export function formatTimestamp(value: Timestamp | null): string {

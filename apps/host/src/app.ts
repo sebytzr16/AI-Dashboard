@@ -10,9 +10,10 @@ import type {
   IntegrationDetectionView, MetricSample, StartWorkSessionRequest, ToolIntegration,
 } from '@aidash/contracts';
 import { AuthService, requireAuth } from './auth/AuthService.js';
-import { DEFAULT_PORT, resolveLanAddress, resolveMode } from './app/config.js';
+import { DEFAULT_PORT, resolveLanTarget, resolveMode } from './app/config.js';
 import type { AppConfig } from './app/config.js';
 import { createHostListeners } from './app/listen.js';
+import { LanListener } from './network/LanListener.js';
 import { AdapterRegistry, registerBuiltInAdapters } from './adapters/registry.js';
 import { DEMO_INTEGRATIONS, IntegrationEnablement, adapterServesIntegration, integrationLabelFor } from './observers/IntegrationEnablement.js';
 import { IntegrationSupervisor } from './observers/IntegrationSupervisor.js';
@@ -55,14 +56,31 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const mode = config.mode ?? resolveMode();
   const app = fastify({ logger: false, bodyLimit: 16_384 });
   const settingsService = config.settings ?? new SettingsService(config.dataDir !== undefined ? { dataDir: config.dataDir } : {});
+  // Migrate and persist a legacy address choice; enumeration failures are
+  // recoverable and never block the loopback listener.
+  await settingsService.initialize();
   const startupSettings = settingsService.read();
   let currentSettings: DashboardSettings = startupSettings;
   const port = config.port ?? currentSettings.port ?? DEFAULT_PORT;
-  const lanAddress = await resolveLanAddress(currentSettings, config.bindAddress);
-  if (startupSettings.lanEnabled && lanAddress === null) {
+  const lanTarget = await resolveLanTarget(currentSettings, config.bindAddress);
+  // Kept in sync with the listener so Host validation and pairing URLs follow
+  // an automatic rebind. The startup target is also the pre-listen answer.
+  let currentLanAddress = lanTarget.address;
+  if (startupSettings.lanEnabled && lanTarget.address === null) {
     console.warn('LAN access is enabled, but no LAN listener address resolved at startup. Restart the host with an available LAN interface.');
   }
-  const listeners = createHostListeners(app, lanAddress);
+  const lanListener = new LanListener({
+    dispatchRequest: (request, response) => app.server.emit('request', request, response),
+    dispatchUpgrade: (request, socket, head) => app.server.emit('upgrade', request, socket, head),
+    onStatus: (status) => {
+      if (status.state === 'listening') currentLanAddress = status.address;
+      else if (status.state === 'failed') currentLanAddress = null;
+    },
+    onAddressObserved: (interfaceName, address) => settingsService.recordLanAddress(interfaceName, address),
+    savedInterface: () => settingsService.read().lanInterface,
+  });
+  const listeners = createHostListeners(app, lanListener);
+  listeners.setTarget(lanTarget);
   let hub: RealtimeHub | null = null;
   const auth = new AuthService(config.allowedOrigins ?? (config.dev
     ? ['http://127.0.0.1:5173', 'http://localhost:5173']
@@ -73,7 +91,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       return typeof listening === 'object' && listening ? listening.port : port;
     },
     allowLoopbackWithoutToken: () => settingsService.read().allowLoopbackWithoutToken,
-    lanAddress: () => lanAddress,
+    lanAddress: () => currentLanAddress,
     onDeviceInvalidated: (deviceId) => hub?.closeDevice(deviceId),
   });
   const authenticate = requireAuth(auth);
@@ -516,7 +534,8 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     });
     registerHealthRoutes(app, diagnostics, {
       mode,
-      lan: lanAddress !== null,
+      // Derived per request from the live socket, not the startup snapshot.
+      lan: () => currentLanAddress !== null,
       resourceSampling: () => currentSettings.resourceSampling,
       aggregateHistory: aggregateHistory.enabled,
     });
@@ -535,7 +554,13 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     registerIntegrationRoutes(app, snapshot, { ...integrationDeps, localOnly, enablement: integrationEnablement });
     registerConversationRoutes(app, content, sessions, (runtimeSessionId) => projection.acceptsRuntimeSession(runtimeSessionId));
     registerAgentConversationRoutes(app, { content, sessions, snapshot, acceptsAgent });
-    registerSettingsRoutes(app, snapshot, { settings: settingsService, auth, startupNetworkSettings: startupSettings });
+    registerSettingsRoutes(app, snapshot, {
+      settings: settingsService,
+      auth,
+      startupNetworkSettings: startupSettings,
+      listeners: () => listeners.status(),
+      ...(config.networkProfiles === undefined ? {} : { networkProfiles: config.networkProfiles }),
+    });
     registerPairingRoutes(app, { auth });
     registerStreamRoutes(app, hub, auth);
 

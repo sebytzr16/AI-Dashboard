@@ -104,7 +104,14 @@ export interface ThresholdSettings {
 /** Complete persisted settings document. Contains no secrets, prompts or credentials. */
 export interface DashboardSettings {
   lanEnabled: boolean;
+  /**
+   * Interface name chosen for the LAN listener (`os.networkInterfaces()` key),
+   * or null for Automatic. An address would silently stop matching after DHCP
+   * assigns a new one, so the name is the saved choice.
+   */
   lanInterface: string | null;
+  /** Last private address observed for the chosen interface; server-derived, read-only. */
+  lanLastAddress: string | null;
   port: number;
   allowLoopbackWithoutToken: boolean;
   privacyMode: boolean;
@@ -125,6 +132,33 @@ export interface DashboardSettings {
   /** Role shown on agent cards, keyed by integration id. Other integrations default to `none`. */
   agentRoles: Record<string, AgentRole>;
 }
+export type LanListenerState = 'listening' | 'failed' | 'off';
+
+/** Truthful runtime state of one socket listener; never inferred from settings. */
+export interface ListenerStatus {
+  kind: 'loopback' | 'lan';
+  address: string | null;
+  port: number | null;
+  protocol: 'http';
+  state: LanListenerState;
+  /** Socket error code such as EADDRNOTAVAIL, EADDRINUSE or EACCES when failed. */
+  error: string | null;
+  /** Interface name saved in settings (null for Automatic), not the address. */
+  savedInterface: string | null;
+  /** Interface name the listener actually bound, or null when it is not listening. */
+  appliedInterface: string | null;
+  /** Address the listener actually bound, or null when it is not listening. */
+  appliedAddress: string | null;
+  /** When the watcher rebound the LAN listener after an address change. */
+  lastAddressChange: Timestamp | null;
+}
+
+export type NetworkCategory = 'Public' | 'Private' | 'DomainAuthenticated' | 'Unknown';
+export interface NetworkProfile {
+  interfaceAlias: string;
+  category: NetworkCategory;
+}
+
 export type SettingsResponse = DashboardSettings & {
   lanInterfaces: readonly { name: string; address: string; family: 'IPv4' | 'IPv6'; virtual?: boolean }[];
   /** Whether the saved interface choice currently resolves to an address, even with LAN disabled. */
@@ -133,8 +167,13 @@ export type SettingsResponse = DashboardSettings & {
   automaticLanAddress?: string | null;
   /** Saved listener settings differ from the settings loaded at host startup. */
   restartRequired?: boolean;
+  /** Live listener truth for the loopback and LAN sockets. */
+  listeners?: readonly ListenerStatus[];
+  /** Read-only Windows network categories; empty or absent when unavailable. */
+  networkProfiles?: readonly NetworkProfile[];
 };
-export type UpdateSettingsRequest = Partial<DashboardSettings>;
+/** Clients never write server-derived LAN metadata such as the last observed address. */
+export type UpdateSettingsRequest = Partial<Omit<DashboardSettings, 'lanLastAddress'>>;
 export interface PairBeginRequest { label?: string }
 /** The host displays the six-digit code separately from the pairing URL. */
 export interface PairBeginResponse { code: string; pairingUrl: string; expiresAt: Timestamp }
