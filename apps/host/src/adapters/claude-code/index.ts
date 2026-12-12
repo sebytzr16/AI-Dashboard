@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
-import type { Dirent } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { CAPABILITY_KEYS } from '@aidash/contracts';
@@ -17,16 +17,19 @@ import { PathDeniedError, PathGuard } from '../shared/pathGuard.js';
 import { createRootGuard, type PassiveAdapterOptions } from '../shared/passiveOptions.js';
 import { PollScheduler } from '../shared/pollScheduler.js';
 import {
-  SUPPORTED_CLAUDE_VERSIONS, parseClaudeLine, sessionIdFromPath, textFromBlocks, type ClaudeLine, type ClaudePlanItem,
-  type ClaudePlanUpdate,
+  SUPPORTED_CLAUDE_VERSIONS, parseClaudeLine, parseClaudeSubagentMeta, sessionIdFromPath, textFromBlocks,
+  type ClaudeContentBlock, type ClaudeLine, type ClaudePlanItem, type ClaudePlanUpdate, type ClaudeSpawnInfo,
+  type ClaudeSubagentMeta,
 } from './parse.js';
 
 const MAX_PROJECT_DIRS = 200;
 const MAX_FILES = 500;
 const MAX_LISTED_SESSIONS = 128;
 const MAX_TOOL_STATE = 2048;
+const MAX_SPAWN_LINKS = 2048;
 const MAX_CONTENT_AGENTS = 32;
 const MAX_MESSAGE_TEXT = 16_384;
+const MAX_METADATA_BYTES = 65_536;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -35,6 +38,10 @@ interface SessionState {
   sourceSessionId: string;
   agentId: Id;
   parentAgentId: Id | null;
+  /** Parent Task/Agent tool_use id when the source reports the spawn call. */
+  spawnToolUseId: string | null;
+  subagentMeta: ClaudeSubagentMeta | null;
+  stopped: boolean;
   projectId?: Id;
   name: string;
   model: string | null;
@@ -56,6 +63,16 @@ interface ToolState {
   startedAt: number | null;
 }
 
+/** Minimal child identity retained so completion survives session eviction. */
+interface PendingChild {
+  runtimeSessionId: Id;
+  sourceSessionId: string;
+  parentAgentId: Id;
+  name: string;
+  model: string | null;
+  projectId?: Id;
+}
+
 function isMissingFile(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT';
 }
@@ -67,6 +84,11 @@ function nameForTitle(title: string): string {
 function agentKeyFor(sessionId: string, path: ReturnType<typeof sessionIdFromPath>, line: ClaudeLine): string {
   if (path.subagent) return `${sessionId}:sub:${path.agentKey}`;
   return line.isSidechain ? `${sessionId}:side:${line.agentId ?? 'sidechain'}` : sessionId;
+}
+
+function subagentName(agentKey: string, label: string | null): string {
+  if (label) return nameForTitle(label);
+  return `Claude Code subagent ${agentKey.slice(-12)}`;
 }
 
 /**
@@ -99,7 +121,14 @@ export class ClaudeCodeAdapter implements Adapter {
   private readonly tailers = new Map<string, { tailer: IncrementalJsonlTailer; generation: number }>();
   private transcriptGeneration = 0;
   private readonly sessions = new Map<Id, SessionState>();
+  private readonly subagentMeta = new Map<string, { hash: string; meta: ClaudeSubagentMeta | null }>();
   private readonly toolState = new Map<string, ToolState>();
+  /** Ordered Task/Agent tool_use ids per assistant message uuid. */
+  private readonly spawnToolByMessage = new Map<string, string[]>();
+  private readonly spawnTools = new Map<string, ClaudeSpawnInfo>();
+  /** Completed (non-background) spawn calls, independent of session retention. */
+  private readonly spawnCompletions = new Map<string, Timestamp>();
+  private readonly pendingChildren = new Map<string, PendingChild>();
   private readonly usageTotals = new Map<Id, UsageTotals>();
   private readonly contentByAgent = new Map<Id, BoundedContentBuffer>();
   private readonly seenEvents = new BoundedIdSet(20_000);
@@ -113,6 +142,7 @@ export class ClaudeCodeAdapter implements Adapter {
   private lastDiscoveryAt = 0;
   private outOfBoundaryLines = 0;
   private invalidLines = 0;
+  private invalidMetadata = 0;
   private readFailures = 0;
 
   constructor(options: PassiveAdapterOptions = {}) {
@@ -154,7 +184,12 @@ export class ClaudeCodeAdapter implements Adapter {
     this.connection = null;
     this.tailers.clear();
     this.sessions.clear();
+    this.subagentMeta.clear();
     this.toolState.clear();
+    this.spawnToolByMessage.clear();
+    this.spawnTools.clear();
+    this.spawnCompletions.clear();
+    this.pendingChildren.clear();
     this.usageTotals.clear();
     this.purgeContent();
     this.seenEvents.clear();
@@ -259,14 +294,29 @@ export class ClaudeCodeAdapter implements Adapter {
         this.lastDiscoveryAt = now;
         await this.discover(false, events);
       }
-      for (const [filePath, transcript] of [...this.tailers]) {
+      // Parent transcripts first so a spawn call and its tool_result are visible
+      // before the child records in `subagents/` are linked to it.
+      const transcripts = [...this.tailers].sort(([left], [right]) =>
+        Number(sessionIdFromPath(left).subagent) - Number(sessionIdFromPath(right).subagent));
+      for (const [filePath, transcript] of transcripts) {
         if (connection.signal.aborted) break;
+        const pathInfo = sessionIdFromPath(filePath);
+        let subagentMeta: ClaudeSubagentMeta | null = null;
+        if (pathInfo.subagent) {
+          try {
+            subagentMeta = await this.readSubagentMeta(filePath);
+            if (subagentMeta) this.applySubagentMetaForPath(pathInfo, subagentMeta, events);
+          } catch (error) {
+            this.noteReadFailure(error, events);
+          }
+        }
         let result: JsonlPollResult;
         try {
           result = await transcript.tailer.poll();
         } catch (error) {
           if (isMissingFile(error)) {
             this.tailers.delete(filePath);
+            this.subagentMeta.delete(filePath.replace(/\.jsonl$/i, '.meta.json'));
             continue;
           }
           this.noteReadFailure(error, events);
@@ -280,9 +330,10 @@ export class ClaudeCodeAdapter implements Adapter {
             this.invalidLines++;
             continue;
           }
-          this.handleLine(filePath, transcript.generation, record.lineNumber, line, events);
+          this.handleLine(filePath, transcript.generation, record.lineNumber, line, subagentMeta, events);
         }
       }
+      if (!connection.signal.aborted) this.finishSubagents(events);
     } catch (error) {
       this.noteReadFailure(error, events);
     }
@@ -361,7 +412,10 @@ export class ClaudeCodeAdapter implements Adapter {
     }
   }
 
-  private handleLine(filePath: string, generation: number, lineNumber: number, line: ClaudeLine, events: AdapterEvent[]): void {
+  private handleLine(
+    filePath: string, generation: number, lineNumber: number, line: ClaudeLine,
+    subagentMeta: ClaudeSubagentMeta | null, events: AdapterEvent[],
+  ): void {
     const connection = this.connection;
     if (!connection) return;
     if (line.version) this.sourceVersion = line.version;
@@ -390,7 +444,7 @@ export class ClaudeCodeAdapter implements Adapter {
         state.taskSuffix = `:${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
       }
       state.taskTitle = line.customTitle;
-      if (connection.captureContent) {
+      if (connection.captureContent && !state.stopped) {
         const name = nameForTitle(line.customTitle);
         if (name !== state.name) {
           state.name = name;
@@ -411,7 +465,7 @@ export class ClaudeCodeAdapter implements Adapter {
       return;
     }
 
-    const state = this.ensureSession(sessionId, pathInfo, line, timestamp, generation, events);
+    const state = this.ensureSession(sessionId, pathInfo, line, subagentMeta, timestamp, generation, events);
     if (line.type === 'assistant' || line.role === 'assistant') {
       for (const [index, block] of line.blocks.entries()) {
         const update = block.plan;
@@ -431,6 +485,7 @@ export class ClaudeCodeAdapter implements Adapter {
     sessionId: string,
     pathInfo: ReturnType<typeof sessionIdFromPath>,
     line: ClaudeLine,
+    subagentMeta: ClaudeSubagentMeta | null,
     timestamp: Timestamp,
     generation: number,
     events: AdapterEvent[],
@@ -445,6 +500,8 @@ export class ClaudeCodeAdapter implements Adapter {
       ? `${this.id}:${connection.connectionId}:${sessionId}`
       : null;
     const inferred = !pathInfo.subagent && line.isSidechain;
+    const child = pathInfo.subagent || line.isSidechain;
+    const spawnToolUseId = child ? this.spawnToolUseIdFor(line, subagentMeta) : null;
 
     let state = this.sessions.get(runtimeSessionId);
     if (!state) {
@@ -453,14 +510,22 @@ export class ClaudeCodeAdapter implements Adapter {
         if (oldest !== undefined) this.sessions.delete(oldest);
       }
       const projectId = projectIdFor(this.id, line.cwd);
-      const baseName = pathInfo.subagent ? 'Claude Code subagent' : inferred ? 'Claude Code sidechain' : 'Claude Code';
+      const label = child ? this.childLabel(subagentMeta, spawnToolUseId, connection.captureContent) : null;
+      const baseName = pathInfo.subagent
+        ? subagentName(pathInfo.agentKey, label)
+        : inferred
+          ? label ? nameForTitle(label) : `Claude Code sidechain ${(line.agentId ?? 'sidechain').slice(-12)}`
+          : 'Claude Code';
       state = {
         runtimeSessionId,
         sourceSessionId: sessionId,
         agentId: runtimeSessionId,
         parentAgentId,
+        spawnToolUseId,
+        subagentMeta,
+        stopped: false,
         ...(projectId ? { projectId } : {}),
-        name: connection.captureContent ? baseName : `${baseName} ${agentKey.slice(-12)}`,
+        name: pathInfo.subagent || inferred || connection.captureContent ? baseName : `${baseName} ${agentKey.slice(-12)}`,
         model: line.model,
         announcedModel: null,
         startedAt: timestamp,
@@ -486,6 +551,7 @@ export class ClaudeCodeAdapter implements Adapter {
         runtimeSessionId,
         agentId: runtimeSessionId,
         parentAgentId: parentAgentId ?? undefined,
+        correlationId: this.spawnCorrelation(state),
       }, context);
     }
 
@@ -499,7 +565,8 @@ export class ClaudeCodeAdapter implements Adapter {
       const projectId = projectIdFor(this.id, line.cwd);
       if (projectId) state.projectId = projectId;
     }
-    if (line.model && state.announcedModel !== line.model) {
+    if (subagentMeta) this.applySubagentMeta(state, subagentMeta, timestamp, events);
+    if (!state.stopped && line.model && state.announcedModel !== line.model) {
       state.announcedModel = line.model;
       this.push(events, 'agent.status', {
         status: 'active',
@@ -513,9 +580,63 @@ export class ClaudeCodeAdapter implements Adapter {
         runtimeSessionId,
         agentId: runtimeSessionId,
         parentAgentId: state.parentAgentId ?? undefined,
+        correlationId: this.spawnCorrelation(state),
       }, context);
     }
+    if (!state.stopped && state.parentAgentId) {
+      this.rememberPendingChild(state);
+      if (state.spawnToolUseId) {
+        const completedAt = this.spawnCompletions.get(state.spawnToolUseId);
+        if (completedAt) this.finishChildByToolUse(state.spawnToolUseId, completedAt, events);
+      }
+    }
     return state;
+  }
+
+  private applySubagentMetaForPath(
+    pathInfo: ReturnType<typeof sessionIdFromPath>, meta: ClaudeSubagentMeta, events: AdapterEvent[],
+  ): void {
+    const connection = this.connection;
+    if (!connection || !pathInfo.parentSessionId) return;
+    const runtimeSessionId = `${this.id}:${connection.connectionId}:${pathInfo.parentSessionId}:sub:${pathInfo.agentKey}`;
+    const state = this.sessions.get(runtimeSessionId);
+    if (!state) return;
+    const timestamp = state.lastObservedAt ?? state.startedAt;
+    if (timestamp) this.applySubagentMeta(state, meta, timestamp, events);
+  }
+
+  private applySubagentMeta(
+    state: SessionState, meta: ClaudeSubagentMeta, timestamp: Timestamp, events: AdapterEvent[],
+  ): void {
+    state.subagentMeta = meta;
+    if (!state.spawnToolUseId && meta.toolUseId) state.spawnToolUseId = meta.toolUseId;
+    const label = this.childLabel(meta, state.spawnToolUseId, this.connection?.captureContent === true);
+    if (!state.stopped && label) {
+      const name = nameForTitle(label);
+      if (name !== state.name) {
+        state.name = name;
+        const digest = createHash('sha256').update(name).digest('hex').slice(0, 16);
+        this.push(events, 'agent.status', {
+          status: 'active',
+          statusProvenance: state.inferred ? DERIVED_PROVENANCE : REPORTED_PROVENANCE,
+          name,
+          ...(state.model ? { model: state.model } : {}),
+        }, {
+          eventId: `agent:${state.runtimeSessionId}:label:${digest}`,
+          sourceTimestamp: timestamp,
+          projectId: state.projectId,
+          runtimeSessionId: state.runtimeSessionId,
+          agentId: state.agentId,
+          parentAgentId: state.parentAgentId ?? undefined,
+          correlationId: this.spawnCorrelation(state),
+        }, this.eventContext(state.sourceSessionId));
+      }
+    }
+    if (!state.stopped && state.parentAgentId) this.rememberPendingChild(state);
+    if (!state.stopped && state.spawnToolUseId) {
+      const completedAt = this.spawnCompletions.get(state.spawnToolUseId);
+      if (completedAt) this.finishChildByToolUse(state.spawnToolUseId, completedAt, events);
+    }
   }
 
   private taskRecordKey(recordId: string, metadata: unknown): string {
@@ -669,6 +790,7 @@ export class ClaudeCodeAdapter implements Adapter {
     for (const block of line.blocks) {
       if (block.type === 'tool_use' && block.id && block.name) {
         this.recordToolStart(state, sessionId, block.id, block.name, timestamp, events);
+        if (block.name === 'Task' || block.name === 'Agent') this.recordSpawnTool(line, block);
       }
     }
 
@@ -693,6 +815,7 @@ export class ClaudeCodeAdapter implements Adapter {
     for (const block of line.blocks) {
       if (block.type === 'tool_result' && block.toolUseId) {
         this.recordToolResult(state, sessionId, block.toolUseId, block.isError, timestamp, events);
+        this.completeSpawningTool(block.toolUseId, timestamp, events);
       }
     }
 
@@ -789,6 +912,184 @@ export class ClaudeCodeAdapter implements Adapter {
     this.contentByAgent.clear();
   }
 
+  private spawnCorrelation(state: SessionState): string | undefined {
+    return state.spawnToolUseId ? `${this.id}:${state.sourceSessionId}:${state.spawnToolUseId}` : undefined;
+  }
+
+  /** Remembers which assistant messages issued spawns so a sidechain can link back to one. */
+  private recordSpawnTool(line: ClaudeLine, block: ClaudeContentBlock): void {
+    const toolUseId = block.id;
+    if (!toolUseId) return;
+    if (!this.spawnTools.has(toolUseId)) {
+      if (this.spawnTools.size >= MAX_SPAWN_LINKS) {
+        const oldest = this.spawnTools.keys().next().value;
+        if (oldest !== undefined) this.spawnTools.delete(oldest);
+      }
+      this.spawnTools.set(toolUseId, block.spawn ?? { background: false, label: null });
+    }
+    if (!line.uuid) return;
+    const links = this.spawnToolByMessage.get(line.uuid);
+    if (links) {
+      if (!links.includes(toolUseId)) links.push(toolUseId);
+      return;
+    }
+    if (this.spawnToolByMessage.size >= MAX_SPAWN_LINKS) {
+      const oldest = this.spawnToolByMessage.keys().next().value;
+      if (oldest !== undefined) this.spawnToolByMessage.delete(oldest);
+    }
+    this.spawnToolByMessage.set(line.uuid, [toolUseId]);
+  }
+
+  /** Links a child only when exactly one recorded spawn belongs to the parent message. */
+  private spawnToolUseIdFor(line: ClaudeLine, subagentMeta: ClaudeSubagentMeta | null): string | null {
+    if (subagentMeta?.toolUseId) return subagentMeta.toolUseId;
+    if (!line.parentUuid) return null;
+    const links = this.spawnToolByMessage.get(line.parentUuid);
+    return links && links.length === 1 ? links[0] ?? null : null;
+  }
+
+  private childLabel(
+    meta: ClaudeSubagentMeta | null, spawnToolUseId: string | null, captureContent: boolean,
+  ): string | null {
+    if (!captureContent) return null;
+    const spawnLabel = spawnToolUseId ? this.spawnTools.get(spawnToolUseId)?.label ?? null : null;
+    return meta?.description ?? spawnLabel ?? meta?.agentType ?? null;
+  }
+
+  private rememberPendingChild(state: SessionState): void {
+    if (!state.spawnToolUseId || !state.parentAgentId) return;
+    if (!this.pendingChildren.has(state.spawnToolUseId) && this.pendingChildren.size >= MAX_SPAWN_LINKS) {
+      const oldest = this.pendingChildren.keys().next().value;
+      if (oldest !== undefined) this.pendingChildren.delete(oldest);
+    }
+    this.pendingChildren.set(state.spawnToolUseId, {
+      runtimeSessionId: state.runtimeSessionId,
+      sourceSessionId: state.sourceSessionId,
+      parentAgentId: state.parentAgentId,
+      name: state.name,
+      model: state.model,
+      ...(state.projectId ? { projectId: state.projectId } : {}),
+    });
+  }
+
+  /** A foreground spawn's tool_result proves the child finished; background spawns do not. */
+  private completeSpawningTool(toolUseId: string, timestamp: Timestamp, events: AdapterEvent[]): void {
+    const spawn = this.spawnTools.get(toolUseId);
+    if (!spawn || spawn.background) return;
+    if (!this.spawnCompletions.has(toolUseId) && this.spawnCompletions.size >= MAX_SPAWN_LINKS) {
+      const oldest = this.spawnCompletions.keys().next().value;
+      if (oldest !== undefined) this.spawnCompletions.delete(oldest);
+    }
+    this.spawnCompletions.set(toolUseId, timestamp);
+    this.finishChildByToolUse(toolUseId, timestamp, events);
+  }
+
+  private finishChildByToolUse(toolUseId: string, timestamp: Timestamp, events: AdapterEvent[]): void {
+    const pending = this.pendingChildren.get(toolUseId);
+    if (!pending) return;
+    const state = this.sessions.get(pending.runtimeSessionId) ?? null;
+    this.emitChildStopped(state, pending, toolUseId, timestamp, events);
+  }
+
+  /** Emits child completion without touching the parent agent. */
+  private emitChildStopped(
+    state: SessionState | null, child: PendingChild, spawnToolUseId: string | null,
+    timestamp: Timestamp, events: AdapterEvent[],
+  ): void {
+    if (state?.stopped) {
+      if (spawnToolUseId) this.pendingChildren.delete(spawnToolUseId);
+      return;
+    }
+    if (state) state.stopped = true;
+    if (spawnToolUseId) this.pendingChildren.delete(spawnToolUseId);
+    const name = state?.name ?? child.name;
+    const model = state?.model ?? child.model;
+    this.push(events, 'agent.stopped', {
+      status: 'completed',
+      statusProvenance: REPORTED_PROVENANCE,
+      name,
+      ...(model ? { model } : {}),
+    }, {
+      eventId: `agent:${child.runtimeSessionId}:stopped`,
+      sourceTimestamp: timestamp,
+      projectId: state?.projectId ?? child.projectId,
+      runtimeSessionId: child.runtimeSessionId,
+      agentId: child.runtimeSessionId,
+      parentAgentId: child.parentAgentId,
+      correlationId: spawnToolUseId ? `${this.id}:${child.sourceSessionId}:${spawnToolUseId}` : undefined,
+    }, this.eventContext(child.sourceSessionId));
+  }
+
+  /**
+   * Reads the optional sibling `.meta.json` for a subagent transcript. Content is
+   * hashed rather than keyed on mtime/size so a same-size rewrite is never missed.
+   */
+  private async readSubagentMeta(transcriptPath: string): Promise<ClaudeSubagentMeta | null> {
+    const metaPath = transcriptPath.replace(/\.jsonl$/i, '.meta.json');
+    if (metaPath === transcriptPath || !this.guard.isAllowed(metaPath)) return null;
+    let info: Stats;
+    try {
+      info = await this.guard.statFile(metaPath);
+    } catch (error) {
+      if (isMissingFile(error)) {
+        this.subagentMeta.delete(metaPath);
+        return null;
+      }
+      throw error;
+    }
+    if (info.size > MAX_METADATA_BYTES) {
+      this.invalidMetadata++;
+      this.subagentMeta.set(metaPath, { hash: `size:${info.size}`, meta: null });
+      return null;
+    }
+    const handle = await this.guard.openReadOnly(metaPath);
+    let bytes: Buffer | null = null;
+    try {
+      const buffer = Buffer.alloc(info.size);
+      let offset = 0;
+      while (offset < info.size) {
+        const result = await handle.read(buffer, offset, info.size - offset, offset);
+        if (result.bytesRead <= 0) break;
+        offset += result.bytesRead;
+      }
+      if (offset === info.size) bytes = buffer;
+    } finally {
+      await handle.close();
+    }
+    if (bytes === null) {
+      this.invalidMetadata++;
+      this.subagentMeta.set(metaPath, { hash: 'unreadable', meta: null });
+      return null;
+    }
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const cached = this.subagentMeta.get(metaPath);
+    if (cached && cached.hash === hash) return cached.meta;
+    let meta: ClaudeSubagentMeta | null = null;
+    try {
+      meta = parseClaudeSubagentMeta(JSON.parse(bytes.toString('utf8')) as unknown);
+    } catch {
+      this.invalidMetadata++;
+    }
+    this.subagentMeta.set(metaPath, { hash, meta });
+    return meta;
+  }
+
+  /** Emits child completion from reported metadata without touching the parent agent. */
+  private finishSubagents(events: AdapterEvent[]): void {
+    for (const state of this.sessions.values()) {
+      if (state.stopped || !state.parentAgentId || !state.subagentMeta?.finished) continue;
+      if (!state.lastObservedAt) continue;
+      this.emitChildStopped(state, {
+        runtimeSessionId: state.runtimeSessionId,
+        sourceSessionId: state.sourceSessionId,
+        parentAgentId: state.parentAgentId,
+        name: state.name,
+        model: state.model,
+        ...(state.projectId ? { projectId: state.projectId } : {}),
+      }, state.spawnToolUseId, state.lastObservedAt, events);
+    }
+  }
+
   private eventContext(sourceSessionId: string | null): EventContext {
     const connection = this.connection;
     return {
@@ -833,7 +1134,7 @@ export class ClaudeCodeAdapter implements Adapter {
 
   /** Diagnostics without exposing paths or content. */
   getDiagnostics(): {
-    tailers: number; sessions: number; outOfBoundaryLines: number; invalidLines: number;
+    tailers: number; sessions: number; outOfBoundaryLines: number; invalidLines: number; invalidMetadata: number;
     readFailures: number; sourceVersion: string | null;
   } {
     return {
@@ -841,6 +1142,7 @@ export class ClaudeCodeAdapter implements Adapter {
       sessions: this.sessions.size,
       outOfBoundaryLines: this.outOfBoundaryLines,
       invalidLines: this.invalidLines,
+      invalidMetadata: this.invalidMetadata,
       readFailures: this.readFailures,
       sourceVersion: this.sourceVersion,
     };

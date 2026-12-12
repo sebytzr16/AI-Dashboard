@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { AdapterEvent } from '@aidash/contracts';
@@ -299,6 +299,395 @@ describe('ClaudeCodeAdapter', () => {
 
     const totals = await adapter.getUsage(RUNTIME_ID);
     expect(totals).toMatchObject({ inputTokens: 60, outputTokens: 18 });
+  });
+
+  it('links subagent transcripts to the parent agent and completes the child independently', async () => {
+    const home = await makeHome('claude-subagent');
+    const projectDir = join(home, '.claude', 'projects', 'project-alpha');
+    const subagentDir = join(projectDir, SESSION_ID, 'subagents');
+    await mkdir(subagentDir, { recursive: true });
+    const mainFile = join(projectDir, 'session.jsonl');
+    const agentKey = 'agent-a1d372be4cc5afd89';
+    const childFile = join(subagentDir, `${agentKey}.jsonl`);
+    const metaFile = join(subagentDir, `${agentKey}.meta.json`);
+    await writeFile(mainFile, '', 'utf8');
+    await writeFile(childFile, '', 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const parentToolUseId = 'toolu_01QepsdccSmDMGNrhwbi9xXH';
+    const parentTimestamp = '2026-11-28T09:05:00.000Z';
+    const childTimestamp = '2026-11-28T09:06:00.000Z';
+    const description = 'Sonnet: design pass';
+    const childId = `claude-code:conn-test:${SESSION_ID}:sub:${agentKey}`;
+    await writeFile(metaFile, JSON.stringify({
+      agentType: 'general-purpose', description, toolUseId: parentToolUseId, spawnDepth: 1, finished: false,
+    }), 'utf8');
+    await appendFile(mainFile, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      cwd: 'C:\\dev\\demo-project',
+      timestamp: parentTimestamp,
+      message: {
+        id: 'msg-parent',
+        role: 'assistant',
+        model: 'claude-sonnet-4',
+        content: [{ type: 'tool_use', id: parentToolUseId, name: 'Task', input: { description, run_in_background: true } }],
+      },
+    }), 'utf8');
+    await appendFile(childFile, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      agentId: 'a1d372be4cc5afd89',
+      isSidechain: true,
+      cwd: 'C:\\dev\\demo-project',
+      timestamp: childTimestamp,
+      message: { id: 'msg-child', role: 'assistant', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'synthetic' }] },
+    }), 'utf8');
+
+    const events = await adapter.collect();
+    const started = eventsOfType(events, 'agent.started');
+    expect(started).toHaveLength(2);
+    const childStart = started.find((event) => event.agentId === childId);
+    expect(childStart).toMatchObject({
+      agentId: childId,
+      parentAgentId: RUNTIME_ID,
+      correlationId: `claude-code:${SESSION_ID}:${parentToolUseId}`,
+      payload: { name: `Claude Code · ${description}`, status: 'active' },
+    });
+    const toolStart = eventsOfType(events, 'tool.started').find((event) => event.payload.invocationId === parentToolUseId);
+    expect(toolStart?.correlationId).toBe(childStart?.correlationId);
+    expect(eventsOfType(events, 'agent.stopped')).toHaveLength(0);
+
+    await writeFile(metaFile, JSON.stringify({
+      agentType: 'general-purpose', description, toolUseId: parentToolUseId, spawnDepth: 1, finished: true,
+      finishedAt: '2026-11-28T09:07:00.000Z',
+    }), 'utf8');
+    const finished = await adapter.collect();
+    const stopped = eventsOfType(finished, 'agent.stopped');
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]).toMatchObject({
+      agentId: childId,
+      parentAgentId: RUNTIME_ID,
+      correlationId: `claude-code:${SESSION_ID}:${parentToolUseId}`,
+      payload: { name: `Claude Code · ${description}`, status: 'completed' },
+    });
+    expect(stopped.some((event) => event.agentId === RUNTIME_ID)).toBe(false);
+
+    const sessions = await adapter.listSessions();
+    expect(sessions.map((session) => session.sourceSessionId)).toEqual([SESSION_ID, SESSION_ID]);
+    await adapter.disconnect();
+  });
+
+  it('keeps subagent labels opaque without capture and links embedded sidechain records', async () => {
+    const home = await makeHome('claude-sidechain');
+    const projectDir = join(home, '.claude', 'projects', 'project-alpha');
+    const subagentDir = join(projectDir, SESSION_ID, 'subagents');
+    await mkdir(subagentDir, { recursive: true });
+    const mainFile = join(projectDir, 'session.jsonl');
+    const agentKey = 'agent-a1d372be4cc5afd89';
+    const childFile = join(subagentDir, `${agentKey}.jsonl`);
+    await writeFile(mainFile, '', 'utf8');
+    await writeFile(childFile, '', 'utf8');
+    await writeFile(join(subagentDir, `${agentKey}.meta.json`), JSON.stringify({
+      description: 'Private team member name', toolUseId: 'toolu-private', finished: false,
+    }), 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: false });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+    const timestamp = '2026-11-28T09:10:00.000Z';
+    const sidechainAgentId = 'b1d372be4cc5afd89';
+    await appendFile(mainFile, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      agentId: sidechainAgentId,
+      isSidechain: true,
+      timestamp,
+      message: { id: 'msg-sidechain', role: 'assistant', content: [{ type: 'text', text: 'synthetic' }] },
+    }), 'utf8');
+    await appendFile(childFile, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      agentId: 'a1d372be4cc5afd89',
+      isSidechain: true,
+      timestamp,
+      message: { id: 'msg-child', role: 'assistant', content: [{ type: 'text', text: 'synthetic' }] },
+    }), 'utf8');
+
+    const events = await adapter.collect();
+    expect(JSON.stringify(events)).not.toContain('Private team member name');
+    const started = eventsOfType(events, 'agent.started');
+    expect(started).toHaveLength(2);
+    expect(started.find((event) => event.agentId === `claude-code:conn-test:${SESSION_ID}:sub:${agentKey}`)).toMatchObject({
+      parentAgentId: RUNTIME_ID,
+      payload: { name: `Claude Code subagent ${agentKey.slice(-12)}` },
+    });
+    expect(started.find((event) => event.agentId === `claude-code:conn-test:${SESSION_ID}:side:${sidechainAgentId}`)).toMatchObject({
+      parentAgentId: RUNTIME_ID,
+    });
+    expect(eventsOfType(events, 'agent.stopped')).toHaveLength(0);
+    await adapter.disconnect();
+  });
+
+  it('links embedded sidechain rows to the parent Task tool_use', async () => {
+    const home = await makeHome('claude-sidechain-spawn');
+    const projectDir = join(home, '.claude', 'projects', 'project-alpha');
+    await mkdir(projectDir, { recursive: true });
+    const mainFile = join(projectDir, 'session.jsonl');
+    await writeFile(mainFile, '', 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: false });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const parentToolUseId = 'toolu-sidechain-parent';
+    const parentUuid = 'asst-spawn-parent';
+    const sidechainAgentId = 'c1d372be4cc5afd89';
+    const timestamp = '2026-11-28T09:20:00.000Z';
+    await appendFile(mainFile, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      uuid: parentUuid,
+      cwd: 'C:\\dev\\demo-project',
+      timestamp,
+      message: {
+        id: 'msg-spawn-parent',
+        role: 'assistant',
+        model: 'claude-sonnet-4',
+        content: [{ type: 'tool_use', id: parentToolUseId, name: 'Task', input: { description: 'Child work' } }],
+      },
+    }), 'utf8');
+    await appendFile(mainFile, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      agentId: sidechainAgentId,
+      isSidechain: true,
+      parentUuid,
+      timestamp: '2026-11-28T09:21:00.000Z',
+      message: { id: 'msg-sidechain-child', role: 'assistant', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'synthetic' }] },
+    }), 'utf8');
+
+    const events = await adapter.collect();
+    const childId = `claude-code:conn-test:${SESSION_ID}:side:${sidechainAgentId}`;
+    const childStart = eventsOfType(events, 'agent.started').find((event) => event.agentId === childId);
+    expect(childStart).toMatchObject({
+      parentAgentId: RUNTIME_ID,
+      correlationId: `claude-code:${SESSION_ID}:${parentToolUseId}`,
+    });
+    const toolStart = eventsOfType(events, 'tool.started').find((event) => event.payload.invocationId === parentToolUseId);
+    expect(toolStart?.correlationId).toBe(childStart?.correlationId);
+    await adapter.disconnect();
+  });
+
+  it('leaves sidechain children unlinked when one assistant record has several Task calls', async () => {
+    const home = await makeHome('claude-fanout');
+    const projectDir = join(home, '.claude', 'projects', 'project-alpha');
+    await mkdir(projectDir, { recursive: true });
+    const mainFile = join(projectDir, 'session.jsonl');
+    await writeFile(mainFile, '', 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: false });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const parentUuid = 'asst-fanout-parent';
+    await appendFile(mainFile, jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      uuid: parentUuid,
+      cwd: 'C:\\dev\\demo-project',
+      timestamp: '2026-11-28T09:40:00.000Z',
+      message: {
+        id: 'msg-fanout',
+        role: 'assistant',
+        model: 'claude-sonnet-4',
+        content: [
+          { type: 'tool_use', id: 'toolu-fanout-a', name: 'Task', input: { description: 'First worker' } },
+          { type: 'tool_use', id: 'toolu-fanout-b', name: 'Task', input: { description: 'Second worker' } },
+        ],
+      },
+    }), 'utf8');
+    const child = (agentId: string, id: string) => jsonLine({
+      type: 'assistant', sessionId: SESSION_ID, agentId, isSidechain: true, parentUuid,
+      timestamp: '2026-11-28T09:41:00.000Z',
+      message: { id, role: 'assistant', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'synthetic' }] },
+    });
+    await appendFile(mainFile, child('e1d372be4cc5afd89', 'msg-fanout-a') + child('e2d372be4cc5afd89', 'msg-fanout-b'), 'utf8');
+
+    const events = await adapter.collect();
+    const children = eventsOfType(events, 'agent.started').filter((event) => event.parentAgentId === RUNTIME_ID);
+    expect(children).toHaveLength(2);
+    expect(children.every((event) => event.correlationId === undefined)).toBe(true);
+    expect(eventsOfType(events, 'tool.started').map((event) => event.payload.invocationId))
+      .toEqual(['toolu-fanout-a', 'toolu-fanout-b']);
+    await adapter.disconnect();
+  });
+
+  it('completes an embedded sidechain child from the parent Task tool_result without metadata', async () => {
+    const home = await makeHome('claude-toolresult-complete');
+    const projectDir = join(home, '.claude', 'projects', 'project-alpha');
+    await mkdir(projectDir, { recursive: true });
+    const mainFile = join(projectDir, 'session.jsonl');
+    await writeFile(mainFile, '', 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: false });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const parentUuid = 'asst-result-parent';
+    const toolUseId = 'toolu-result-parent';
+    const childAgentId = 'f1d372be4cc5afd89';
+    await appendFile(mainFile, [
+      {
+        type: 'assistant', sessionId: SESSION_ID, uuid: parentUuid, cwd: 'C:\\dev\\demo-project',
+        timestamp: '2026-11-28T09:50:00.000Z',
+        message: {
+          id: 'msg-result-parent', role: 'assistant', model: 'claude-sonnet-4',
+          content: [{ type: 'tool_use', id: toolUseId, name: 'Task', input: { description: 'Child work' } }],
+        },
+      },
+      {
+        type: 'assistant', sessionId: SESSION_ID, uuid: 'asst-result-child', agentId: childAgentId,
+        isSidechain: true, parentUuid, timestamp: '2026-11-28T09:51:00.000Z',
+        message: { id: 'msg-result-child', role: 'assistant', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'synthetic' }] },
+      },
+      {
+        type: 'user', sessionId: SESSION_ID, timestamp: '2026-11-28T09:52:00.000Z',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'synthetic' }] },
+      },
+    ].map(jsonLine).join(''), 'utf8');
+
+    const events = await adapter.collect();
+    const childId = `claude-code:conn-test:${SESSION_ID}:side:${childAgentId}`;
+    const childStart = eventsOfType(events, 'agent.started').find((event) => event.agentId === childId);
+    expect(childStart).toMatchObject({
+      parentAgentId: RUNTIME_ID,
+      correlationId: `claude-code:${SESSION_ID}:${toolUseId}`,
+    });
+    expect(eventsOfType(events, 'agent.stopped')).toMatchObject([{
+      agentId: childId,
+      parentAgentId: RUNTIME_ID,
+      correlationId: `claude-code:${SESSION_ID}:${toolUseId}`,
+      payload: { status: 'completed' },
+    }]);
+    expect(eventsOfType(events, 'tool.completed').some((event) => event.payload.invocationId === toolUseId)).toBe(true);
+    await adapter.disconnect();
+  });
+
+  it('re-reads subagent metadata when a rewrite keeps the same size and mtime', async () => {
+    const home = await makeHome('claude-meta-cache');
+    const projectDir = join(home, '.claude', 'projects', 'project-alpha');
+    const subagentDir = join(projectDir, SESSION_ID, 'subagents');
+    await mkdir(subagentDir, { recursive: true });
+    const agentKey = 'agent-cafe00000000001';
+    const childFile = join(subagentDir, `${agentKey}.jsonl`);
+    const metaFile = join(subagentDir, `${agentKey}.meta.json`);
+    await writeFile(childFile, '', 'utf8');
+
+    const first = JSON.stringify({ toolUseId: 'toolu-cache', description: 'same', finished: false, pad: '' });
+    const second = JSON.stringify({ toolUseId: 'toolu-cache', description: 'same', finished: true, pad: 'x' });
+    expect(Buffer.byteLength(second)).toBe(Buffer.byteLength(first));
+
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: false });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await writeFile(metaFile, first, 'utf8');
+    const fixed = new Date('2026-11-28T08:00:00.000Z');
+    await utimes(metaFile, fixed, fixed);
+    await adapter.connect(options);
+    await appendFile(childFile, jsonLine({
+      type: 'assistant', sessionId: SESSION_ID, agentId: agentKey.slice('agent-'.length), isSidechain: true,
+      timestamp: '2026-11-28T10:00:00.000Z',
+      message: { id: 'msg-meta-cache', role: 'assistant', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'synthetic' }] },
+    }), 'utf8');
+
+    const started = await adapter.collect();
+    expect(eventsOfType(started, 'agent.stopped')).toHaveLength(0);
+
+    await writeFile(metaFile, second, 'utf8');
+    await utimes(metaFile, fixed, fixed);
+    const finished = await adapter.collect();
+    expect(eventsOfType(finished, 'agent.stopped')).toMatchObject([{
+      agentId: `claude-code:conn-test:${SESSION_ID}:sub:${agentKey}`,
+      parentAgentId: RUNTIME_ID,
+      payload: { status: 'completed' },
+    }]);
+    await adapter.disconnect();
+  });
+
+  it('labels team members from transcript spawn names with capture on', async () => {
+    const home = await makeHome('claude-team-labels');
+    const projectDir = join(home, '.claude', 'projects', 'project-alpha');
+    await mkdir(projectDir, { recursive: true });
+    const mainFile = join(projectDir, 'session.jsonl');
+    await writeFile(mainFile, '', 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const spawn = (uuid: string, toolUseId: string, input: unknown, minute: string) => jsonLine({
+      type: 'assistant', sessionId: SESSION_ID, uuid, cwd: 'C:\\dev\\demo-project',
+      timestamp: `2026-11-28T09:${minute}:00.000Z`,
+      message: {
+        id: `msg-${uuid}`, role: 'assistant', model: 'claude-sonnet-4',
+        content: [{ type: 'tool_use', id: toolUseId, name: 'Task', input }],
+      },
+    });
+    const child = (agentId: string, parentUuid: string, minute: string) => jsonLine({
+      type: 'assistant', sessionId: SESSION_ID, agentId, isSidechain: true, parentUuid,
+      timestamp: `2026-11-28T09:${minute}:00.000Z`,
+      message: { id: `msg-${agentId}`, role: 'assistant', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'synthetic' }] },
+    });
+    await appendFile(mainFile,
+      spawn('asst-team-reviewer', 'toolu-team-reviewer', { description: 'Team reviewer', subagent_type: 'reviewer' }, '55')
+      + child('a1d372be4cc5afd89', 'asst-team-reviewer', '56')
+      + spawn('asst-team-research', 'toolu-team-research', { subagent_type: 'researcher' }, '57')
+      + child('a2d372be4cc5afd89', 'asst-team-research', '58'), 'utf8');
+
+    const events = await adapter.collect();
+    const names = eventsOfType(events, 'agent.started')
+      .filter((event) => event.parentAgentId === RUNTIME_ID)
+      .map((event) => event.payload.name);
+    expect(names).toEqual(['Claude Code · Team reviewer', 'Claude Code · researcher']);
+    await adapter.disconnect();
+  });
+
+  it('does not revive a completed subagent when a later model status arrives', async () => {
+    const home = await makeHome('claude-subagent-revival');
+    const projectDir = join(home, '.claude', 'projects', 'project-alpha');
+    const subagentDir = join(projectDir, SESSION_ID, 'subagents');
+    await mkdir(subagentDir, { recursive: true });
+    const agentKey = 'agent-d1d372be4cc5afd89';
+    const childFile = join(subagentDir, `${agentKey}.jsonl`);
+    const metaFile = join(subagentDir, `${agentKey}.meta.json`);
+    await writeFile(childFile, '', 'utf8');
+    await writeFile(metaFile, JSON.stringify({ toolUseId: 'toolu-done', finished: true }), 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: false });
+    const adapter = createClaudeCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const childId = `claude-code:conn-test:${SESSION_ID}:sub:${agentKey}`;
+    const child = (model: string, id: string, timestamp: string) => jsonLine({
+      type: 'assistant',
+      sessionId: SESSION_ID,
+      agentId: 'd1d372be4cc5afd89',
+      isSidechain: true,
+      timestamp,
+      message: { id, role: 'assistant', model, content: [{ type: 'text', text: 'synthetic' }] },
+    });
+    await appendFile(childFile, child('claude-sonnet-4', 'msg-done', '2026-11-28T09:30:00.000Z'), 'utf8');
+    const first = await adapter.collect();
+    expect(eventsOfType(first, 'agent.stopped')).toMatchObject([{ agentId: childId }]);
+
+    await appendFile(childFile, child('claude-opus-4', 'msg-after', '2026-11-28T09:31:00.000Z'), 'utf8');
+    const after = await adapter.collect();
+    expect(eventsOfType(after, 'agent.status').some((event) => event.agentId === childId)).toBe(false);
+    expect(eventsOfType(after, 'agent.stopped')).toHaveLength(0);
+    await adapter.disconnect();
   });
 
   it('keeps prompt/response text only in the opt-in bounded buffer', async () => {
