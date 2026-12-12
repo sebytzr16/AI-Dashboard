@@ -217,7 +217,11 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const registry = new AdapterRegistry((adapterId, health) => diagnostics.reportAdapter(adapterId, health));
 
   const bus = new EventBus((id, event) => sessions.accepts(id) && acceptsIntegrationEvent(event), (event) => {
+    // Capture the host intake clock here, next to append: adapter timestamps describe
+    // the source, not when the host actually received the event.
+    const ingestAt = Date.now();
     store.append(event);
+    diagnostics.recordIngest(event, ingestAt);
     projection.apply(event);
     metrics.apply(event);
     if (event.type === 'adapter.health') {
@@ -286,6 +290,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     acceptsAlert,
     projection,
     (context) => auth.isContextCurrent(context),
+    (sentAt, events) => diagnostics.recordSend(sentAt, events),
   );
 
   let sourceAbort: AbortController | undefined;
@@ -674,7 +679,12 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
         console.warn('Aggregate history stats failed:',
           error instanceof Error ? error.message : 'unknown error');
       }
-      return { ingestion: diagnostics.ingestion(bus), store: storeStats, runtime: runtime.snapshot() };
+      return {
+        ingestion: diagnostics.ingestion(bus),
+        store: storeStats,
+        runtime: runtime.snapshot(),
+        latency: diagnostics.latencyStats(),
+      };
     });
     registerSnapshotRoutes(app, snapshot);
     registerTelemetryRoutes(app, store, snapshot);

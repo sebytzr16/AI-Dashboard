@@ -3,6 +3,7 @@ import type { ClientMessage, ServerMessage } from '@aidash/contracts';
 import { readDeviceToken, setUnauthorizedListener } from './api';
 import type { TabletRecovery } from './tabletLink';
 import { useDashboard } from '../store';
+import { noteHelloReceived, noteHelloSent, recordEventBatch, resetLatency } from '../store/latency';
 import {
   PAIR_ONBOARDING_PATH, requirePairing, shouldStartStream, unauthorizedPairPath,
 } from '../app/router';
@@ -163,12 +164,13 @@ export function startStream(recoverTablet?: TabletRecovery): () => void {
     send(client, { type: 'ack', workSessionId: cursor.workSessionId, hostSequence: cursor.lastHostSequence });
   }
 
-  function handleMessage(client: WebSocket, message: ServerMessage): void {
+  function handleMessage(client: WebSocket, message: ServerMessage, receivedAt: number): void {
     const state = useDashboard.getState();
     switch (message.type) {
       case 'hello':
         // The socket is open, but the tablet is not live until a snapshot arrives.
         // Backoff resets only when a snapshot proves the host is serving this tab.
+        noteHelloReceived(message.sentAt, receivedAt);
         return;
       case 'snapshot':
         state.applySnapshot(message.snapshot);
@@ -181,12 +183,15 @@ export function startStream(recoverTablet?: TabletRecovery): () => void {
           workSessionId: message.workSessionId,
           lastHostSequence: message.throughHostSequence,
         }, message.state)) {
-          // An empty reconnect cursor asks the host for a fresh snapshot.
+          // An empty reconnect cursor asks the host for a fresh snapshot. Latency from the
+          // rejected connection would otherwise survive into the new one.
+          resetLatency();
           state.reset(true);
           client.close(1000);
           return;
         }
         acknowledge(client);
+        recordEventBatch(message.events, message.sentAt, receivedAt, state.bumpLatencyRevision);
         return;
       case 'metric.batch':
         state.applyMetrics(message.samples, message.workSessionId);
@@ -194,11 +199,14 @@ export function startStream(recoverTablet?: TabletRecovery): () => void {
       case 'gap':
         // Drop stale state, then wait for the fresh snapshot that follows. The flag
         // survives the snapshot so the banner explains the missing window.
+        resetLatency(true);
         state.reset();
         state.setGap(true);
         return;
       case 'session.closed':
       case 'reset':
+        // The socket stays open across a session reset, so the clock offset survives.
+        resetLatency(true);
         state.reset();
         return;
       case 'alert':
@@ -329,12 +337,16 @@ export function startStream(recoverTablet?: TabletRecovery): () => void {
 
     client.addEventListener('open', () => {
       touchWatchdog(client);
-      send(client, { type: 'hello', ...useDashboard.getState().cursor });
+      // Stamp the request so the hello reply can estimate the host clock offset.
+      const sentAt = Date.now();
+      noteHelloSent(sentAt);
+      send(client, { type: 'hello', ...useDashboard.getState().cursor, sentAt });
     });
 
     client.addEventListener('message', (event: MessageEvent) => {
       touchWatchdog(client);
       if (typeof event.data !== 'string') return;
+      const receivedAt = Date.now();
       let message: ServerMessage;
       try {
         message = JSON.parse(event.data) as ServerMessage;
@@ -343,7 +355,7 @@ export function startStream(recoverTablet?: TabletRecovery): () => void {
         return;
       }
       try {
-        handleMessage(client, message);
+        handleMessage(client, message, receivedAt);
       } catch {
         client.close(1000);
       }

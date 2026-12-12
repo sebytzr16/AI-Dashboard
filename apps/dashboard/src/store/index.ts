@@ -34,6 +34,9 @@ export interface DashboardStore {
   gapGeneration: number;
   projectId: string | null;
   privacyMode: boolean;
+  /** Bumped when a latency sample is recorded so `selectLatencyStats` re-runs. */
+  latencyRevision: number;
+  bumpLatencyRevision(): void;
   setConnection(connection: ConnectionState): void;
   selectProject(projectId: string | null): void;
   setPrivacyMode(privacyMode: boolean): void;
@@ -93,7 +96,9 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   gapGeneration: 0,
   projectId: null,
   privacyMode: false,
+  latencyRevision: 0,
 
+  bumpLatencyRevision: () => set((state) => ({ latencyRevision: state.latencyRevision + 1 })),
   setConnection: (connection) => set((state) => ({
     connection,
     // Only a live connection dropping is a reconnect: the first-ever failed

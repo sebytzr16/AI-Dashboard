@@ -17,13 +17,19 @@ const HELLO_DEADLINE_MS = 5000;
 /** Bound on waiting for a peer to answer the 1001 close frame before terminating. */
 export const CLOSE_TERMINATE_GRACE_MS = 1_000;
 
+/** A queued message plus whether the transport should stamp it when it is actually sent. */
+interface QueuedMessage {
+  message: ServerMessage;
+  measure: boolean;
+}
+
 interface Peer {
   auth: AuthContext;
   cursor: StreamCursor | null;
   snapshot: DashboardSnapshot | null;
   lastAck: number | null;
   deadline: number;
-  queue: ServerMessage[];
+  queue: QueuedMessage[];
   metricWatermark: string;
 }
 
@@ -46,6 +52,7 @@ export class RealtimeHub {
     private readonly projection?: Pick<Projection, 'revision' | 'tick'>,
     /** Re-checked per send so a rotated or revoked device stops receiving even if its close failed. */
     private readonly isCredentialCurrent?: (auth: AuthContext) => boolean,
+    private readonly onBatchSent?: (sentAt: number, events: readonly NormalizedEvent[]) => void,
   ) {
     this.flushTimer = setInterval(() => this.flush(), batchMs).unref();
     this.heartbeatTimer = setInterval(() => this.heartbeat(), heartbeatMs).unref();
@@ -162,20 +169,21 @@ export class RealtimeHub {
     const acceptsAlert = keepAlert ?? this.acceptsAlert ?? (() => true);
     const acceptsIntegration = keepIntegration ?? (() => true);
     for (const peer of this.peers.values()) {
-      peer.queue = peer.queue.flatMap((message): ServerMessage[] => {
+      peer.queue = peer.queue.flatMap((queued): QueuedMessage[] => {
+        const message = queued.message;
         if (message.type === 'event.batch') {
           const events = message.events.filter(keepEvent);
           // The replacement snapshot is built after enablement changes. Keep only
           // replayable events from queued batches at the previous visibility.
           const { state: _state, ...batch } = message;
-          return events.length ? [{ ...batch, events }] : [];
+          return events.length ? [{ ...queued, message: { ...batch, events } }] : [];
         }
         if (message.type === 'metric.batch') {
           const samples = message.samples.filter(acceptsSample);
-          return samples.length ? [{ ...message, samples }] : [];
+          return samples.length ? [{ ...queued, message: { ...message, samples } }] : [];
         }
         if (message.type === 'alert') {
-          return acceptsAlert(message.alert) ? [message] : [];
+          return acceptsAlert(message.alert) ? [queued] : [];
         }
         if (message.type === 'snapshot') {
           if (this.projection) return [];
@@ -185,25 +193,28 @@ export class RealtimeHub {
           const keepsAgent = (sample: MetricSample): boolean =>
             (sample.scope.kind !== 'agent' || visible.has(sample.scope.id)) && acceptsSample(sample);
           return [{
-            ...message,
-            snapshot: {
-              ...snapshot,
-              agents,
-              connections: snapshot.connections.filter((connection) => acceptsIntegration(connection.integrationId)),
-              integrations: snapshot.integrations.filter((integration) => acceptsIntegration(integration.id)),
-              groups: snapshot.groups
-                .map((group) => ({ ...group, agentIds: group.agentIds.filter((id) => visible.has(id)) }))
-                .filter((group) => group.agentIds.length > 0),
-              recentEvents: snapshot.recentEvents.filter(keepEvent),
-              samples: snapshot.samples.filter(keepsAgent),
-              alerts: snapshot.alerts.filter(acceptsAlert),
-              notes: snapshot.notes.filter((note) => note.agentId === undefined || visible.has(note.agentId)),
-              rollups: snapshot.rollups.filter((rollup) =>
-                rollup.scope.kind !== 'agent' || visible.has(rollup.scope.id)),
+            ...queued,
+            message: {
+              ...message,
+              snapshot: {
+                ...snapshot,
+                agents,
+                connections: snapshot.connections.filter((connection) => acceptsIntegration(connection.integrationId)),
+                integrations: snapshot.integrations.filter((integration) => acceptsIntegration(integration.id)),
+                groups: snapshot.groups
+                  .map((group) => ({ ...group, agentIds: group.agentIds.filter((id) => visible.has(id)) }))
+                  .filter((group) => group.agentIds.length > 0),
+                recentEvents: snapshot.recentEvents.filter(keepEvent),
+                samples: snapshot.samples.filter(keepsAgent),
+                alerts: snapshot.alerts.filter(acceptsAlert),
+                notes: snapshot.notes.filter((note) => note.agentId === undefined || visible.has(note.agentId)),
+                rollups: snapshot.rollups.filter((rollup) =>
+                  rollup.scope.kind !== 'agent' || visible.has(rollup.scope.id)),
+              },
             },
           }];
         }
-        return [message];
+        return [queued];
       });
     }
   }
@@ -265,10 +276,11 @@ export class RealtimeHub {
         const { kind: _kind, ...gap } = result;
         this.send(socket, { type: 'gap', ...gap });
       } else if (result.events.length > 0) {
+        // Catch-up history is not live transport: send it without a send stamp.
         this.send(socket, {
           type: 'event.batch', events: result.events,
           workSessionId: result.workSessionId, throughHostSequence: result.throughHostSequence,
-        });
+        }, false);
       }
     }
     // A fresh snapshot always follows replay or a gap, at a consistent horizon.
@@ -367,7 +379,7 @@ export class RealtimeHub {
     peer.metricWatermark = this.projection ? new Date().toISOString() : snapshot.asOf;
   }
 
-  private send(socket: WebSocket, message: ServerMessage): void {
+  private send(socket: WebSocket, message: ServerMessage, measure = true): void {
     const peer = this.peers.get(socket);
     if (!peer || socket.readyState !== 1) return;
     if (!this.isPeerAuthorized(peer)) {
@@ -378,8 +390,24 @@ export class RealtimeHub {
       this.drop(socket);
       return;
     }
-    peer.queue.push(message);
+    peer.queue.push({ message, measure });
     this.drain(socket, peer);
+  }
+
+  /**
+   * Stamps the host clock when the message is actually handed to the transport,
+   * not when it was queued, so a batch held by backpressure does not understate
+   * ingest-to-send and overstate send-to-receive. Replayed catch-up batches are
+   * sent unmeasured.
+   */
+  private stampSend(queued: QueuedMessage): ServerMessage {
+    const { message, measure } = queued;
+    if (!measure || (message.type !== 'hello' && message.type !== 'event.batch' && message.type !== 'metric.batch')) {
+      return message;
+    }
+    const sentAt = Date.now();
+    if (message.type === 'event.batch' && this.onBatchSent) this.onBatchSent(sentAt, message.events);
+    return { ...message, sentAt };
   }
 
   private drain(socket: WebSocket, peer: Peer): void {
@@ -388,7 +416,7 @@ export class RealtimeHub {
       const next = peer.queue.shift();
       if (next === undefined) return;
       try {
-        socket.send(JSON.stringify(next));
+        socket.send(JSON.stringify(this.stampSend(next)));
       } catch {
         this.drop(socket);
         return;

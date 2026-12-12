@@ -1,8 +1,9 @@
 import type {
-  AgentGroup, AgentInstance, AgentRole, AgentStatus, DashboardPanel, DashboardSnapshot, Id, MetricRollup,
+  AgentGroup, AgentInstance, AgentRole, AgentStatus, DashboardPanel, DashboardSnapshot, Id, LatencyStats, MetricRollup,
   MetricSample, MetricScope, PanelTarget, Project, Quality,
 } from '@aidash/contracts';
 import { DEFAULT_AGENT_ROLES, catalogIntegrationId } from '@aidash/contracts';
+import { readLatencyStats } from './latency';
 import type { ConnectionState, DashboardStore } from './index';
 import type { MetricPoint } from './metrics';
 import { METRIC_NAMES, seriesKey } from './metrics';
@@ -46,6 +47,19 @@ export function connectionPill(connection: ConnectionState, mode: string | null 
     case 'reconnecting': return { status: 'reconnecting', label: 'Reconnecting' };
     default: return { status: 'disconnected', label: 'Offline' };
   }
+}
+
+/**
+ * Dashboard-side pipeline percentiles (send→receive, receive→paint). The host
+ * owns source→ingest and ingest→send and reports them via GET /api/v1/diagnostics,
+ * so those two stages stay empty here instead of being guessed from adapter
+ * timestamps. The recorder memoizes its result, so the returned object is stable
+ * until a new sample is recorded — safe to use as a store selector. The store
+ * bumps `latencyRevision` on every recorded batch, which is what re-runs a
+ * `useDashboard(selectLatencyStats)` subscriber with fresh stats.
+ */
+export function selectLatencyStats(_state?: DashboardStore): LatencyStats {
+  return readLatencyStats();
 }
 
 const PROJECT_ACRONYMS = new Set(['ai', 'api', 'ci', 'cd', 'cpu', 'db', 'gpu', 'id', 'llm', 'ui', 'ux']);

@@ -4,5 +4,6 @@ export * from './entities.js';
 export * from './snapshot.js';
 export * from './adapter.js';
 export * from './protocol.js';
+export * from './latency.js';
 export * from './rest.js';
 export * from './plan.js';
