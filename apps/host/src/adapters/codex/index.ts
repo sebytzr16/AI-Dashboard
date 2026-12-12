@@ -22,8 +22,9 @@ import {
 } from '../shared/DiscoveryIndex.js';
 import { DiscoveryDirectory, DiscoveryScanner, statTranscript, type DiscoveryFileKind, type DiscoveryScan } from '../shared/DiscoveryScanner.js';
 import {
-  SUPPORTED_CODEX_VERSIONS, parseCodexLine, sessionIdFromFilename,
-  type CodexLine, type CodexPlanItem, type CodexPlanUpdate, type CodexRateLimitWindow, type CodexTurnEvent,
+  SUPPORTED_CODEX_VERSIONS, agentToolKind, parseCodexLine, sessionIdFromFilename,
+  type CodexAgentTool, type CodexLine, type CodexPlanItem, type CodexPlanUpdate, type CodexRateLimitWindow,
+  type CodexToolOutput, type CodexTurnEvent, type CodexUsageSummary,
 } from './parse.js';
 import { recoverSeededModel, sourceSessionIdFor, type SeededModelInfo } from './seededModel.js';
 
@@ -39,6 +40,8 @@ const MAX_TOOL_STATE = 2048;
 const MAX_CONTENT_AGENTS = 32;
 const MAX_MESSAGE_TEXT = 16_384;
 const MAX_USAGE_TOTALS = 64;
+const MAX_SEEDED_MODELS = 512;
+const MAX_SUBAGENTS = 256;
 
 interface SessionState {
   runtimeSessionId: Id;
@@ -48,6 +51,16 @@ interface SessionState {
   name: string;
   model: string | null;
   announcedModel: string | null;
+  /** Increments whenever the source reports a different model within one session. */
+  modelSegment: number;
+  /** Last reported absolute total_token_usage, used as the next segment's baseline. */
+  lastCumulative: CodexUsageSummary | null;
+  /** Absolute total_token_usage at the start of the current model segment. */
+  segmentBaseline: CodexUsageSummary | null;
+  /** Increments on a model change or a counter re-seed so epochs never mix. */
+  segmentEpoch: number;
+  /** Model observed for each usage segment index; a segment with no entry stayed unknown. */
+  segmentModels: Map<number, string>;
   /** Latest source-reported turn lifecycle state for this session. */
   status: AgentStatus;
   startedAt: Timestamp | null;
@@ -56,6 +69,15 @@ interface SessionState {
   plan: Array<CodexPlanItem & { completedAt?: Timestamp }>;
   planTruncated: boolean;
   taskStatus: 'active' | 'completed' | null;
+}
+
+/** A spawned Codex agent observed only through native multi-agent tool calls. */
+interface SubagentState {
+  agentId: Id;
+  parentAgentId: Id;
+  name: string;
+  status: AgentStatus;
+  projectId?: Id;
 }
 
 interface ToolState {
@@ -105,6 +127,22 @@ function fingerprint(line: CodexLine): string {
   ].join(':');
 }
 
+function zeroUsageSummary(): CodexUsageSummary {
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
+}
+
+/** Growth past a known segment baseline; an unknown baseline stays unknown, never zero. */
+function relativeUsage(value: number | null, baseline: number | null | undefined): number | null {
+  if (value === null || baseline === null || baseline === undefined) return null;
+  return value >= baseline ? value - baseline : null;
+}
+
+/** True when a source-reported total moved backwards for any field. */
+function usageRegressed(total: CodexUsageSummary, baseline: CodexUsageSummary): boolean {
+  return (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens'] as const)
+    .some((field) => total[field] !== null && baseline[field] !== null && total[field]! < baseline[field]!);
+}
+
 /**
  * Passive read-only Codex CLI adapter.
  *
@@ -142,7 +180,10 @@ export class CodexAdapter implements Adapter {
   private readonly tailers = new Map<string, IncrementalJsonlTailer>();
   private readonly sessions = new Map<Id, SessionState>();
   private readonly toolState = new Map<string, ToolState>();
-  private readonly usageTotals = new Map<Id, UsageTotals>();
+  private readonly usageTotals = new Map<Id, UsageTotals | null>();
+  private readonly seededModels = new Map<string, string>();
+  private readonly subagents = new Map<Id, SubagentState>();
+  private readonly subagentSourceIds = new Map<string, Id>();
   private readonly contentByAgent = new Map<Id, BoundedContentBuffer>();
   private readonly seenEvents = new BoundedIdSet(20_000);
   private readonly seenContent = new BoundedIdSet(5000);
@@ -249,6 +290,9 @@ export class CodexAdapter implements Adapter {
     this.toolState.clear();
     this.usageTotals.clear();
     this.compressedPaths.clear();
+    this.seededModels.clear();
+    this.subagents.clear();
+    this.subagentSourceIds.clear();
     this.purgeContent();
     this.seenEvents.clear();
     this.seenContent.clear();
@@ -314,7 +358,7 @@ export class CodexAdapter implements Adapter {
   }
 
   getCapabilities(): AdapterCapabilities {
-    const supported = new Set<string>(['sessions', 'messageContents', 'messageMetadata', 'tokenTotals', 'toolCalls', 'quota', 'status']);
+    const supported = new Set<string>(['sessions', 'messageContents', 'messageMetadata', 'tokenTotals', 'toolCalls', 'subagents', 'quota', 'status']);
     return Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, supported.has(key)])) as AdapterCapabilities;
   }
 
@@ -324,7 +368,10 @@ export class CodexAdapter implements Adapter {
 
   /** Honest capability limits for diagnostics and the integrations screen. */
   getCapabilityNotes(): readonly string[] {
-    const notes: string[] = ['Quota values are source-reported Codex rate limits, never calculated or fetched by AI Dashboard.'];
+    const notes: string[] = [
+      'Quota values are source-reported Codex rate limits, never calculated or fetched by AI Dashboard.',
+      'Subagents are derived only from spawn_agent/wait/close_agent tool calls; an agent the log does not name stays unknown.',
+    ];
     if (this.compressedPaths.size > 0) {
       notes.push('Compressed Codex session logs (.zst) are not decoded; those sessions are unavailable to this adapter.');
     }
@@ -344,19 +391,50 @@ export class CodexAdapter implements Adapter {
   }
 
   async getUsage(runtimeSessionId: Id): Promise<UsagePayload | null> {
-    const totals = this.usageTotals.get(runtimeSessionId);
-    if (!totals) return null;
     const state = this.sessions.get(runtimeSessionId);
+    const prefix = `${runtimeSessionId}:seg:`;
+    const segments: Array<{ index: number; totals: UsageTotals | null }> = [];
+    for (const [key, segmentTotals] of this.usageTotals) {
+      if (!key.startsWith(prefix)) continue;
+      const index = Number(key.slice(prefix.length));
+      if (!Number.isInteger(index)) continue;
+      segments.push({ index, totals: segmentTotals });
+    }
+    if (segments.length === 0) return null;
+    const totals: UsageTotals = {
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
+    };
+    // A segment with unknown growth is not a zero: it makes the summed total unknown.
+    let unknown = false;
+    for (const segment of segments) {
+      if (segment.totals === null) {
+        unknown = true;
+        continue;
+      }
+      addUsage(totals, segment.totals);
+    }
+    const models = new Set<string>();
+    let modelKnown = true;
+    for (const segment of segments) {
+      const model = state?.segmentModels.get(segment.index);
+      if (!model) {
+        modelKnown = false;
+        break;
+      }
+      models.add(model);
+    }
+    // Only attribute the summed total to a model when every segment shares one.
+    const model = modelKnown && models.size === 1 ? [...models][0] : null;
     return {
       usageMode: 'cumulative',
-      inputTokens: totals.inputTokens,
-      outputTokens: totals.outputTokens,
-      cacheReadTokens: totals.cacheReadTokens,
-      cacheWriteTokens: totals.cacheWriteTokens,
-      reasoningTokens: totals.reasoningTokens,
+      inputTokens: unknown ? null : totals.inputTokens,
+      outputTokens: unknown ? null : totals.outputTokens,
+      cacheReadTokens: unknown ? null : totals.cacheReadTokens,
+      cacheWriteTokens: unknown ? null : totals.cacheWriteTokens,
+      reasoningTokens: unknown ? null : totals.reasoningTokens,
       usageKey: runtimeSessionId,
       attribution: 'self',
-      ...(state?.model ? { model: state.model } : {}),
+      ...(model ? { model } : {}),
       provider: 'openai',
     };
   }
@@ -602,6 +680,13 @@ export class CodexAdapter implements Adapter {
       ...(file.identity ? { identity: file.identity } : {}),
     });
     if (!this.index.has(path)) this.index.observeOne(file);
+    if (info.model) {
+      if (this.seededModels.size >= MAX_SEEDED_MODELS) {
+        const oldest = this.seededModels.keys().next().value;
+        if (oldest !== undefined) this.seededModels.delete(oldest);
+      }
+      this.seededModels.set(meta.sessionId, info.model);
+    }
     if (info.status === 'active') {
       this.pendingStartup.push({
         filePath: path, sourceSessionId: meta.sessionId, model: meta.model, cwd: meta.cwd,
@@ -651,6 +736,12 @@ export class CodexAdapter implements Adapter {
         name: 'Codex',
         model: item.model,
         announcedModel: item.model,
+        modelSegment: 0,
+        lastCumulative: null,
+        // The session's first segment starts from the source's implicit zero.
+        segmentBaseline: zeroUsageSummary(),
+        segmentEpoch: 0,
+        segmentModels: new Map<number, string>(),
         status: 'active',
         startedAt: item.startedAt,
         lastObservedAt: item.lastObservedAt,
@@ -896,7 +987,11 @@ export class CodexAdapter implements Adapter {
     if (line.tool) {
       this.recordToolStart(state, sourceSessionId, line, timestamp, events);
     }
+    if (line.agentTool) {
+      this.handleAgentTool(state, sourceSessionId, line.agentTool, timestamp, events);
+    }
     if (line.toolOutput) {
+      this.linkSpawnedAgentOutput(state, sourceSessionId, line.toolOutput, timestamp, events);
       this.recordToolResult(state, sourceSessionId, line.toolOutput.callId, line.toolOutput.failed, timestamp, events);
     }
 
@@ -925,11 +1020,13 @@ export class CodexAdapter implements Adapter {
     if (!connection) throw new Error('not connected');
     const runtimeSessionId = `${this.id}:${connection.connectionId}:${sourceSessionId}`;
     const context = this.eventContext(sourceSessionId);
+    const seededModel = this.seededModels.get(sourceSessionId) ?? meta?.model ?? null;
+    if (seededModel !== null) this.seededModels.delete(sourceSessionId);
 
     let state = this.sessions.get(runtimeSessionId);
     if (!state) {
       const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
-      const initialModel = line.model ?? meta?.model ?? null;
+      const initialModel = line.model ?? seededModel;
       state = {
         runtimeSessionId,
         sourceSessionId,
@@ -938,6 +1035,12 @@ export class CodexAdapter implements Adapter {
         name: 'Codex',
         model: initialModel,
         announcedModel: line.model ? null : initialModel,
+        modelSegment: 0,
+        lastCumulative: null,
+        // The session's first segment starts from the source's implicit zero.
+        segmentBaseline: zeroUsageSummary(),
+        segmentEpoch: 0,
+        segmentModels: new Map<number, string>(),
         status: 'active',
         startedAt: timestamp,
         lastObservedAt: timestamp,
@@ -962,8 +1065,17 @@ export class CodexAdapter implements Adapter {
 
     state.lastObservedAt = timestamp;
     if (state.startedAt === null || Date.parse(timestamp) < Date.parse(state.startedAt)) state.startedAt = timestamp;
-    if (!state.model && meta?.model) state.model = meta.model;
+    const previousModel = state.model;
+    if (!state.model && seededModel) state.model = seededModel;
     if (line.model && line.model !== state.model) state.model = line.model;
+    if (previousModel !== null && state.model !== previousModel) {
+      // A new model starts a new usage segment. Its cumulative baseline is the
+      // last reported session total, so the next segment is not double counted.
+      state.modelSegment += 1;
+      state.segmentEpoch += 1;
+      state.segmentBaseline = state.lastCumulative ? { ...state.lastCumulative } : null;
+    }
+    if (state.model) state.segmentModels.set(state.modelSegment, state.model);
     if (!state.projectId) {
       const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
       if (projectId) state.projectId = projectId;
@@ -987,14 +1099,15 @@ export class CodexAdapter implements Adapter {
   }
 
   /**
-   * Turn lifecycle from event_msg: task_started re-activates a session,
-   * task_complete marks it completed, an abort/interrupt returns it to idle.
+   * Turn lifecycle from event_msg: task_started re-activates a session;
+   * task_complete and an abort/interrupt return it to idle. A finished turn is
+   * not a finished agent: only a session end or an explicit close ends it.
    * Identity is derived from the turn id and record timestamp; no text is read.
    */
   private handleTurn(
     state: SessionState, sourceSessionId: string, turn: CodexTurnEvent, timestamp: Timestamp, events: AdapterEvent[],
   ): void {
-    const status: AgentStatus = turn.kind === 'completed' ? 'completed' : turn.kind === 'aborted' ? 'idle' : 'active';
+    const status: AgentStatus = turn.kind === 'started' ? 'active' : 'idle';
     state.status = status;
     this.push(events, 'agent.status', {
       status,
@@ -1085,6 +1198,11 @@ export class CodexAdapter implements Adapter {
   private handleUsage(state: SessionState, sourceSessionId: string, line: CodexLine, timestamp: Timestamp, events: AdapterEvent[]): void {
     const context = this.eventContext(sourceSessionId);
     const identity = fingerprint(line);
+    const segment = this.segmentKey(state.runtimeSessionId, state.modelSegment);
+    // The absolute total is remembered even on delta lines so a later model
+    // change starts its segment from the latest reported cumulative value.
+    const previousTotal = state.lastCumulative;
+    if (line.totalUsage) state.lastCumulative = { ...line.totalUsage };
 
     if (line.lastUsage) {
       const usage = line.lastUsage;
@@ -1095,7 +1213,7 @@ export class CodexAdapter implements Adapter {
         cacheReadTokens: usage.cacheReadTokens,
         cacheWriteTokens: usage.cacheWriteTokens,
         reasoningTokens: usage.reasoningTokens,
-        usageKey: `${this.id}:${sourceSessionId}:response:${identity}`,
+        usageKey: `${segment}:response:${identity}`,
         attribution: 'self',
         ...(state.model ? { model: state.model } : {}),
         provider: 'openai',
@@ -1108,53 +1226,93 @@ export class CodexAdapter implements Adapter {
       }, context);
       if (!emitted) return;
 
-      const totals = this.usageTotals.get(state.runtimeSessionId) ?? {
+      const totals = this.usageTotals.get(segment) ?? {
         inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
       };
       addUsage(totals, usage);
-      this.rememberUsage(state.runtimeSessionId, totals);
+      this.rememberUsage(segment, totals);
       return;
     }
 
     if (line.totalUsage) {
+      // total_token_usage is session-cumulative, so each model segment reports
+      // only the growth past the absolute total observed when that segment began.
       const total = line.totalUsage;
-      const emitted = this.push(events, 'metric.usage', {
-        usageMode: 'cumulative',
-        inputTokens: total.inputTokens,
-        outputTokens: total.outputTokens,
-        cacheReadTokens: total.cacheReadTokens,
-        cacheWriteTokens: total.cacheWriteTokens,
-        reasoningTokens: total.reasoningTokens,
-        usageKey: `${state.runtimeSessionId}:totals`,
-        counterEpoch: sourceSessionId,
-        attribution: 'self',
-        ...(state.model ? { model: state.model } : {}),
-        provider: 'openai',
-      }, {
+      const baseline = state.segmentBaseline;
+      const block = {
         eventId: `usage:${state.runtimeSessionId}:total:${identity}`,
         sourceTimestamp: timestamp,
         projectId: state.projectId,
         runtimeSessionId: state.runtimeSessionId,
         agentId: state.agentId,
-      }, context);
+      };
+      const epoch = () => `${sourceSessionId}:seg:${state.modelSegment}:${state.segmentEpoch}`;
+      if (
+        baseline === null
+        || usageRegressed(total, baseline)
+        || (previousTotal !== null && usageRegressed(total, previousTotal))
+      ) {
+        // A model change seen before any reported total, or a source counter that
+        // moved backwards, leaves this observation's growth unknown. Publish no
+        // number and re-seed the epoch from the observed total for later diffs.
+        state.segmentBaseline = { ...total };
+        state.segmentEpoch += 1;
+        this.rememberUsage(segment, null);
+        this.push(events, 'metric.usage', {
+          usageMode: 'cumulative',
+          inputTokens: null,
+          outputTokens: null,
+          cacheReadTokens: null,
+          cacheWriteTokens: null,
+          reasoningTokens: null,
+          usageKey: `${segment}:totals`,
+          counterEpoch: epoch(),
+          attribution: 'self',
+          ...(state.model ? { model: state.model } : {}),
+          provider: 'openai',
+        }, block, context);
+        return;
+      }
+      const segmentUsage = {
+        inputTokens: relativeUsage(total.inputTokens, baseline.inputTokens),
+        outputTokens: relativeUsage(total.outputTokens, baseline.outputTokens),
+        cacheReadTokens: relativeUsage(total.cacheReadTokens, baseline.cacheReadTokens),
+        cacheWriteTokens: relativeUsage(total.cacheWriteTokens, baseline.cacheWriteTokens),
+        reasoningTokens: relativeUsage(total.reasoningTokens, baseline.reasoningTokens),
+      };
+      const emitted = this.push(events, 'metric.usage', {
+        usageMode: 'cumulative',
+        ...segmentUsage,
+        usageKey: `${segment}:totals`,
+        counterEpoch: epoch(),
+        attribution: 'self',
+        ...(state.model ? { model: state.model } : {}),
+        provider: 'openai',
+      }, block, context);
       if (!emitted) return;
 
-      this.rememberUsage(state.runtimeSessionId, {
-        inputTokens: total.inputTokens ?? 0,
-        outputTokens: total.outputTokens ?? 0,
-        cacheReadTokens: total.cacheReadTokens ?? 0,
-        cacheWriteTokens: total.cacheWriteTokens ?? 0,
-        reasoningTokens: total.reasoningTokens ?? 0,
+      this.rememberUsage(segment, {
+        inputTokens: segmentUsage.inputTokens ?? 0,
+        outputTokens: segmentUsage.outputTokens ?? 0,
+        cacheReadTokens: segmentUsage.cacheReadTokens ?? 0,
+        cacheWriteTokens: segmentUsage.cacheWriteTokens ?? 0,
+        reasoningTokens: segmentUsage.reasoningTokens ?? 0,
       });
     }
   }
 
-  private rememberUsage(runtimeSessionId: Id, totals: UsageTotals): void {
-    if (!this.usageTotals.has(runtimeSessionId) && this.usageTotals.size >= MAX_USAGE_TOTALS) {
+  private segmentKey(runtimeSessionId: Id, segment: number): Id {
+    return `${runtimeSessionId}:seg:${segment}`;
+  }
+
+  private rememberUsage(key: Id, totals: UsageTotals | null): void {
+    if (!this.usageTotals.has(key) && this.usageTotals.size >= MAX_USAGE_TOTALS) {
       const oldest = this.usageTotals.keys().next().value;
       if (oldest !== undefined) this.usageTotals.delete(oldest);
     }
-    this.usageTotals.set(runtimeSessionId, totals);
+    // Re-insert on every write so recency, not first insertion, decides eviction.
+    this.usageTotals.delete(key);
+    this.usageTotals.set(key, totals);
   }
 
   private recordToolStart(state: SessionState, sourceSessionId: string, line: CodexLine, timestamp: Timestamp, events: AdapterEvent[]): void {
@@ -1198,6 +1356,152 @@ export class CodexAdapter implements Adapter {
       correlationId: `${this.id}:${sourceSessionId}:${callId}`,
       severity: failed ? 'warning' : 'info',
     }, this.eventContext(sourceSessionId));
+  }
+
+  /**
+   * Native multi-agent tools: spawn_agent creates a child agent with a parent
+   * edge, wait returns a child to idle (a finished turn is not a finished
+   * agent), close_agent ends it. Agents the source does not name stay unknown.
+   */
+  private handleAgentTool(
+    state: SessionState, sourceSessionId: string, tool: CodexAgentTool, timestamp: Timestamp, events: AdapterEvent[],
+  ): void {
+    if (tool.kind === 'spawn') {
+      const sourceId = tool.targetAgentIds[0] ?? tool.callId;
+      const child = this.ensureSubagent(state, sourceId, timestamp, events);
+      this.rememberSubagentSource(state, tool.callId, child.agentId);
+      for (const id of tool.targetAgentIds) this.rememberSubagentSource(state, id, child.agentId);
+      return;
+    }
+    for (const id of tool.targetAgentIds) {
+      const childId = this.resolveSubagent(state, id);
+      if (childId) this.setSubagentStatus(state, sourceSessionId, childId, tool.kind === 'close' ? 'completed' : 'idle', timestamp, events);
+    }
+  }
+
+  /**
+   * A spawn output sometimes names the new agent id when the call arguments do
+   * not. Only the id is read from the small JSON output; no output text is kept.
+   * A failed spawn never produced an agent, so its optimistic child is dropped
+   * instead of staying active without a source identity or close target.
+   */
+  private linkSpawnedAgentOutput(
+    state: SessionState, sourceSessionId: string, output: CodexToolOutput, timestamp: Timestamp, events: AdapterEvent[],
+  ): void {
+    if (output.failed) {
+      const known = this.toolState.get(`${state.runtimeSessionId}:${output.callId}`);
+      if (!known || agentToolKind(known.name) !== 'spawn') return;
+      const childId = this.resolveSubagent(state, output.callId);
+      if (childId) this.evictSubagent(state, childId, timestamp, events, 'failed');
+      return;
+    }
+    if (!output.agentId) return;
+    const known = this.toolState.get(`${state.runtimeSessionId}:${output.callId}`);
+    const spawned = this.resolveSubagent(state, output.callId);
+    if (spawned) {
+      this.rememberSubagentSource(state, output.agentId, spawned);
+      return;
+    }
+    if (!known || agentToolKind(known.name) !== 'spawn') return;
+    const created = this.ensureSubagent(state, output.agentId, timestamp, events);
+    this.rememberSubagentSource(state, output.callId, created.agentId);
+  }
+
+  private ensureSubagent(state: SessionState, sourceId: string, timestamp: Timestamp, events: AdapterEvent[]): SubagentState {
+    const agentId = `${state.runtimeSessionId}:sub:${sourceId}`;
+    const existing = this.subagents.get(agentId);
+    if (existing) return existing;
+    if (this.subagents.size >= MAX_SUBAGENTS) {
+      const oldest = this.subagents.keys().next().value;
+      if (oldest !== undefined) this.evictSubagent(state, oldest, timestamp, events);
+    }
+    const child: SubagentState = {
+      agentId,
+      parentAgentId: state.agentId,
+      name: 'Codex subagent',
+      status: 'active',
+      ...(state.projectId ? { projectId: state.projectId } : {}),
+    };
+    this.subagents.set(agentId, child);
+    this.rememberSubagentSource(state, sourceId, agentId);
+    this.push(events, 'agent.started', {
+      status: child.status,
+      statusProvenance: REPORTED_PROVENANCE,
+      name: child.name,
+    }, {
+      eventId: `agent:${agentId}:started`,
+      sourceTimestamp: timestamp,
+      projectId: child.projectId,
+      runtimeSessionId: agentId,
+      agentId,
+      parentAgentId: child.parentAgentId,
+    }, this.eventContext(state.sourceSessionId));
+    return child;
+  }
+
+  /**
+   * Eviction must not leave a live child dangling or its source ids pointing at
+   * a removed agent, so the child is stopped and its mappings are dropped.
+   */
+  private evictSubagent(
+    state: SessionState, agentId: Id, timestamp: Timestamp, events: AdapterEvent[], status: AgentStatus = 'completed',
+  ): void {
+    const child = this.subagents.get(agentId);
+    if (!child) return;
+    this.subagents.delete(agentId);
+    for (const [key, value] of [...this.subagentSourceIds]) {
+      if (value === agentId) this.subagentSourceIds.delete(key);
+    }
+    if (child.status === 'completed') return;
+    this.push(events, 'agent.stopped', {
+      status,
+      statusProvenance: REPORTED_PROVENANCE,
+      name: child.name,
+    }, {
+      eventId: `agent:${agentId}:stopped`,
+      sourceTimestamp: timestamp,
+      projectId: child.projectId,
+      runtimeSessionId: agentId,
+      agentId,
+      parentAgentId: child.parentAgentId,
+    }, this.eventContext(state.sourceSessionId));
+  }
+
+  private setSubagentStatus(
+    state: SessionState, sourceSessionId: string, agentId: Id, status: AgentStatus, timestamp: Timestamp, events: AdapterEvent[],
+  ): void {
+    const child = this.subagents.get(agentId);
+    if (!child || child.status === 'completed') return;
+    child.status = status;
+    const details: EventDetails = {
+      eventId: status === 'completed' ? `agent:${agentId}:stopped` : `agent:${agentId}:status:${status}`,
+      sourceTimestamp: timestamp,
+      projectId: child.projectId,
+      runtimeSessionId: agentId,
+      agentId,
+      parentAgentId: child.parentAgentId,
+    };
+    const payload = { status, statusProvenance: REPORTED_PROVENANCE, name: child.name };
+    if (status === 'completed') {
+      this.push(events, 'agent.stopped', payload, details, this.eventContext(sourceSessionId));
+    } else {
+      this.push(events, 'agent.status', payload, details, this.eventContext(sourceSessionId));
+    }
+  }
+
+  private resolveSubagent(state: SessionState, sourceId: string): Id | null {
+    return this.subagentSourceIds.get(`${state.runtimeSessionId}:${sourceId}`) ?? null;
+  }
+
+  private rememberSubagentSource(state: SessionState, sourceId: string, agentId: Id): void {
+    const key = `${state.runtimeSessionId}:${sourceId}`;
+    this.subagentSourceIds.delete(key);
+    this.subagentSourceIds.set(key, agentId);
+    while (this.subagentSourceIds.size > MAX_SUBAGENTS * 4) {
+      const oldest = this.subagentSourceIds.keys().next().value;
+      if (oldest === undefined) break;
+      this.subagentSourceIds.delete(oldest);
+    }
   }
 
   private handleMessage(
@@ -1307,7 +1611,7 @@ export class CodexAdapter implements Adapter {
 
   /** Diagnostics without exposing paths or content. */
   getDiagnostics(): {
-    tailers: number; sessions: number; compressedSessions: number; outOfBoundaryLines: number;
+    tailers: number; sessions: number; subagents: number; compressedSessions: number; outOfBoundaryLines: number;
     invalidLines: number; readFailures: number; sourceVersion: string | null;
     filesSeen: number; hot: number; cold: number; evicted: number; skipped: number;
     skippedReasons: Record<string, number>; newestIgnoredAgeMs: number | null;
@@ -1316,6 +1620,7 @@ export class CodexAdapter implements Adapter {
     return {
       tailers: this.tailers.size,
       sessions: this.sessions.size,
+      subagents: this.subagents.size,
       compressedSessions: this.compressedPaths.size,
       outOfBoundaryLines: this.outOfBoundaryLines,
       invalidLines: this.invalidLines,

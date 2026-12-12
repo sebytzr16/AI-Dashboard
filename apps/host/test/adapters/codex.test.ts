@@ -43,6 +43,32 @@ function tokenCountLine(ordinal: number, totalInput: number, lastInput: number, 
   };
 }
 
+function lastUsageOnlyLine(ordinal: number, lastInput: number, timestamp: string): Record<string, unknown> {
+  return {
+    timestamp,
+    ordinal,
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: { last_token_usage: usage(lastInput, Math.trunc(lastInput / 2), 5) },
+      rate_limits: null,
+    },
+  };
+}
+
+function totalUsageOnlyLine(ordinal: number, totalInput: number, timestamp: string): Record<string, unknown> {
+  return {
+    timestamp,
+    ordinal,
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: { total_token_usage: usage(totalInput, Math.trunc(totalInput / 2), 10) },
+      rate_limits: null,
+    },
+  };
+}
+
 function sessionMetaLine(timestamp: string): Record<string, unknown> {
   return {
     timestamp,
@@ -104,6 +130,35 @@ function toolOutputLine(callId: string, ordinal: number, timestamp: string): Rec
     ordinal,
     type: 'response_item',
     payload: { type: 'function_call_output', id: `fc-${callId}`, call_id: callId, output: 'synthetic output' },
+  };
+}
+
+function agentToolCallLine(
+  callId: string,
+  name: string,
+  args: Record<string, unknown>,
+  ordinal: number,
+  timestamp: string,
+): Record<string, unknown> {
+  return {
+    timestamp,
+    ordinal,
+    type: 'response_item',
+    payload: { type: 'function_call', id: `fc-${callId}`, call_id: callId, name, arguments: JSON.stringify(args), status: 'completed' },
+  };
+}
+
+function agentToolOutputLine(
+  callId: string, output: Record<string, unknown>, ordinal: number, timestamp: string, failed = false,
+): Record<string, unknown> {
+  return {
+    timestamp,
+    ordinal,
+    type: 'response_item',
+    payload: {
+      type: 'function_call_output', id: `fc-${callId}`, call_id: callId, output: JSON.stringify(output),
+      ...(failed ? { status: 'failed' } : {}),
+    },
   };
 }
 
@@ -280,7 +335,7 @@ describe('CodexAdapter', () => {
     expect((await adapter.getMessageHistory(RUNTIME_ID, null, 10)).messages).toHaveLength(0);
   });
 
-  it('reports task_started as active, task_complete as completed, and a new turn as active again', async () => {
+  it('reports task_started as active and task_complete as idle: a finished turn is not a finished agent', async () => {
     const home = await makeHome('codex-turn-status');
     const file = await emptyRollout(home);
     const { options } = makeConnection({ startedAt: BOUNDARY });
@@ -304,8 +359,9 @@ describe('CodexAdapter', () => {
     events = await adapter.collect();
     const finished = eventsOfType(events, 'agent.status');
     expect(finished).toHaveLength(1);
-    expect(finished[0]?.payload).toMatchObject({ status: 'completed' });
+    expect(finished[0]?.payload).toMatchObject({ status: 'idle' });
     expect(finished[0]?.eventId).toBe(`agent:${RUNTIME_ID}:turn:turn-a:completed`);
+    expect(eventsOfType(events, 'agent.stopped')).toHaveLength(0);
 
     await appendFile(file, jsonLine(turnLine('task_started', 'turn-b', '2026-11-28T09:05:00.000Z', 5)), 'utf8');
     events = await adapter.collect();
@@ -316,7 +372,7 @@ describe('CodexAdapter', () => {
     expect(eventsOfType(events, 'agent.status').at(-1)?.payload).toMatchObject({ status: 'idle' });
   });
 
-  it('keeps the completed status on a model change and never carries last_agent_message text', async () => {
+  it('keeps the idle status on a model change and never carries last_agent_message text', async () => {
     const home = await makeHome('codex-turn-model-change');
     const file = await emptyRollout(home);
     const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
@@ -336,8 +392,8 @@ describe('CodexAdapter', () => {
 
     const events = await adapter.collect();
     const statuses = eventsOfType(events, 'agent.status').map((event) => event.payload);
-    expect(statuses.map((payload) => payload.status)).toEqual(['active', 'active', 'completed', 'completed']);
-    expect(statuses.at(-1)).toMatchObject({ status: 'completed', model: 'm-2' });
+    expect(statuses.map((payload) => payload.status)).toEqual(['active', 'active', 'idle', 'idle']);
+    expect(statuses.at(-1)).toMatchObject({ status: 'idle', model: 'm-2' });
     expect(JSON.stringify(events)).not.toContain(secret);
     expect(JSON.stringify(events)).not.toContain('last_agent_message');
   });
@@ -362,7 +418,267 @@ describe('CodexAdapter', () => {
     expect(new Set(statuses.map((event) => event.eventId)).size).toBe(statuses.length);
   });
 
-  it('ends a session discovered from a backfilled rollout at its completed status', async () => {
+  it('models spawn_agent as a child agent with a parent edge and closes it on close_agent', async () => {
+    const home = await makeHome('codex-subagent-close');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const childId = `${RUNTIME_ID}:sub:child-1`;
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('m-1', '2026-11-28T09:00:01.000Z', 2),
+      agentToolCallLine('call-spawn-1', 'spawn_agent', { agent_id: 'child-1', agent_type: 'worker' }, 3, '2026-11-28T09:00:02.000Z'),
+      agentToolCallLine('call-close-1', 'close_agent', { agent_id: 'child-1' }, 4, '2026-11-28T09:00:05.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+
+    const events = await adapter.collect();
+
+    const child = eventsOfType(events, 'agent.started').find((event) => event.agentId === childId);
+    expect(child).toBeDefined();
+    expect(child?.parentAgentId).toBe(RUNTIME_ID);
+    expect(child?.payload).toMatchObject({ name: 'Codex subagent', status: 'active' });
+
+    const stopped = eventsOfType(events, 'agent.stopped');
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]?.agentId).toBe(childId);
+    expect(stopped[0]?.parentAgentId).toBe(RUNTIME_ID);
+    expect(stopped[0]?.payload).toMatchObject({ status: 'completed' });
+
+    expect(adapter.getCapabilities().subagents).toBe(true);
+  });
+
+  it('keeps a waited subagent alive as idle, never completed on a finished turn', async () => {
+    const home = await makeHome('codex-subagent-wait');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const childId = `${RUNTIME_ID}:sub:child-2`;
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('m-1', '2026-11-28T09:00:01.000Z', 2),
+      agentToolCallLine('call-spawn-2', 'spawn_agent', { agent_id: 'child-2' }, 3, '2026-11-28T09:00:02.000Z'),
+      agentToolCallLine('call-wait-2', 'wait', { agent_ids: ['child-2'] }, 4, '2026-11-28T09:00:04.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+
+    const events = await adapter.collect();
+    const childStatuses = eventsOfType(events, 'agent.status').filter((event) => event.agentId === childId);
+    expect(childStatuses.at(-1)?.payload).toMatchObject({ status: 'idle' });
+    expect(eventsOfType(events, 'agent.stopped')).toHaveLength(0);
+  });
+
+  it('links a spawned agent that only appears in the tool output, then closes it by that id', async () => {
+    const home = await makeHome('codex-subagent-output');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const childId = `${RUNTIME_ID}:sub:call-spawn-9`;
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('m-1', '2026-11-28T09:00:01.000Z', 2),
+      agentToolCallLine('call-spawn-9', 'spawn_agent', { agent_type: 'worker' }, 3, '2026-11-28T09:00:02.000Z'),
+      agentToolOutputLine('call-spawn-9', { agent_id: 'child-out' }, 4, '2026-11-28T09:00:03.000Z'),
+      agentToolCallLine('call-close-9', 'close_agent', { agent_id: 'child-out' }, 5, '2026-11-28T09:00:06.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+
+    const events = await adapter.collect();
+    expect(eventsOfType(events, 'agent.started').some((event) => event.agentId === childId)).toBe(true);
+    const stopped = eventsOfType(events, 'agent.stopped');
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]?.agentId).toBe(childId);
+  });
+
+  it('never links a failed spawn output to the live child agent', async () => {
+    const home = await makeHome('codex-subagent-failed-output');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const childId = `${RUNTIME_ID}:sub:call-spawn-f`;
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('m-1', '2026-11-28T09:00:01.000Z', 2),
+      agentToolCallLine('call-spawn-f', 'spawn_agent', { agent_type: 'worker' }, 3, '2026-11-28T09:00:02.000Z'),
+      agentToolOutputLine('call-spawn-f', { agent_id: 'child-failed' }, 4, '2026-11-28T09:00:03.000Z', true),
+      agentToolCallLine('call-close-f', 'close_agent', { agent_id: 'child-failed' }, 5, '2026-11-28T09:00:06.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+
+    const events = await adapter.collect();
+    const started = eventsOfType(events, 'agent.started').find((event) => event.agentId === childId);
+    expect(started).toBeDefined();
+    const stopped = eventsOfType(events, 'agent.stopped');
+    expect(stopped.map((event) => event.agentId)).toEqual([childId]);
+    expect(stopped[0]?.payload).toMatchObject({ status: 'failed' });
+    expect(adapter.getDiagnostics().subagents).toBe(0);
+  });
+
+  it('stops an evicted subagent and forgets its source ids at the child cap', async () => {
+    const home = await makeHome('codex-subagent-eviction');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const lines: Record<string, unknown>[] = [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('m-1', '2026-11-28T09:00:01.000Z', 2),
+    ];
+    for (let index = 0; index < 257; index++) {
+      lines.push(agentToolCallLine(
+        `call-cap-${index}`, 'spawn_agent', { agent_id: `cap-${index}` }, 3 + index, '2026-11-28T09:00:02.000Z',
+      ));
+    }
+    await appendFile(file, lines.map(jsonLine).join(''), 'utf8');
+
+    const events = await adapter.collect();
+    const evictedId = `${RUNTIME_ID}:sub:cap-0`;
+    expect(eventsOfType(events, 'agent.started').some((event) => event.agentId === evictedId)).toBe(true);
+    expect(eventsOfType(events, 'agent.stopped').map((event) => event.agentId)).toEqual([evictedId]);
+    expect(adapter.getDiagnostics().subagents).toBe(256);
+  });
+
+  it('attributes usage to each model segment when the model changes inside a session', async () => {
+    const home = await makeHome('codex-model-segments');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('model-a', '2026-11-28T09:00:01.000Z', 2),
+      totalUsageOnlyLine(3, 100, '2026-11-28T09:00:02.000Z'),
+      turnContextLine('model-b', '2026-11-28T09:00:03.000Z', 4),
+      totalUsageOnlyLine(5, 300, '2026-11-28T09:00:04.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+
+    const usage = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(usage.map((event) => event.payload.model)).toEqual(['model-a', 'model-b']);
+    expect(usage[0]?.payload).toMatchObject({ inputTokens: 100 });
+    expect(usage[1]?.payload).toMatchObject({ inputTokens: 200 });
+    const totals = await adapter.getUsage(RUNTIME_ID);
+    expect(totals).toMatchObject({ inputTokens: 300, outputTokens: 150 });
+    expect(totals?.model).toBeUndefined();
+  });
+
+  it('keeps a segment whose baseline was never reported unknown instead of attributing the whole total', async () => {
+    const home = await makeHome('codex-segment-unknown-baseline');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('model-a', '2026-11-28T09:00:01.000Z', 2),
+      lastUsageOnlyLine(3, 100, '2026-11-28T09:00:02.000Z'),
+      turnContextLine('model-b', '2026-11-28T09:00:03.000Z', 4),
+      totalUsageOnlyLine(5, 1000, '2026-11-28T09:00:04.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+
+    const usage = eventsOfType(await adapter.collect(), 'metric.usage');
+    const switched = usage.find((event) => event.payload.model === 'model-b');
+    expect(switched?.payload).toMatchObject({
+      usageMode: 'cumulative', inputTokens: null, outputTokens: null, reasoningTokens: null,
+    });
+    expect(usage.find((event) => event.payload.model === 'model-a')?.payload).toMatchObject({ inputTokens: 100 });
+    expect(await adapter.getUsage(RUNTIME_ID)).toMatchObject({ inputTokens: null, outputTokens: null });
+  });
+
+  it('treats a total that moves backwards inside one segment as a regression', async () => {
+    const home = await makeHome('codex-segment-backwards');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('model-a', '2026-11-28T09:00:01.000Z', 2),
+      totalUsageOnlyLine(3, 1000, '2026-11-28T09:00:02.000Z'),
+      totalUsageOnlyLine(4, 700, '2026-11-28T09:00:03.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+
+    const usage = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(usage).toHaveLength(2);
+    expect(usage[0]?.payload).toMatchObject({ inputTokens: 1000, outputTokens: 500 });
+    expect(usage[1]?.payload).toMatchObject({ inputTokens: null, outputTokens: null });
+    expect(await adapter.getUsage(RUNTIME_ID)).toMatchObject({ inputTokens: null, outputTokens: null });
+  });
+
+  it('refreshes usage recency so other sessions cannot evict a live segment', async () => {
+    const home = await makeHome('codex-usage-recency');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const sessionId = (index: number): string => `33333333-3333-3333-3333-${String(index).padStart(12, '0')}`;
+    const appendSession = async (index: number, lines: Record<string, unknown>[]): Promise<void> => {
+      const path = join(home, DAY_DIR, `rollout-2026-11-28T09-00-00-${sessionId(index)}.jsonl`);
+      await appendFile(path, lines.map(jsonLine).join(''), 'utf8');
+    };
+    const sessionMeta = (index: number): Record<string, unknown> => ({
+      timestamp: '2026-11-28T09:00:00.000Z',
+      ordinal: 1,
+      type: 'session_meta',
+      payload: { session_id: sessionId(index), cwd: 'C:\\dev\\demo-project' },
+    });
+
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      totalUsageOnlyLine(2, 100, '2026-11-28T09:00:01.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+    await adapter.collect();
+
+    const other: Record<string, unknown>[] = [sessionMeta(1)];
+    for (let index = 0; index < 63; index++) {
+      other.push(turnContextLine(`model-${index}`, '2026-11-28T09:00:02.000Z', 10 + index * 2));
+      other.push(totalUsageOnlyLine(11 + index * 2, 100, '2026-11-28T09:00:03.000Z'));
+    }
+    await appendSession(1, other);
+    await adapter.collect();
+
+    await appendFile(file, jsonLine(totalUsageOnlyLine(3, 200, '2026-11-28T09:00:04.000Z')), 'utf8');
+    await adapter.collect();
+
+    await appendSession(64, [sessionMeta(64), totalUsageOnlyLine(2, 100, '2026-11-28T09:00:01.000Z')]);
+    await adapter.collect();
+
+    expect(await adapter.getUsage(RUNTIME_ID)).toMatchObject({ inputTokens: 200, outputTokens: 100 });
+  }, 20_000);
+
+  it('does not clamp a backwards source total to zero and reseeds the epoch', async () => {
+    const home = await makeHome('codex-segment-regression');
+    const file = await emptyRollout(home);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, [
+      sessionMetaLine('2026-11-28T09:00:00.000Z'),
+      turnContextLine('model-a', '2026-11-28T09:00:01.000Z', 2),
+      totalUsageOnlyLine(3, 1000, '2026-11-28T09:00:02.000Z'),
+      turnContextLine('model-b', '2026-11-28T09:00:03.000Z', 4),
+      totalUsageOnlyLine(5, 500, '2026-11-28T09:00:04.000Z'),
+      totalUsageOnlyLine(6, 700, '2026-11-28T09:00:05.000Z'),
+    ].map(jsonLine).join(''), 'utf8');
+
+    const usage = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(usage).toHaveLength(3);
+    expect(usage[0]?.payload).toMatchObject({ inputTokens: 1000 });
+    expect(usage[1]?.payload).toMatchObject({ inputTokens: null, outputTokens: null });
+    expect(usage[2]?.payload).toMatchObject({ inputTokens: 200, outputTokens: 100 });
+    expect(usage[1]?.payload.counterEpoch).toBe(usage[2]?.payload.counterEpoch);
+  });
+
+  it('ends a session discovered from a backfilled rollout at its last turn status', async () => {
     const home = await makeHome('codex-turn-backfill');
     const { options } = makeConnection({ startedAt: BOUNDARY });
     const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0 });
@@ -379,7 +695,7 @@ describe('CodexAdapter', () => {
 
     const events = await adapter.collect();
     expect(eventsOfType(events, 'agent.started')).toHaveLength(1);
-    expect(eventsOfType(events, 'agent.status').at(-1)?.payload).toMatchObject({ status: 'completed' });
+    expect(eventsOfType(events, 'agent.status').at(-1)?.payload).toMatchObject({ status: 'idle' });
   });
 
   it('T3 never opens a credential file beside the session log and notes skipped .zst files', async () => {
