@@ -9,11 +9,11 @@
 .page.overview-fit {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   /* Named areas own the placement. Longhands set on the timeline further down
      used to override the landscape rule and drop the strip into an implicit
      row under the panels; areas cannot be overridden by rule order. */
-  grid-template-areas: "stats" "panels" "timeline";
+  grid-template-areas: "stats" "panels" "timeline" "overflow";
   gap: var(--space-2);
   height: var(--overview-height, calc(100dvh - 13rem));
   min-width: 0;
@@ -54,8 +54,8 @@
      row and the timeline is a full-height right-hand column beside it. */
   .page.overview-fit {
     grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-areas: "stats stats" "panels timeline";
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "stats stats" "panels timeline" "overflow overflow";
     height: var(--overview-height, calc(100dvh - 9rem));
   }
 }
@@ -375,6 +375,19 @@
 
 .page.overview-fit .group-panel .group-summary {
   gap: var(--space-2);
+}
+
+/* ---------- overflow line ---------- */
+
+/* One compact line: live agents that do not fit in the four panels. */
+.page.overview-fit > .overview-overflow {
+  grid-area: overflow;
+  margin: 0;
+  padding: 2px 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---------- timeline strip ---------- */

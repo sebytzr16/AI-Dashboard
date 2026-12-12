@@ -448,7 +448,8 @@ describe('panel resolution', () => {
   });
 
   it('ignores a busy agent rollup rate whose asOf is more than two minutes old', () => {
-    const staleRate = agent('stale-rate', 'active', null, { lastObservedAt: '2026-11-28T09:59:40.000Z' });
+    // Equal recency isolates the rate tie-break: only the fresh rate may lift a panel.
+    const staleRate = agent('stale-rate', 'active', null, { lastObservedAt: '2026-11-28T09:59:30.000Z' });
     const liveRate = agent('live-rate', 'active', null, { lastObservedAt: '2026-11-28T09:59:30.000Z' });
     const snapshot = makeSnapshot({
       asOf: '2026-11-28T10:00:00.000Z',
@@ -500,7 +501,7 @@ describe('panel resolution', () => {
   });
 
   it('gives an orchestrator a slot ahead of a busier worker', () => {
-    const orchestrator = agent('claude-code:adapter:claude-code:s1', 'idle', null, {
+    const orchestrator = agent('claude-code:adapter:claude-code:s1', 'active', null, {
       lastObservedAt: '2026-11-28T09:55:00.000Z',
     });
     const worker = agent('codex:conn:agent:s2', 'active', null, { lastObservedAt: '2026-11-28T09:59:50.000Z' });
@@ -517,7 +518,7 @@ describe('panel resolution', () => {
   });
 
   it('prioritizes the default orchestrator from its catalog integration id', () => {
-    const orchestrator = agent('agent:claude:s1', 'idle', null, {
+    const orchestrator = agent('agent:claude:s1', 'active', null, {
       connectionId: 'conn:claude',
       lastObservedAt: '2026-11-28T09:55:00.000Z',
     });
@@ -537,7 +538,7 @@ describe('panel resolution', () => {
   });
 
   it('selectPanels applies the stored roles, matching the overview screen', () => {
-    const orchestrator = agent('qwen:conn:agent:s1', 'idle', null, { lastObservedAt: '2026-11-28T09:55:00.000Z' });
+    const orchestrator = agent('qwen:conn:agent:s1', 'active', null, { lastObservedAt: '2026-11-28T09:55:00.000Z' });
     const worker = agent('codex:conn:agent:s2', 'active', null, { lastObservedAt: '2026-11-28T09:59:50.000Z' });
     const store = useDashboard.getState();
     store.applySnapshot(makeSnapshot({
@@ -587,13 +588,14 @@ describe('panel resolution', () => {
     expect(targets[0]).toEqual({ kind: 'group', id: 'group:lead' });
   });
 
-  it('keeps single agents when no hierarchy is reported', () => {
+  it('keeps single agents when no hierarchy is reported, live work before idle', () => {
     const agents = [agent('solo-a', 'active'), agent('solo-b', 'idle'), agent('solo-c', 'blocked')];
     const panels = resolvePanels(makeSnapshot({ agents }), null);
     expect(panels.map((panel) => panel.target)).toEqual([
       { kind: 'agent', id: 'solo-a' },
-      { kind: 'agent', id: 'solo-b' },
+      // Blocked is still live work; idle is historical and only fills the rest.
       { kind: 'agent', id: 'solo-c' },
+      { kind: 'agent', id: 'solo-b' },
       null,
     ]);
   });

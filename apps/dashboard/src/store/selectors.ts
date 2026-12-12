@@ -10,7 +10,11 @@ import { PRIVACY_PLACEHOLDER, maskProjectName } from './privacy';
 
 const EMPTY_POINTS: readonly MetricPoint[] = [];
 const BUSY_STATUSES: ReadonlySet<AgentStatus> = new Set(['active', 'awaiting_tool', 'awaiting_other_agent']);
+const LIVE_STATUSES: ReadonlySet<AgentStatus> = new Set([
+  'connecting', 'active', 'awaiting_tool', 'awaiting_other_agent', 'blocked',
+]);
 const PANEL_SLOTS = [1, 2, 3, 4] as const;
+const HYSTERESIS_MS = 4_000;
 
 const QUALITY_RANK: Readonly<Record<Quality, number>> = {
   exact: 0, derived: 1, estimated: 2, stale: 3, unavailable: 4,
@@ -117,6 +121,16 @@ export interface CostEstimate {
 
 export function isBusyStatus(status: AgentStatus): boolean {
   return BUSY_STATUSES.has(status);
+}
+
+/**
+ * True while the agent is still doing work in this WorkSession. Finished, idle,
+ * unknown or disconnected agents are historical and never take an automatic panel
+ * ahead of a live one. A future host `effectiveStatus` would replace the status
+ * check in this one place.
+ */
+export function isLiveStatus(status: AgentStatus): boolean {
+  return LIVE_STATUSES.has(status);
 }
 
 export type AgentRoleLabel = 'Orchestrator' | 'Worker' | 'Reviewer' | 'Subagent';
@@ -483,6 +497,24 @@ interface GroupCandidate {
   group: AgentGroup;
   parentId: Id | null;
   workers: number;
+  live: number;
+}
+
+/** One automatic panel target: a live team or a single agent, with its ranking key. */
+export interface AutoCandidate {
+  target: PanelTarget;
+  kind: 'agent' | 'group';
+  /** Live members: one for a live agent, the live member count for a group. */
+  score: number;
+  live: boolean;
+  /** A live orchestrator: gets the first slot through `idealTargets`, not the shared sort. */
+  reserved: boolean;
+  /** Shared ranking score for everything else; historical candidates score zero. */
+  effectiveScore: number;
+  activityMs: number;
+  tieRate: number;
+  /** Agents this target already represents; a group covers its members. */
+  coveredIds: readonly Id[];
 }
 
 /**
@@ -502,68 +534,230 @@ function groupCandidates(snapshot: DashboardSnapshot): GroupCandidate[] {
       const [onlyParent] = parents;
       const parentId = parents.size === 1 && onlyParent !== undefined ? onlyParent : null;
       const workers = group.agentIds.filter((id) => (children.get(id) ?? 0) === 0).length;
-      return { group, parentId, workers };
+      const live = group.agentIds.filter((id) => {
+        const agent = byId.get(id);
+        return agent ? isLiveStatus(agent.status) : false;
+      }).length;
+      return { group, parentId, workers, live };
     })
-    .filter((candidate) => candidate.workers >= 2)
-    .sort((left, right) =>
-      right.group.agentIds.length - left.group.agentIds.length ||
-      right.workers - left.workers ||
-      left.group.name.localeCompare(right.group.name));
+    .filter((candidate) => candidate.workers >= 2);
 }
 
-function autoTargets(
-  snapshot: DashboardSnapshot | null,
+/** Newest last observation across a team, so a quiet group does not outrank a running one. */
+function coverageActivity(ids: readonly Id[], agentsById: ReadonlyMap<Id, AgentInstance>): number {
+  return ids.reduce((newest, id) => {
+    const agent = agentsById.get(id);
+    return agent ? Math.max(newest, observedAtMs(agent)) : newest;
+  }, Number.NEGATIVE_INFINITY);
+}
+
+/**
+ * Automatic panel candidates in shown order. A team scores its live members and a
+ * live agent scores one, so they compete in a single list; historical agents score
+ * zero and only fill what live work leaves uncovered. A team with no live member
+ * is never a candidate.
+ */
+export function autoPanelCandidates(
+  snapshot: DashboardSnapshot,
   agentRoles?: Readonly<Record<string, AgentRole>> | null,
-): PanelTarget[] {
-  if (!snapshot) return [];
-  const targets: PanelTarget[] = [];
-  const shown = new Set<Id>();
+  nowMs: number = Date.parse(snapshot.asOf),
+): AutoCandidate[] {
   const roles = agentRoles ?? DEFAULT_AGENT_ROLES;
   const agentsById = new Map(snapshot.agents.map((agent) => [agent.id, agent]));
+  const rollups = new Map(snapshot.rollups.map((rollup) => [`${rollup.scope.kind}:${rollup.scope.id}`, rollup]));
+  const candidates: AutoCandidate[] = [];
 
   for (const candidate of groupCandidates(snapshot)) {
-    if (targets.length >= PANEL_SLOTS.length) break;
-    // Never nest a group inside itself or repeat a member already on screen.
-    if (candidate.parentId && shown.has(candidate.parentId)) continue;
-    if (candidate.group.agentIds.some((id) => shown.has(id))) continue;
-    targets.push({ kind: 'group', id: candidate.group.id });
-    for (const id of candidate.group.agentIds) shown.add(id);
+    if (candidate.live === 0) continue;
+    const parent = candidate.parentId ? agentsById.get(candidate.parentId) : undefined;
+    const parentIsOrchestrator = parent
+      ? agentRole(parent, agentIntegrationId(snapshot, parent), { agentRoles: roles }) === 'Orchestrator'
+      : false;
+    const coveredIds = [...candidate.group.agentIds];
     // The group title already represents its parent agent, except an orchestrator
     // parent: the spec wants both its team tile and its own Orchestrator tile.
-    if (candidate.parentId) {
-      const parent = agentsById.get(candidate.parentId);
-      const parentRole = parent
-        ? agentRole(parent, agentIntegrationId(snapshot, parent), { agentRoles: roles })
-        : null;
-      if (parentRole !== 'Orchestrator') shown.add(candidate.parentId);
-    }
-  }
-  if (targets.length >= PANEL_SLOTS.length) return targets;
-
-  const rollups = new Map(snapshot.rollups.map((rollup) => [`${rollup.scope.kind}:${rollup.scope.id}`, rollup]));
-  const nowMs = Date.parse(snapshot.asOf);
-  const originalOrder = new Map(snapshot.agents.map((agent, index) => [agent.id, index]));
-  const sorted = snapshot.agents
-    .filter((agent) => !shown.has(agent.id))
-    .sort((a, b) => {
-      const rankA = autoRank(a, snapshot, roles, nowMs);
-      const rankB = autoRank(b, snapshot, roles, nowMs);
-      if (rankA !== rankB) return rankA - rankB;
-      // Only "busy in the last two minutes" ranks by throughput; everything else
-      // is recent first, so a stale high rate cannot outrank a running agent.
-      const rateA = rankA === 1 ? freshRate(a, rollups, nowMs) : 0;
-      const rateB = rankB === 1 ? freshRate(b, rollups, nowMs) : 0;
-      if (rateB !== rateA) return rateB - rateA;
-      const observedA = observedAtMs(a);
-      const observedB = observedAtMs(b);
-      if (observedA !== observedB) return observedB > observedA ? 1 : -1;
-      return (originalOrder.get(a.id) ?? 0) - (originalOrder.get(b.id) ?? 0);
+    if (candidate.parentId && !parentIsOrchestrator) coveredIds.push(candidate.parentId);
+    candidates.push({
+      target: { kind: 'group', id: candidate.group.id },
+      kind: 'group',
+      score: candidate.live,
+      live: true,
+      reserved: false,
+      effectiveScore: candidate.live,
+      activityMs: coverageActivity(candidate.group.agentIds, agentsById),
+      tieRate: 0,
+      coveredIds,
     });
-  for (const agent of sorted) {
-    if (targets.length >= PANEL_SLOTS.length) break;
-    targets.push({ kind: 'agent', id: agent.id });
+  }
+
+  for (const agent of snapshot.agents) {
+    const live = isLiveStatus(agent.status);
+    const rank = autoRank(agent, snapshot, roles, nowMs);
+    // Only a live orchestrator may be reserved; a historical one scores zero so it
+    // cannot outrank live work and fills slots only after them.
+    const reserved = rank === 0 && live;
+    const score = live ? 1 : 0;
+    candidates.push({
+      target: { kind: 'agent', id: agent.id },
+      kind: 'agent',
+      score,
+      live,
+      reserved,
+      effectiveScore: score,
+      activityMs: observedAtMs(agent),
+      tieRate: rank === 1 ? freshRate(agent, rollups, nowMs) : 0,
+      coveredIds: [agent.id],
+    });
+  }
+
+  const originalOrder = new Map(snapshot.agents.map((agent, index) => [agent.id, index]));
+  return candidates.sort((left, right) => {
+    if (left.effectiveScore !== right.effectiveScore) return right.effectiveScore - left.effectiveScore;
+    // Equal scores rank by most recent activity first; throughput only breaks a
+    // full recency tie, so a busy older agent cannot jump a newer one.
+    if (left.activityMs !== right.activityMs) return right.activityMs > left.activityMs ? 1 : -1;
+    if (left.tieRate !== right.tieRate) return right.tieRate - left.tieRate;
+    // Teams come before single agents on a full tie; stable order keeps the
+    // ranking deterministic between frames.
+    if (left.kind !== right.kind) return left.kind === 'group' ? -1 : 1;
+    return (originalOrder.get(left.target.id) ?? 0) - (originalOrder.get(right.target.id) ?? 0);
+  });
+}
+
+function conflictsWithCoverage(candidate: AutoCandidate, covered: ReadonlySet<Id>): boolean {
+  return candidate.coveredIds.some((id) => covered.has(id));
+}
+
+function addCoverage(covered: Set<Id>, candidate: AutoCandidate): void {
+  for (const id of candidate.coveredIds) covered.add(id);
+}
+
+function idealTargets(candidates: readonly AutoCandidate[], maxSlots: number): PanelTarget[] {
+  const covered = new Set<Id>();
+  const targets: PanelTarget[] = [];
+  // The live orchestrator owns the first slot explicitly, so a larger live group
+  // cannot outscore it into a later slot. Everyone else fills in shared rank order.
+  const reserved = maxSlots > 0 ? candidates.find((candidate) => candidate.reserved) : undefined;
+  if (reserved) {
+    targets.push(reserved.target);
+    addCoverage(covered, reserved);
+  }
+  for (const candidate of candidates) {
+    if (targets.length >= maxSlots) break;
+    if (candidate === reserved) continue;
+    if (conflictsWithCoverage(candidate, covered)) continue;
+    targets.push(candidate.target);
+    addCoverage(covered, candidate);
   }
   return targets;
+}
+
+/**
+ * The automatically chosen canvas between frames. `targets` is slot order;
+ * `challenges` records when a stronger candidate first outranked the selection,
+ * so a swap only happens after it held the lead for the hysteresis window.
+ */
+export interface PanelSelectionState {
+  targets: readonly PanelTarget[];
+  challenges: Readonly<Record<string, number>>;
+}
+
+function sameTargets(left: readonly PanelTarget[], right: readonly PanelTarget[]): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((target, index) => {
+    const other = right[index];
+    return other !== undefined && targetKey(target) === targetKey(other);
+  });
+}
+
+function sameSelection(left: PanelSelectionState, right: PanelSelectionState): boolean {
+  if (!sameTargets(left.targets, right.targets)) return false;
+  const leftKeys = Object.keys(left.challenges);
+  const rightKeys = Object.keys(right.challenges);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => left.challenges[key] === right.challenges[key]);
+}
+
+/**
+ * Automatic slot selection with hysteresis: the previous live selection is kept
+ * unless a challenger has a strictly higher score continuously for four seconds.
+ * A target that stopped being live is released immediately, so a fresh live agent
+ * takes a historical target's slot on the next frame. Ties never swap.
+ */
+export function applyPanelHysteresis(
+  candidates: readonly AutoCandidate[],
+  previousSelection: PanelSelectionState | null | undefined,
+  nowMs: number,
+  maxSlots: number = PANEL_SLOTS.length,
+): PanelSelectionState {
+  const ideal = idealTargets(candidates, maxSlots);
+  const byKey = new Map(candidates.map((candidate) => [targetKey(candidate.target), candidate]));
+  if (!previousSelection || previousSelection.targets.length === 0) {
+    return { targets: ideal, challenges: {} };
+  }
+
+  // Keep the previous live targets that still exist. A target that stopped being
+  // live is released at once so a live agent can take the slot immediately.
+  const selected: PanelTarget[] = [];
+  const covered = new Set<Id>();
+  for (const target of previousSelection.targets) {
+    if (selected.length >= maxSlots) break;
+    const candidate = byKey.get(targetKey(target));
+    if (!candidate || !candidate.live) continue;
+    if (conflictsWithCoverage(candidate, covered)) continue;
+    selected.push(target);
+    addCoverage(covered, candidate);
+  }
+
+  // Top up from the ideal order. A candidate that would duplicate a kept target's
+  // coverage is skipped, so no agent appears both alone and inside a group.
+  const selectedKeys = new Set(selected.map(targetKey));
+  for (const target of ideal) {
+    if (selected.length >= maxSlots) break;
+    const key = targetKey(target);
+    if (selectedKeys.has(key)) continue;
+    const candidate = byKey.get(key);
+    if (!candidate || conflictsWithCoverage(candidate, covered)) continue;
+    selected.push(target);
+    selectedKeys.add(key);
+    addCoverage(covered, candidate);
+  }
+
+  let weakestIndex = -1;
+  let weakestScore = Number.POSITIVE_INFINITY;
+  selected.forEach((target, index) => {
+    const candidate = byKey.get(targetKey(target));
+    if (!candidate || !candidate.live) return;
+    if (candidate.effectiveScore < weakestScore) {
+      weakestScore = candidate.effectiveScore;
+      weakestIndex = index;
+    }
+  });
+
+  const challenges: Record<string, number> = {};
+  let swapKey: string | null = null;
+  if (weakestIndex >= 0) {
+    for (const candidate of candidates) {
+      if (!candidate.live || candidate.effectiveScore <= weakestScore) continue;
+      const key = targetKey(candidate.target);
+      if (selectedKeys.has(key)) continue;
+      if (conflictsWithCoverage(candidate, covered)) continue;
+      const since = previousSelection.challenges[key] ?? nowMs;
+      challenges[key] = since;
+      if (swapKey === null && nowMs - since >= HYSTERESIS_MS) swapKey = key;
+    }
+  }
+
+  if (swapKey !== null) {
+    const challenger = byKey.get(swapKey);
+    if (challenger) {
+      selected[weakestIndex] = challenger.target;
+      delete challenges[swapKey];
+    }
+  }
+
+  const next: PanelSelectionState = { targets: selected, challenges };
+  return sameSelection(previousSelection, next) ? previousSelection : next;
 }
 
 /**
@@ -583,17 +777,24 @@ function targetKey(target: PanelTarget): string {
   return `${target.kind}:${target.id}`;
 }
 
+export interface ResolvedPanels {
+  panels: ResolvedPanel[];
+  selection: PanelSelectionState;
+}
+
 /**
- * Panel targets in slot order. A configured target whose agent/group is still in
- * the snapshot is pinned to its slot. Every other slot auto-fills: teams (a parent
- * with at least two worker children) from the largest down, then orchestrators and
- * agents that are working now, skipping anything a pinned or earlier panel shows.
+ * Panels in slot order plus the automatic selection state to carry into the next
+ * frame. A configured target whose agent/group is still in the snapshot is pinned
+ * to its slot; the other slots auto-fill from live teams and agents (historical
+ * agents only make up the difference) and hysteresis keeps the canvas steady.
  */
-export function resolvePanels(
+export function resolvePanelsState(
   snapshot: DashboardSnapshot | null,
   configured: readonly DashboardPanel[] | null,
   agentRoles?: Readonly<Record<string, AgentRole>> | null,
-): ResolvedPanel[] {
+  previousSelection?: PanelSelectionState | null,
+  nowMs?: number,
+): ResolvedPanels {
   const source = configured ?? snapshot?.panels ?? [];
   const pinned = new Map<number, DashboardPanel & { target: PanelTarget }>();
   for (const panel of source) {
@@ -612,19 +813,64 @@ export function resolvePanels(
       for (const id of group?.agentIds ?? []) usedAgents.add(id);
     }
   }
-  const knownGroups = snapshot?.groups ?? [];
-  const available = autoTargets(snapshot, agentRoles).filter((target) => {
-    if (used.has(targetKey(target))) return false;
-    if (target.kind === 'agent') return !usedAgents.has(target.id);
-    const group = knownGroups.find((candidate) => candidate.id === target.id);
-    return !group || !group.agentIds.some((id) => usedAgents.has(id));
-  });
+  // A pinned group or agent already claims its members, so auto-candidates that
+  // would show one of them again are dropped before hysteresis sees them.
+  const candidates = (snapshot ? autoPanelCandidates(snapshot, agentRoles) : []).filter((candidate) =>
+    !used.has(targetKey(candidate.target)) &&
+    !candidate.coveredIds.some((id) => usedAgents.has(id)));
+  const maxSlots = PANEL_SLOTS.length - pinned.size;
+  const selection = applyPanelHysteresis(
+    candidates,
+    previousSelection ?? null,
+    nowMs ?? Date.now(),
+    maxSlots,
+  );
   let cursor = 0;
-  return PANEL_SLOTS.map((slot) => {
+  const panels = PANEL_SLOTS.map<ResolvedPanel>((slot) => {
     const panel = pinned.get(slot);
     if (panel) return { slot, panelId: panel.id, target: panel.target, pinned: true };
-    return { slot, panelId: `auto-${slot}`, target: available[cursor++] ?? null, pinned: false };
+    return { slot, panelId: `auto-${slot}`, target: selection.targets[cursor++] ?? null, pinned: false };
   });
+  return { panels, selection };
+}
+
+export function resolvePanels(
+  snapshot: DashboardSnapshot | null,
+  configured: readonly DashboardPanel[] | null,
+  agentRoles?: Readonly<Record<string, AgentRole>> | null,
+  previousSelection?: PanelSelectionState | null,
+  nowMs?: number,
+): ResolvedPanel[] {
+  return resolvePanelsState(snapshot, configured, agentRoles, previousSelection, nowMs).panels;
+}
+
+export interface LiveOverflow {
+  count: number;
+  agents: readonly AgentInstance[];
+}
+
+/**
+ * Live agents the resolved panels do not represent. A group tile represents its
+ * members, so a team does not push its own workers into the overflow list.
+ */
+export function selectLiveOverflow(
+  snapshot: DashboardSnapshot | null,
+  panels: readonly ResolvedPanel[],
+): LiveOverflow {
+  if (!snapshot) return { count: 0, agents: [] };
+  const shown = new Set<Id>();
+  for (const panel of panels) {
+    const target = panel.target;
+    if (!target) continue;
+    if (target.kind === 'agent') {
+      shown.add(target.id);
+    } else if (target.kind === 'group') {
+      const group = snapshot.groups.find((candidate) => candidate.id === target.id);
+      for (const id of group?.agentIds ?? []) shown.add(id);
+    }
+  }
+  const agents = snapshot.agents.filter((agent) => isLiveStatus(agent.status) && !shown.has(agent.id));
+  return { count: agents.length, agents };
 }
 
 /**
@@ -652,5 +898,5 @@ export function pinPanelTarget(
 }
 
 export function selectPanels(state: DashboardStore): ResolvedPanel[] {
-  return resolvePanels(state.snapshot, state.configuredPanels, state.agentRoles);
+  return resolvePanels(state.snapshot, state.configuredPanels, state.agentRoles, state.panelSelection);
 }
