@@ -4,6 +4,7 @@ import { createClaudeCodeAdapter } from './claude-code/index.js';
 import { createClineAdapter, createKiloAdapter, createRooAdapter } from './cline/index.js';
 import { createCodexAdapter } from './codex/index.js';
 import { createCopilotAdapter } from './copilot/index.js';
+import { createDshAdapter } from './dsh/index.js';
 import { createGeminiAdapter, createQwenAdapter } from './gemini/index.js';
 import { createLmStudioAdapter } from './lmstudio/index.js';
 import { createOpenCodeAdapter } from './opencode/index.js';
@@ -224,6 +225,7 @@ export async function registerBuiltInAdapters(
   register('qwen', () => createQwenAdapter());
   register('copilot', () => createCopilotAdapter());
   register('lmstudio', () => createLmStudioAdapter());
+  register('dsh', () => createDshAdapter());
   register('cline', () => createClineAdapter(clineOptions));
   register('roo', () => createRooAdapter(clineOptions));
   register('kilo', () => createKiloAdapter(clineOptions));

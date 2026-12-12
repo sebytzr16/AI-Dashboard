@@ -13,7 +13,7 @@ describe('DiscoveryService', () => {
   it('reports only known paths and never crawls the home directory', async () => {
     const home = fixtureHome();
     mkdirSync(join(home, '.claude', 'projects'), { recursive: true });
-    mkdirSync(join(home, '.dsh', 'sessions'), { recursive: true });
+    mkdirSync(join(home, '.dsh', 'runs'), { recursive: true });
     mkdirSync(join(home, '.local', 'share', 'opencode'), { recursive: true });
     writeFileSync(join(home, '.local', 'share', 'opencode', 'opencode.db'), 'fixture');
     writeFileSync(join(home, 'unrelated.txt'), 'must not be probed');
@@ -23,7 +23,7 @@ describe('DiscoveryService', () => {
       probed.push(path);
       const known = new Set([
         join(home, '.claude', 'projects'),
-        join(home, '.dsh', 'sessions'),
+        join(home, '.dsh'),
         join(home, '.local', 'share', 'opencode', 'opencode.db'),
       ]);
       return known.has(path)

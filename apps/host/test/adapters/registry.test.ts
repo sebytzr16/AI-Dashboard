@@ -129,16 +129,16 @@ describe('AdapterRegistry', () => {
   it('registers every catalog adapter id, so each enable request maps onto its adapter', async () => {
     const registry = new AdapterRegistry(() => undefined);
     const results = await registerBuiltInAdapters(registry);
-    const expected = ['claude-code', 'codex', 'opencode', 'gemini', 'qwen', 'copilot', 'lmstudio', 'cline', 'roo', 'kilo'];
+    const expected = ['claude-code', 'codex', 'opencode', 'dsh', 'gemini', 'qwen', 'copilot', 'lmstudio', 'cline', 'roo', 'kilo'];
     expect(registry.ids().slice().sort()).toEqual(expected.slice().sort());
     expect(results.every((result) => result.registered)).toBe(true);
     for (const adapterId of expected) {
       expect(registry.create(adapterId)).not.toBeNull();
       expect(adapterServesIntegration(adapterId, adapterId)).toBe(true);
     }
-    // Discovery enables the catalog integration label; the seven new adapter ids
-    // must equal it so adapterServesIntegration() finds them without aliases.
-    for (const integrationId of ['gemini', 'qwen', 'copilot', 'lmstudio', 'cline', 'roo', 'kilo']) {
+    // Discovery enables the catalog integration label; these adapter ids must
+    // equal it so adapterServesIntegration() finds them without aliases.
+    for (const integrationId of ['dsh', 'gemini', 'qwen', 'copilot', 'lmstudio', 'cline', 'roo', 'kilo']) {
       expect(registry.ids()).toContain(integrationId);
     }
   });

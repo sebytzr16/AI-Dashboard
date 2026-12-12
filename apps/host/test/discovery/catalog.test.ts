@@ -41,12 +41,12 @@ describe('tool catalog', () => {
     expect(DISCOVERY_INTEGRATION_NAMES.codex).toBe('Codex');
     expect(DISCOVERY_INTEGRATION_NAMES.opencode).toBe('OpenCode');
     expect(DISCOVERY_INTEGRATION_NAMES.dsh).toBe('DeepSeek Harness');
-    for (const integrationId of ['claude', 'codex', 'opencode', 'gemini', 'qwen', 'copilot', 'lmstudio', 'cline', 'roo', 'kilo']) {
+    for (const integrationId of ['claude', 'codex', 'opencode', 'dsh', 'gemini', 'qwen', 'copilot', 'lmstudio', 'cline', 'roo', 'kilo']) {
       expect(entryFor(integrationId).telemetry).toBe('adapter');
     }
     expect(entryFor('cursor').telemetry).toBe('detect-only');
     expect(isDetectOnly('cursor')).toBe(true);
-    expect(isDetectOnly('dsh')).toBe(true);
+    expect(isDetectOnly('dsh')).toBe(false);
     expect(isDetectOnly('claude')).toBe(false);
   });
 
@@ -75,6 +75,7 @@ describe('tool catalog', () => {
     expect(pathsFor('cline', ctx)).toContain(join(HOME, '.cline', 'data', 'tasks'));
     expect(pathsFor('amp', ctx)).toContain(join(APPDATA, 'amp'));
     expect(pathsFor('goose', ctx)).toContain(join(APPDATA, 'Block', 'goose'));
+    expect(pathsFor('dsh', ctx)).toEqual([join(HOME, '.dsh')]);
   });
 
   it('resolves OpenCode database candidates from home and appData', () => {
@@ -147,5 +148,6 @@ describe('tool catalog', () => {
     expect(pathsFor('gemini', ctx)).toEqual([join(cliHome, '.gemini', 'tmp')]);
     expect(pathsFor('copilot', ctx)).toEqual([join(copilotHome, 'session-state')]);
     expect(pathsFor('qwen', ctx)).toEqual([join(HOME, '.qwen', 'tmp')]);
+    expect(pathsFor('dsh', context({ platform: 'linux', env: { DSH_HOME: cliHome } }))).toEqual([cliHome]);
   });
 });
