@@ -399,7 +399,10 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     const isApi = path?.startsWith('/api/') || request.url.startsWith('/api/');
     if (isApi) reply.header('Cache-Control', 'no-store');
     if (!isApi || (path !== undefined && PUBLIC_API_PATHS.has(path))) {
-      if (!auth.checkRequestOrigin(request)) {
+      // The liveness answer is readable from another LAN origin so the tablet can
+      // find a host whose address changed; Host validation still applies.
+      const allowForeignOrigin = path === '/api/v1/health' && request.method === 'GET';
+      if (!auth.checkRequestOrigin(request, { allowForeignOrigin })) {
         return reply.code(403).send({ code: 'forbidden', message: 'Request not authorized' });
       }
       return;

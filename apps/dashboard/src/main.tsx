@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AppShell } from './app/AppShell';
 import { bootPairingPath, startStream, shouldOpenStreamForCurrentPage } from './net/stream';
 import { readDeviceToken } from './net/api';
+import { registerServiceWorker } from './net/serviceWorker';
 import { readPath } from './app/router';
 import 'uplot/dist/uPlot.min.css';
 import './styles/tokens.css';
@@ -22,3 +23,5 @@ createRoot(root).render(<StrictMode><AppShell /></StrictMode>);
 
 const stopStream = shouldOpenStreamForCurrentPage(readPath()) ? startStream() : () => {};
 if (import.meta.hot) import.meta.hot.dispose(stopStream);
+
+registerServiceWorker();

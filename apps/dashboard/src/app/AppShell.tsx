@@ -6,6 +6,7 @@ import type { MouseEvent, ReactNode } from 'react';
 import type { EndWorkSessionRequest, EndWorkSessionResponse, SettingsResponse } from '@aidash/contracts';
 import { DEFAULT_AGENT_ROLES } from '@aidash/contracts';
 import { Agent } from '../screens/agent';
+import { OfflineStart } from '../screens/offline';
 import { Overview } from '../screens/overview';
 import { Pair } from '../screens/pair';
 import { Performance } from '../screens/performance';
@@ -16,11 +17,13 @@ import { useDashboard } from '../store';
 import { connectionPill, projectDisplayName } from '../store/selectors';
 import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson } from '../net/api';
+import { rememberHost } from '../net/hostProbe';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
 import { ConfirmDialog, EmptyState, IconButton } from '../components/ui';
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
 } from './router';
+import { useOfflineStart } from './useOfflineStart';
 
 export { navigate } from './router';
 
@@ -125,6 +128,13 @@ export function AppShell() {
 
   const workSessionId = snapshot?.workSession?.id ?? null;
   const pill = connectionPill(connection, snapshot?.mode);
+  // A cached shell with no live socket shows the offline start page after a grace
+  // period, even mid-session when the host dies with a snapshot still in memory.
+  const offlineStart = useOfflineStart(connection);
+
+  useEffect(() => {
+    if (connection === 'connected') rememberHost(window.location.origin);
+  }, [connection]);
 
   // Layout comes from settings when the host exposes it; failure keeps the snapshot panels.
   useEffect(() => {
@@ -281,12 +291,12 @@ export function AppShell() {
               Demo mode — synthetic observations from the built-in mock source.
             </p>
           ) : null}
-          {connection === 'reconnecting' ? (
+          {connection === 'reconnecting' && !offlineStart ? (
             <p className="banner" data-tone="warning" role="status">
               Disconnected from the host — attempting to reconnect. Live values may be out of date.
             </p>
           ) : null}
-          {connection === 'disconnected' && !snapshot ? (
+          {connection === 'disconnected' && !offlineStart ? (
             <p className="banner" data-tone="danger" role="status">
               Not connected to the host. Start the AI Dashboard host service to see live data.
             </p>
@@ -307,7 +317,7 @@ export function AppShell() {
             </p>
           ) : null}
         </div>
-        {screen(path)}
+        {offlineStart ? <OfflineStart /> : screen(path)}
       </main>
 
       <nav className="shell-nav" aria-label="Dashboard">

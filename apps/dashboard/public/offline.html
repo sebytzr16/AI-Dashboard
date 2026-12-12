@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#080E18" />
+    <title>AI Dashboard · Offline</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --canvas: #080E18;
+        --panel: #141F30;
+        --outline: rgba(158, 106, 255, .25);
+        --text: #E8EEF9;
+        --muted: #93A1B8;
+        --iris: #9E6AFF;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      body {
+        min-height: 100dvh;
+        margin: 0;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: radial-gradient(circle at 50% 0%, #101722 0%, var(--canvas) 60%);
+        color: var(--text);
+      }
+      main {
+        width: min(34rem, 100%);
+        padding: 32px;
+        border: 1px solid var(--outline);
+        border-radius: 16px;
+        background: var(--panel);
+        box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
+      }
+      h1 { margin: 0 0 8px; font-size: 1.35rem; }
+      p { margin: 0 0 12px; color: var(--muted); line-height: 1.5; }
+      strong { color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+      .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+      button {
+        min-height: 44px;
+        padding: 0 18px;
+        border-radius: 10px;
+        border: 1px solid var(--outline);
+        background: var(--iris);
+        border-color: var(--iris);
+        color: #0B0716;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: transparent;
+        border-color: var(--outline);
+        color: var(--text);
+      }
+      button:focus-visible { outline: 2px solid var(--iris); outline-offset: 3px; }
+      button[disabled] { opacity: .6; cursor: progress; }
+      #status { min-height: 1.4em; margin-top: 16px; font-size: .875rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>AI Dashboard is offline</h1>
+      <p>The host service on your PC is not answering. Last known host: <strong id="host">—</strong></p>
+      <div class="actions">
+        <button id="retry" type="button">Retry</button>
+        <button id="find" class="secondary" type="button">Find host on this network</button>
+      </div>
+      <p id="status" role="status" aria-live="polite">
+        Reopen the app when the host is back; the dashboard reconnects automatically.
+      </p>
+    </main>
+    <script>
+      (() => {
+        'use strict';
+        // Only the non-sensitive remembered address is read here; no token or content.
+        const HEALTH_PATH = '/api/v1/health';
+        const HEALTH_SERVICE_HEADER = 'X-AIDash-Service';
+        const HEALTH_SERVICE_ID = 'aidash';
+        const PROBE_TIMEOUT_MS = 300;
+        const PROBE_CONCURRENCY = 32;
+
+        const host = document.getElementById('host');
+        const status = document.getElementById('status');
+        const retry = document.getElementById('retry');
+        const find = document.getElementById('find');
+
+        function readLastHost() {
+          try {
+            const stored = localStorage.getItem('aidash.lastHost');
+            return stored && /^https?:\/\/[^\s]+$/.test(stored) ? stored : null;
+          } catch {
+            // Storage can be disabled; the address stays unknown.
+            return null;
+          }
+        }
+
+        function hostAddressLabel(origin) {
+          try {
+            return new URL(origin).host;
+          } catch {
+            return origin;
+          }
+        }
+
+        /** Ranked probe addresses: the last known origin first, then its /24 siblings. */
+        function probeAddresses(lastOrigin) {
+          let url;
+          try {
+            url = new URL(lastOrigin);
+          } catch {
+            return [];
+          }
+          if (url.protocol !== 'http:' && url.protocol !== 'https:') return [];
+          const addresses = [url.origin];
+          const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(url.hostname);
+          if (!match) return addresses;
+          const octets = match.slice(1).map(Number);
+          if (octets.some((octet) => octet > 255)) return addresses;
+          const prefix = `${octets[0]}.${octets[1]}.${octets[2]}`;
+          const self = octets[3];
+          const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+          for (let last = 1; last <= 254; last += 1) {
+            if (last === self) continue;
+            addresses.push(`${url.protocol}//${prefix}.${last}:${port}`);
+          }
+          return addresses;
+        }
+
+        /** One GET /api/v1/health with a hard timeout. No credential, no cached answer. */
+        async function probeOrigin(origin, signal) {
+          if (signal.aborted) return false;
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          signal.addEventListener('abort', abort, { once: true });
+          const timer = setTimeout(abort, PROBE_TIMEOUT_MS);
+          try {
+            const response = await fetch(`${origin}${HEALTH_PATH}`, {
+              method: 'GET',
+              cache: 'no-store',
+              credentials: 'omit',
+              mode: 'cors',
+              signal: controller.signal,
+            });
+            if (!response.ok) return false;
+            return response.headers.get(HEALTH_SERVICE_HEADER) === HEALTH_SERVICE_ID;
+          } catch {
+            return false;
+          } finally {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', abort);
+          }
+        }
+
+        /**
+         * Tries the last known host first, then sweeps its /24 on the known port with
+         * at most PROBE_CONCURRENCY probes in flight, stopping at the first match.
+         */
+        async function findHost(lastOrigin, outerSignal) {
+          const outer = new AbortController();
+          if (outerSignal.aborted) return null;
+          const abort = () => outer.abort();
+          outerSignal.addEventListener('abort', abort, { once: true });
+          try {
+            const candidates = probeAddresses(lastOrigin);
+            const last = candidates[0];
+            if (!last) return null;
+            if (await probeOrigin(last, outer.signal)) return last;
+
+            const rest = candidates.slice(1);
+            let next = 0;
+            let found = null;
+            const workers = Array.from({ length: Math.min(PROBE_CONCURRENCY, rest.length) }, async () => {
+              while (found === null && !outer.signal.aborted) {
+                const origin = rest[next];
+                next += 1;
+                if (origin === undefined) return;
+                if (await probeOrigin(origin, outer.signal)) {
+                  if (found === null) {
+                    found = origin;
+                    outer.abort();
+                  }
+                  return;
+                }
+              }
+            });
+            await Promise.all(workers);
+            return found;
+          } finally {
+            outerSignal.removeEventListener('abort', abort);
+            outer.abort();
+          }
+        }
+
+        const lastHost = readLastHost() || location.origin;
+        host.textContent = hostAddressLabel(lastHost);
+
+        function setStatus(text, tone) {
+          status.textContent = text;
+          if (tone) status.dataset.tone = tone;
+          else delete status.dataset.tone;
+        }
+
+        let searching = false;
+        let controller = null;
+
+        retry.addEventListener('click', () => location.reload());
+        find.addEventListener('click', async () => {
+          if (searching) return;
+          searching = true;
+          find.disabled = true;
+          controller = new AbortController();
+          setStatus('Scanning the local network for the host…');
+          try {
+            const found = await findHost(lastHost, controller.signal);
+            if (controller.signal.aborted) return;
+            if (!found) {
+              setStatus('No AI Dashboard host answered. Start the host service and retry.', 'warning');
+              return;
+            }
+            if (found === location.origin) {
+              setStatus('The host answered. Reconnecting…');
+              location.reload();
+              return;
+            }
+            setStatus(`Found the host at ${hostAddressLabel(found)}. Opening it…`);
+            location.assign(found);
+          } finally {
+            searching = false;
+            find.disabled = false;
+            controller = null;
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>
