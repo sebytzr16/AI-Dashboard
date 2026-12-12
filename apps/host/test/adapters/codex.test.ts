@@ -3,6 +3,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createCodexAdapter } from '../../src/adapters/codex/index.js';
+import { parseCodexLine } from '../../src/adapters/codex/parse.js';
 import { cleanupTempDirs, ensureFile, eventsOfType, FIXTURES, jsonLine, makeConnection, makeHome } from './support.js';
 
 afterAll(cleanupTempDirs);
@@ -183,11 +184,11 @@ describe('CodexAdapter', () => {
     const usageEvents = eventsOfType(events, 'metric.usage');
     expect(usageEvents).toHaveLength(2);
     expect(usageEvents[0]?.payload).toMatchObject({ usageMode: 'delta', inputTokens: 100, outputTokens: 50, reasoningTokens: 10 });
-    expect(usageEvents[1]?.payload).toMatchObject({ usageMode: 'delta', inputTokens: 200, outputTokens: 50, reasoningTokens: 20 });
+    expect(usageEvents[1]?.payload).toMatchObject({ usageMode: 'delta', inputTokens: 180, outputTokens: 50, reasoningTokens: 20 });
     for (const event of usageEvents) expect(event.payload.inputTokens).not.toBe(999);
 
     expect(await adapter.getUsage(RUNTIME_ID)).toMatchObject({
-      usageMode: 'cumulative', inputTokens: 300, outputTokens: 100, provider: 'openai',
+      usageMode: 'cumulative', inputTokens: 280, outputTokens: 100, provider: 'openai',
     });
 
     const toolsStarted = eventsOfType(events, 'tool.started');
@@ -876,5 +877,30 @@ describe('CodexAdapter', () => {
     expect(completed).toHaveLength(1);
     expect(completed[0]?.payload.milestones).toEqual([]);
     await adapter.disconnect();
+  });
+});
+
+describe('parseCodexLine usage normalization', () => {
+  it('reports fresh input by subtracting cached input_tokens (OpenAI semantics)', () => {
+    const line = parseCodexLine({
+      type: 'token_count',
+      payload: {
+        type: 'token_count',
+        info: {
+          last_token_usage: {
+            input_tokens: 88218,
+            cached_input_tokens: 87168,
+            output_tokens: 401,
+            reasoning_output_tokens: 272,
+            total_tokens: 88619,
+          },
+        },
+      },
+    });
+    expect(line?.lastUsage).toMatchObject({
+      inputTokens: 1050,
+      cacheReadTokens: 87168,
+      outputTokens: 401,
+    });
   });
 });

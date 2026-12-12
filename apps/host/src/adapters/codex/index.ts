@@ -740,7 +740,7 @@ export class CodexAdapter implements Adapter {
       if (item.status !== 'active') continue;
       const runtimeSessionId = `${this.id}:${connection.connectionId}:${item.sourceSessionId}`;
       if (this.sessions.has(runtimeSessionId)) continue;
-      const projectId = projectIdFor(this.id, item.cwd);
+      const projectId = projectIdFor(item.cwd);
       this.rememberProject(projectId, item.cwd);
       const state: SessionState = {
         runtimeSessionId,
@@ -1039,7 +1039,7 @@ export class CodexAdapter implements Adapter {
 
     let state = this.sessions.get(runtimeSessionId);
     if (!state) {
-      const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      const projectId = projectIdFor(line.cwd ?? meta?.cwd ?? null);
       this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
       const initialModel = line.model ?? seededModel;
       state = {
@@ -1092,7 +1092,7 @@ export class CodexAdapter implements Adapter {
     }
     if (state.model) state.segmentModels.set(state.modelSegment, state.model);
     if (!state.projectId) {
-      const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      const projectId = projectIdFor(line.cwd ?? meta?.cwd ?? null);
       this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
       if (projectId) state.projectId = projectId;
     }

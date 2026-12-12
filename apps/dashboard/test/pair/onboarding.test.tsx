@@ -212,8 +212,8 @@ describe('pairing onboarding screen', () => {
     );
 
     expect(html).toContain('Pair this tablet with AI Dashboard');
-    expect(html).toContain('On the PC open Settings -&gt; Connect a tablet');
-    expect(PAIRING_ONBOARDING_HELP).toBe('On the PC open Settings -> Connect a tablet');
+    expect(html).toContain('On the PC open Settings -&gt; Pair a tablet');
+    expect(PAIRING_ONBOARDING_HELP).toBe('On the PC open Settings -> Pair a tablet');
     expect(html).toContain('Invitation link');
     expect(html).toContain('Confirmation code');
     expect(html).toContain('value="Tablet"');

@@ -2,7 +2,7 @@ import {
   Activity, Bell, Circle, Clock3, Eye, EyeOff, GitFork, LayoutGrid, Loader2, Maximize2, Minimize2, Settings, Stethoscope,
   SunDim, Wifi, WifiOff,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { EndWorkSessionRequest, EndWorkSessionResponse, SettingsResponse } from '@aidash/contracts';
 import { DEFAULT_AGENT_ROLES } from '@aidash/contracts';
@@ -31,7 +31,7 @@ import { ConfirmDialog, EmptyState, ErrorBoundary, IconButton, ShortcutHelp, for
 import { NoProjectsNote } from '../components/states/EmptyStates';
 import { useNow } from '../screens/settings/useNow';
 import { AlertsCenter } from './AlertsCenter';
-import { collectAlerts, unacknowledgedAlertCount, useAcknowledgedAlerts } from './alerts';
+import { selectAlertItems, unacknowledgedAlertCount, useAcknowledgedAlerts } from './alerts';
 import { AttentionBadge } from '../components/AttentionBadge';
 import { useAttentionNotifications } from './useAttentionNotifications';
 import {
@@ -158,7 +158,6 @@ export function AppShell() {
   const snapshot = useDashboard((state) => state.snapshot);
   const connection = useDashboard((state) => state.connection);
   const hasGap = useDashboard((state) => state.hasGap);
-  const gapGeneration = useDashboard((state) => state.gapGeneration);
   const setGap = useDashboard((state) => state.setGap);
   const projectId = useDashboard((state) => state.projectId);
   const selectProject = useDashboard((state) => state.selectProject);
@@ -166,10 +165,8 @@ export function AppShell() {
   const setPrivacyMode = useDashboard((state) => state.setPrivacyMode);
 
   const { acknowledged, acknowledge, clear: clearAlerts } = useAcknowledgedAlerts(snapshot?.workSession?.id ?? null);
-  const alertItems = useMemo(
-    () => collectAlerts(snapshot, { hasGap, gapOccurrence: gapGeneration, privacyMode }),
-    [snapshot, hasGap, gapGeneration, privacyMode],
-  );
+  // One selector also feeds the Overview/Workflow ALERTS tiles, so the badge and cards agree.
+  const alertItems = useDashboard(selectAlertItems);
   const alertCount = unacknowledgedAlertCount(alertItems, acknowledged);
 
   const [alertsOpen, setAlertsOpen] = useState(false);

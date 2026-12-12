@@ -9,7 +9,10 @@ import type { RestResponseByKind, RestResponseKind } from './support/contract-va
 
 /** Compile-time exhaustive map: a new response kind fails until it is added here. */
 const responses: RestResponseByKind = {
-  health: { status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION },
+  health: {
+    status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION,
+    startedAt: AS_OF, uptimeSeconds: 3600,
+  },
   capabilities: {
     mode: 'demo', lan: false, secureChat: false, resourceSampling: false, aggregateHistory: false,
   },

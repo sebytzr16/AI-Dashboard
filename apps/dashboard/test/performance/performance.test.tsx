@@ -339,7 +339,7 @@ describe('performance totals', () => {
     expect(rateMeasurement({ value: 10, quality: 'exact' }, false)).toBe('average');
     expect(rateMeasurement({ value: 10, quality: 'derived' }, false, true)).toBe('series');
     expect(rateMeasurement({ value: null, quality: 'unavailable' }, true)).toBe('absent');
-    expect(RATE_LABEL.series).toBe('Session series');
+    expect(RATE_LABEL.series).toBe('Last 1 min');
   });
 });
 

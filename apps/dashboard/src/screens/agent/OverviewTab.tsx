@@ -1,5 +1,5 @@
 import { Bot, Users } from 'lucide-react';
-import { CHART_WINDOW_MS } from '../../store/metrics';
+import { CHART_WINDOW_MS, METRIC_NAMES } from '../../store/metrics';
 import { useEffect, useMemo, useState } from 'react';
 import type { AgentGroup, AgentInstance } from '@aidash/contracts';
 import { useDashboard } from '../../store';
@@ -121,6 +121,7 @@ function ActivityChart({ agentId }: { agentId: string }) {
         height={180}
         tone={metric === 'contextPercent' ? 'amber' : 'iris'}
         {...(selected ? { unit: selected.unit } : {})}
+        {...(metric === METRIC_NAMES.tokensPerSecond ? { summary: 'window-rate' as const } : {})}
       />
       <p className="xs muted">
         {points.length > 0

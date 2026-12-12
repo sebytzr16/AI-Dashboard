@@ -60,7 +60,7 @@ export function AlertsCenter({
           <div className="alerts-heading">
             <h2 id="alerts-title" className="alerts-title">Alerts</h2>
             <p className="alerts-sub">
-              {items.length} current{items.length === 1 ? '' : 's'} · {unacknowledged} unacknowledged
+              {items.length} current · {unacknowledged} unacknowledged
             </p>
           </div>
           <IconButton label="Close alerts" onClick={onClose}>

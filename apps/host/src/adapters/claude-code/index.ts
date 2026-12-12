@@ -778,7 +778,7 @@ export class ClaudeCodeAdapter implements Adapter {
       const runtimeSessionId = `${this.id}:${connection.connectionId}:${agentKey}`;
       if (this.sessions.has(runtimeSessionId)) continue;
       const parentAgentId = item.subagent || inferred ? `${this.id}:${connection.connectionId}:${item.sessionId}` : null;
-      const projectId = projectIdFor(this.id, item.cwd);
+      const projectId = projectIdFor(item.cwd);
       this.rememberProject(projectId, item.cwd);
       const baseName = item.subagent ? 'Claude Code subagent' : inferred ? 'Claude Code sidechain' : 'Claude Code';
       const state: SessionState = {
@@ -1161,7 +1161,7 @@ export class ClaudeCodeAdapter implements Adapter {
 
     let state = this.sessions.get(runtimeSessionId);
     if (!state) {
-      const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      const projectId = projectIdFor(line.cwd ?? meta?.cwd ?? null);
       this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
       const initialModel = line.model ?? meta?.model ?? null;
       const label = child ? this.childLabel(subagentMeta, spawnToolUseId, connection.captureContent) : null;
@@ -1219,7 +1219,7 @@ export class ClaudeCodeAdapter implements Adapter {
     if (!state.model && meta?.model) state.model = meta.model;
     if (line.model && line.model !== state.model) state.model = line.model;
     if (!state.projectId) {
-      const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      const projectId = projectIdFor(line.cwd ?? meta?.cwd ?? null);
       this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
       if (projectId) state.projectId = projectId;
     }

@@ -34,8 +34,12 @@ export class AlertEngine {
   private readonly adapterHealthSources = new Map<string, string>();
   private readonly failures = new Map<string, FailureWindow>();
   private readonly acknowledged = new Set<string>();
+  /** Alerts only cover sessions that were live after this engine started. */
+  private readonly startedAtMs: number;
 
-  constructor(private readonly stallMs?: number) {}
+  constructor(private readonly stallMs?: number, startedAtMs: number = Date.now()) {
+    this.startedAtMs = startedAtMs;
+  }
 
   evaluate(event: NormalizedEvent, settings: DashboardSettings): readonly Alert[] {
     const nowMs = parseMs(event.observedTimestamp) ?? Date.now();
@@ -180,7 +184,12 @@ export class AlertEngine {
       this.watches.set(agent.id, watch);
       const silenceMs = nowMs - lastActivity;
       const key = `possibly_stalled:${agent.id}`;
-      if (!isRunning(agent.status) || silenceMs < stallMs) {
+      // A historic session (last activity before this engine started) is not a live
+      // stall, even if the projection has since marked its card stale. Use the base
+      // status for running-ness: going stale does not stop a live agent.
+      const activityMs = parseMs(agent.liveness?.lastEventAt ?? undefined)
+        ?? parseMs(agent.lastObservedAt) ?? lastActivity;
+      if (activityMs < this.startedAtMs || !isRunning(agent.status) || silenceMs < stallMs) {
         const resolved = this.resolve(key);
         if (resolved) alerts.push(resolved);
         continue;

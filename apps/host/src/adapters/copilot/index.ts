@@ -656,7 +656,7 @@ export class CopilotAdapter implements Adapter {
         const oldest = this.sessions.keys().next().value;
         if (oldest !== undefined) this.sessions.delete(oldest);
       }
-      const projectId = projectIdFor(this.id, line.cwd);
+      const projectId = projectIdFor(line.cwd);
       this.rememberProject(projectId, line.cwd);
       state = {
         runtimeSessionId,
@@ -702,7 +702,7 @@ export class CopilotAdapter implements Adapter {
     if (line.resumedAt !== null) state.resumed = true;
     if (model && model !== state.model) state.model = model;
     if (line.cwd && !state.projectId) {
-      const projectId = projectIdFor(this.id, line.cwd);
+      const projectId = projectIdFor(line.cwd);
       this.rememberProject(projectId, line.cwd);
       if (projectId) state.projectId = projectId;
     }

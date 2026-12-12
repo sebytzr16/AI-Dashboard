@@ -272,9 +272,10 @@ const VALID_SERVER_MESSAGES: readonly unknown[] = [
 
 const MALFORMED_SERVER_MESSAGES: readonly unknown[] = [
   {},
+  // Structurally valid as a frame, but every field is inherited: a guard must trust own properties only.
   Object.create({
     type: 'hello',
-    schemaVersion: 2,
+    schemaVersion: 1,
     heartbeatMs: 15000,
     workSessionId: null,
     throughHostSequence: 0,

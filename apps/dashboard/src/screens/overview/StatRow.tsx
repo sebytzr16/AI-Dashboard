@@ -1,18 +1,18 @@
 import { useMemo } from 'react';
 import { Activity, AlertTriangle, Bell, Coins, Gauge, Hash, Users } from 'lucide-react';
-import type { AgentInstance, Alert, Measured, MetricRollup, MetricSample, Quality, Task } from '@aidash/contracts';
+import type { AgentInstance, Measured, MetricRollup, MetricSample, Quality, Task } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import {
   contextFromRollup, isBusyStatus, selectWorkSessionCostSample, selectWorkSessionSeries, workSessionRollup,
 } from '../../store/selectors';
-import { METRIC_NAMES, windowRate } from '../../store/metrics';
+import { METRIC_NAMES, workSessionRate } from '../../store/metrics';
+import { selectAlertItems } from '../../app/alerts';
 import {
   ContextMeter, MeasuredValue, QualityBadge, StatTile, formatCompact, formatCurrency, formatPercent,
 } from '../../components/ui';
 import { Sparkline } from '../../components/charts';
 
 const EMPTY_AGENTS: readonly AgentInstance[] = [];
-const EMPTY_ALERTS: readonly Alert[] = [];
 const EMPTY_ROLLUPS: readonly MetricRollup[] = [];
 const EMPTY_TASKS: readonly Task[] = [];
 
@@ -69,7 +69,8 @@ export interface StatRowProps {
 
 export function StatRow({ compact = false }: StatRowProps = {}) {
   const agents = useDashboard((state) => state.snapshot?.agents ?? EMPTY_AGENTS);
-  const alerts = useDashboard((state) => state.snapshot?.alerts ?? EMPTY_ALERTS);
+  // Same selector as the header bell and the alerts drawer, so the tile and badge agree.
+  const activeAlerts = useDashboard(selectAlertItems);
   const rollups = useDashboard((state) => state.snapshot?.rollups ?? EMPTY_ROLLUPS);
   const tasks = useDashboard((state) => state.snapshot?.tasks ?? EMPTY_TASKS);
   const rollup = useDashboard(workSessionRollup);
@@ -82,24 +83,24 @@ export function StatRow({ compact = false }: StatRowProps = {}) {
   const { amount: costAmount, currency: costCurrency, quality: costQuality, asOf: costAsOf } = cost;
 
   const activeAgents = agents.filter((agent) => isBusyStatus(agent.effectiveStatus ?? agent.status)).length;
-  const activeAlerts = alerts.filter((alert) => alert.state === 'active' && !alert.suppressed);
   const warningAlerts = activeAlerts.filter((alert) => alert.severity !== 'info').length;
   const reviewTasks = tasks.filter((task) => task.status === 'reviewing').length;
   const context = useMemo(() => contextAverage(rollups, agents), [rollups, agents]);
 
   const tokenValues = tokenSeries.map((point) => point.v);
   const rateValues = rateSeries.map((point) => point.v);
-  // The tile shows the same last-minute mean as the per-agent panels, not the whole-session rollup.
+  // The tile shows the same last-minute mean as every other tokens/s tile, not the
+  // whole-session rollup (which only fills in when the series is empty).
   const windowedRate = useMemo(
-    () => windowRate(rateSeries, rateSeries[rateSeries.length - 1]?.t ?? 0).rate,
-    [rateSeries],
+    () => workSessionRate(rateSeries, rollup?.tokensPerSecond.value ?? null),
+    [rateSeries, rollup],
   );
-  const currentRate = windowedRate ?? rollup?.tokensPerSecond.value ?? null;
+  const currentRate = windowedRate.value;
   // The window mean is derived from the newest point; only the rollup fallback may
   // carry the source's own quality and timestamp.
-  const rateQuality: Quality = windowedRate !== null ? 'derived' : rollup?.tokensPerSecond.quality ?? 'unavailable';
+  const rateQuality: Quality = windowedRate.windowed ? 'derived' : rollup?.tokensPerSecond.quality ?? 'unavailable';
   const lastRateAt = rateSeries[rateSeries.length - 1]?.t;
-  const rateAsOf = windowedRate !== null
+  const rateAsOf = windowedRate.windowed
     ? (lastRateAt === undefined ? undefined : new Date(lastRateAt).toISOString())
     : rollup?.tokensPerSecond.asOf;
   const activePercent = agents.length === 0 ? 0 : Math.min(100, (activeAgents / agents.length) * 100);
@@ -142,7 +143,7 @@ export function StatRow({ compact = false }: StatRowProps = {}) {
               quality={rateQuality}
               {...(rateAsOf === undefined ? {} : { asOf: rateAsOf })}
             />
-            {windowedRate !== null ? <span>last 1 min</span> : null}
+            {windowedRate.windowed ? <span>last 1 min</span> : null}
           </>
         )}
         spark={rateSeries.length > 1

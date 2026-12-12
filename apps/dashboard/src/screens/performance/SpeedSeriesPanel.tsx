@@ -35,6 +35,7 @@ export function SpeedSeriesPanel({ series, foldedCount }: SpeedSeriesPanelProps)
               height={110}
               tone={entry.tone}
               unit="t/s"
+              summary="window-rate"
             />
           </div>
         ))}

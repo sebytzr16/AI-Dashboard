@@ -16,6 +16,7 @@ export interface AlertItem {
   summary?: string;
   severity: Severity;
   raisedAt: Timestamp;
+  projectId?: string;
   agentId?: string;
   agentName?: string;
 }
@@ -135,19 +136,21 @@ export function sortAlertItems(items: readonly AlertItem[]): AlertItem[] {
   });
 }
 
-type DerivedAgentKind = 'failed' | 'blocked' | 'stalled';
+type DerivedAgentKind = 'failed' | 'blocked';
 
 /** Host rule that already covers each derived agent condition, when one exists. */
 const HOST_AGENT_RULE: Record<DerivedAgentKind, string> = {
   failed: 'agent_failed',
   blocked: 'agent_blocked',
-  stalled: 'possibly_stalled',
 };
 
+/**
+ * A stale agent is a historic session loaded from a previous day, not a live
+ * problem: the agent card already says so, so it never produces an alert row.
+ */
 function derivedAgentKind(status: AgentStatus): DerivedAgentKind | null {
   if (status === 'failed') return 'failed';
   if (status === 'blocked') return 'blocked';
-  if (status === 'stale') return 'stalled';
   return null;
 }
 
@@ -165,8 +168,8 @@ function occurrence(parts: readonly (string | number | null | undefined)[]): str
 
 /**
  * Current alerts for the drawer: host-raised alerts plus the snapshot conditions the
- * owner must see (failed/blocked/stalled agents, blocked/failed tasks, capacity drops,
- * gaps). Resolved and suppressed alerts are excluded.
+ * owner must see (failed/blocked agents, blocked/failed tasks, capacity drops, gaps).
+ * Resolved and suppressed alerts are excluded, and a stale agent never raises a row.
  */
 export function collectAlerts(
   snapshot: DashboardSnapshot | null,
@@ -206,13 +209,15 @@ export function collectAlerts(
       ...(alert.summary ? { summary: maskTaskText(alert.summary, privacyMode) } : {}),
       severity: alert.severity,
       raisedAt: alert.raisedAt,
+      ...(alert.projectId ? { projectId: alert.projectId } : {}),
       ...agentFields(alert.agentId),
     });
   }
 
   for (const entry of snapshot.agents) {
-    const status = entry.effectiveStatus ?? entry.status;
-    const kind = derivedAgentKind(status);
+    // Derive from the base status: a failed or blocked agent that later reads as
+    // `stale` must keep its row. A stale status itself derives no row.
+    const kind = derivedAgentKind(entry.status);
     if (!kind) continue;
     if (coveredAgentConditions.has(`${HOST_AGENT_RULE[kind]}:${entry.id}`)) continue;
     const index = agentIndex.get(entry.id)?.index ?? 0;
@@ -220,10 +225,11 @@ export function collectAlerts(
     const raisedAt = entry.statusProvenance?.asOf ?? entry.lastObservedAt ?? snapshot.asOf;
     push({
       id: `derived:agent_${kind}:${sessionScope}:${entry.id}${occurrence([entry.statusProvenance?.asOf])}`,
-      title: kind === 'failed' ? 'Agent failed' : kind === 'blocked' ? 'Agent blocked' : 'Agent stalled',
+      title: kind === 'failed' ? 'Agent failed' : 'Agent blocked',
       summary: `${name} reported a ${kind} state.`,
       severity: kind === 'failed' ? 'critical' : 'warning',
       raisedAt,
+      ...(entry.projectId ? { projectId: entry.projectId } : {}),
       agentId: entry.id,
       agentName: name,
     });
@@ -243,6 +249,7 @@ export function collectAlerts(
         : title,
       severity: blocked ? 'warning' : 'critical',
       raisedAt,
+      ...(task.projectId ? { projectId: task.projectId } : {}),
       ...agentFields(task.ownerAgentId),
     });
   }
@@ -270,6 +277,50 @@ export function collectAlerts(
   }
 
   return sortAlertItems(items);
+}
+
+export interface AlertSelectorState {
+  snapshot: DashboardSnapshot | null;
+  hasGap?: boolean;
+  gapGeneration?: string | number;
+  privacyMode?: boolean;
+}
+
+let cachedAlertState: AlertSelectorState | null = null;
+let cachedAlertItems: AlertItem[] = [];
+
+/**
+ * One selector feeds the header bell, the alerts drawer and the Overview/Workflow
+ * ALERTS tiles, so they always count the same current alerts. The result is cached by
+ * slice identity so zustand does not see a fresh array on every state change.
+ */
+export function selectAlertItems(state: AlertSelectorState): AlertItem[] {
+  const snapshot = state.snapshot ?? null;
+  const hasGap = state.hasGap ?? false;
+  const gapOccurrence = state.gapGeneration;
+  const privacyMode = state.privacyMode ?? false;
+  const previous = cachedAlertState;
+  if (
+    previous !== null &&
+    previous.snapshot === snapshot &&
+    (previous.hasGap ?? false) === hasGap &&
+    previous.gapGeneration === gapOccurrence &&
+    (previous.privacyMode ?? false) === privacyMode
+  ) {
+    return cachedAlertItems;
+  }
+  cachedAlertItems = collectAlerts(snapshot, {
+    hasGap,
+    ...(gapOccurrence === undefined ? {} : { gapOccurrence }),
+    privacyMode,
+  });
+  cachedAlertState = {
+    snapshot,
+    hasGap,
+    ...(gapOccurrence === undefined ? {} : { gapGeneration: gapOccurrence }),
+    privacyMode,
+  };
+  return cachedAlertItems;
 }
 
 export interface AcknowledgedAlerts {

@@ -796,6 +796,8 @@ export function expectRestResponse(kind: RestResponseKind, value: unknown): void
       expect(HEALTH_STATUSES, 'health.status').toContain(body.status);
       expectString(body.version, 'health.version');
       expectSafeInteger(body.schemaVersion, 'health.schemaVersion', 1);
+      if (body.startedAt !== undefined) expectTimestamp(body.startedAt, 'health.startedAt');
+      if (body.uptimeSeconds !== undefined) expectSafeInteger(body.uptimeSeconds, 'health.uptimeSeconds');
       break;
     case 'capabilities':
       expect(SNAPSHOT_MODES, 'capabilities.mode').toContain(body.mode);

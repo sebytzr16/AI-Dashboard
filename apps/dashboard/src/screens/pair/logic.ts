@@ -11,7 +11,7 @@ export const DEVICE_NAME_MESSAGE = 'Device name must be 1-40 characters';
 export const CONFIRMATION_CODE_MESSAGE = 'Enter the 6-digit code shown on the host PC';
 export const INVITATION_LINK_INVALID_MESSAGE = 'Paste the complete invitation link from the host PC';
 export const INVITATION_LINK_WRONG_ORIGIN_MESSAGE = 'This link is for another address: open it directly';
-export const PAIRING_ONBOARDING_HELP = 'On the PC open Settings -> Connect a tablet';
+export const PAIRING_ONBOARDING_HELP = 'On the PC open Settings -> Pair a tablet';
 export const TOKEN_STORAGE_FAILED_MESSAGE = 'Paired, but this browser could not save the device token. Allow site storage and pair again.';
 export const TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE =
   'Paired, but this browser could not save the device token. Start pairing again on the host PC; ' +

@@ -127,10 +127,14 @@ export interface CodexLine {
 
 function usageSummary(value: unknown): CodexUsageSummary | null {
   if (!isRecord(value)) return null;
+  const inputTokens = tokenOrNull(value['input_tokens']);
+  const cacheReadTokens = tokenOrNull(value['cached_input_tokens']);
   const summary: CodexUsageSummary = {
-    inputTokens: tokenOrNull(value['input_tokens']),
+    // OpenAI semantics: input_tokens INCLUDES cached_input_tokens, so report fresh input only.
+    inputTokens: inputTokens !== null && cacheReadTokens !== null
+      ? Math.max(0, inputTokens - cacheReadTokens) : inputTokens,
     outputTokens: tokenOrNull(value['output_tokens']),
-    cacheReadTokens: tokenOrNull(value['cached_input_tokens']),
+    cacheReadTokens,
     cacheWriteTokens: tokenOrNull(value['cache_write_input_tokens']),
     reasoningTokens: tokenOrNull(value['reasoning_output_tokens']),
   };

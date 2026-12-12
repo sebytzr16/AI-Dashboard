@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { SCHEMA_VERSION } from '@aidash/contracts';
 import type {
   AdapterEvent, ConversationMessage, ConversationPage, EventPayloads, EventSource, EventType, Id, Provenance,
@@ -106,12 +107,16 @@ export function makeEvent<K extends EventType>(
   return event as unknown as AdapterEvent;
 }
 
-/** Stable, non-reversible project identity derived from the source working directory. */
-export function projectIdFor(integrationId: string, cwd: string | null): Id | undefined {
+/**
+ * Stable, non-reversible project identity derived from the source working directory
+ * only, so every adapter observing the same folder shares one project.
+ */
+export function projectIdFor(cwd: string | null): Id | undefined {
   if (!cwd) return undefined;
-  const normalized = cwd.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  let normalized = resolve(cwd).replace(/\\/g, '/').replace(/\/+$/, '');
+  if (process.platform === 'win32') normalized = normalized.toLowerCase();
   const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
-  return `project:${integrationId}:${digest}`;
+  return `project:${digest}`;
 }
 
 /** Display-only project label: the working directory's final segment, never the full path. */

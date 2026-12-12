@@ -15,6 +15,7 @@ export function AgentTrend({ points, label }: AgentTrendProps) {
       height={140}
       tone="iris"
       unit="t/s"
+      summary="window-rate"
     />
   );
 }

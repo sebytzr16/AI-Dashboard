@@ -11,6 +11,10 @@ export interface HealthResponse {
   status: 'ok' | 'degraded';
   version: string;
   schemaVersion: typeof SCHEMA_VERSION;
+  /** Host process start time, captured once at startup; absent on older hosts. */
+  startedAt?: Timestamp;
+  /** Whole seconds the host process has been running; absent on older hosts. */
+  uptimeSeconds?: number;
   installId?: string;
   discoverySignature?: string;
   /** Startup configuration problems replaced with safe defaults; absent when the config is valid. */

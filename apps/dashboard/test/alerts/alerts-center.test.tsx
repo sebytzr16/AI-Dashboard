@@ -104,10 +104,10 @@ describe('collectAlerts', () => {
     expect(items.map((item) => item.id)).toEqual(['alert:new', 'alert:old']);
   });
 
-  it('derives failed, blocked and stalled states, capacity drops and a stream gap with stable occurrence ids', () => {
+  it('derives failed and blocked states, capacity drops and a stream gap with stable occurrence ids', () => {
     const snap = snapshot({
       capacity: { agentsDropped: 2, tasksDropped: 1 },
-      agents: [agent('boom', 'failed'), agent('waiting', 'blocked'), agent('sleepy', 'stale')],
+      agents: [agent('boom', 'failed'), agent('waiting', 'blocked')],
       tasks: [
         task('t-blocked', 'blocked', { blockingReason: 'Waiting on review' }),
         task('t-failed', 'failed'),
@@ -120,13 +120,8 @@ describe('collectAlerts', () => {
       agentName: 'Agent boom',
     });
     expect(items.find((item) => item.agentId === 'waiting')).toMatchObject({ severity: 'warning' });
-    expect(items.find((item) => item.agentId === 'sleepy')).toMatchObject({
-      severity: 'warning',
-      title: 'Agent stalled',
-    });
     expect(items.some((item) => item.id.startsWith('derived:agent_failed:ws1:boom'))).toBe(true);
     expect(items.some((item) => item.id.startsWith('derived:agent_blocked:ws1:waiting'))).toBe(true);
-    expect(items.some((item) => item.id.startsWith('derived:agent_stalled:ws1:sleepy'))).toBe(true);
     expect(items.some((item) => item.id.startsWith('derived:task_blocked:ws1:t-blocked'))).toBe(true);
     expect(items.some((item) => item.id.startsWith('derived:task_failed:ws1:t-failed'))).toBe(true);
     expect(items.find((item) => item.id.startsWith('derived:task_blocked:ws1:t-blocked'))?.summary).toBe('Waiting on review');
@@ -143,10 +138,28 @@ describe('collectAlerts', () => {
     expect(items[0]).toMatchObject({ title: 'Hidden', summary: 'Hidden' });
   });
 
-  it('treats a stalled agent as an alert even when the host raised none', () => {
+  it('does not derive an alert row for a stale agent', () => {
+    // A stale agent is a historic session from a previous day; the card already says so.
     const items = collectAlerts(snapshot({ agents: [agent('sleepy', 'stale')] }));
-    expect(items.map((item) => item.title)).toContain('Agent stalled');
-    expect(items.map((item) => item.agentId)).toContain('sleepy');
+    expect(items).toEqual([]);
+  });
+
+  it('keeps failed and blocked rows after the agent goes stale', () => {
+    const items = collectAlerts(snapshot({
+      agents: [
+        agent('waiting', 'blocked', { effectiveStatus: 'stale' }),
+        agent('boom', 'failed', { effectiveStatus: 'stale' }),
+      ],
+    }));
+    expect(items.find((item) => item.agentId === 'waiting')?.title).toBe('Agent blocked');
+    expect(items.find((item) => item.agentId === 'boom')?.title).toBe('Agent failed');
+  });
+
+  it('does not derive a stalled row for an agent whose effective status is stale', () => {
+    const items = collectAlerts(snapshot({
+      agents: [agent('sleepy', 'active', { effectiveStatus: 'stale' })],
+    }));
+    expect(items).toEqual([]);
   });
 
   it('keeps a derived id stable while only lastObservedAt advances', () => {
@@ -335,6 +348,7 @@ describe('alerts center drawer', () => {
     expect(container.textContent).toContain('Agent failed');
     expect(container.textContent).toContain('DeepSeek worker');
     expect(container.textContent).toContain('2 current');
+    expect(container.textContent).not.toContain('currents');
     expect(container.textContent).toContain('2 unacknowledged');
 
     const ack = container.querySelector<HTMLButtonElement>('button[aria-label="Acknowledge Agent failed"]');
@@ -344,6 +358,12 @@ describe('alerts center drawer', () => {
     expect(window.localStorage.getItem('aidash.alerts.acknowledged')).toContain('alert:new');
     expect(ack?.disabled).toBe(true);
     expect(container.textContent).toContain('1 unacknowledged');
+  });
+
+  it('says "1 current" for a single alert, never "currents"', async () => {
+    await render([{ id: 'alert:one', title: 'Adapter degraded', severity: 'warning', raisedAt: '2026-11-28T09:50:00.000Z' }]);
+    expect(container.textContent).toContain('1 current');
+    expect(container.textContent).not.toContain('currents');
   });
 
   it('shows an empty state and closes on Escape or the close button', async () => {

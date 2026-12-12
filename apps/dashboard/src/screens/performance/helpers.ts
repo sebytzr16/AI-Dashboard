@@ -572,7 +572,7 @@ export type RateMeasurement = 'streaming' | 'average' | 'series' | 'absent';
 export const RATE_LABEL: Readonly<Record<RateMeasurement, string>> = {
   streaming: 'Streaming measured',
   average: 'Per resp.',
-  series: 'Session series',
+  series: 'Last 1 min',
   absent: 'Absent',
 };
 
@@ -580,7 +580,7 @@ export const RATE_LABEL: Readonly<Record<RateMeasurement, string>> = {
 export const RATE_TITLE: Readonly<Record<RateMeasurement, string>> = {
   streaming: 'Streaming measured',
   average: 'Per completed response',
-  series: 'Session series',
+  series: 'Mean over the last minute',
   absent: 'No rate measured',
 };
 

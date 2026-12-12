@@ -2,7 +2,9 @@
 import { describe, expect, it, vi } from 'vitest';
 // uPlot reads matchMedia at import time; jsdom has none.
 vi.hoisted(() => Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) }));
-import { formatTimeLabels, timeRange, toAligned } from '../src/components/charts/LineChart';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { LineChart, formatTimeLabels, timeRange, toAligned } from '../src/components/charts/LineChart';
 
 /**
  * Regression: a lone sample used to reach uPlot as a zero-width time span, which uPlot widened
@@ -41,6 +43,29 @@ describe('LineChart axis range', () => {
 
   it('falls back to a last-60-seconds window for a zero-width span', () => {
     expect(timeRange(undefined, T, T)).toEqual([T - 60, T]);
+  });
+});
+
+describe('LineChart accessible summary', () => {
+  it('reports the newest value for a CPU chart by default', () => {
+    const html = renderToStaticMarkup(createElement(LineChart, {
+      points: [{ t: T, v: 42 }, { t: T + 1_000, v: 57 }],
+      label: 'CPU percent for this agent',
+      unit: '%',
+    }));
+    expect(html).toContain('CPU percent for this agent: 57 %');
+    expect(html).not.toContain('CPU percent for this agent: 99');
+  });
+
+  it('reports the covered-span rate only when opted in', () => {
+    const html = renderToStaticMarkup(createElement(LineChart, {
+      points: [{ t: T, v: 100 }, { t: T + 1_000, v: 200 }],
+      label: 'tokens per second',
+      unit: 't/s',
+      summary: 'window-rate',
+    }));
+    // 300 tokens over the 1 s covered span.
+    expect(html).toContain('tokens per second: 300 t/s');
   });
 });
 

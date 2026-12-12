@@ -217,6 +217,7 @@
 
 .tooltip { position: relative; display: inline-flex; align-items: center; }
 .tooltip-bubble {
+  display: none;
   position: absolute;
   bottom: calc(100% + 8px);
   left: 50%;
@@ -239,7 +240,11 @@
 }
 .tooltip[data-open="true"] .tooltip-bubble,
 .tooltip:hover .tooltip-bubble,
-.tooltip:focus-within .tooltip-bubble { opacity: 1; transform: translateX(-50%) translateY(0); }
+.tooltip:focus-within .tooltip-bubble {
+  display: block;
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
 
 /* ---------- toast ---------- */
 

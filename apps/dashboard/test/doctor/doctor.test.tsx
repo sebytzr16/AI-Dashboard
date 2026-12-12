@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { CapabilitiesResponse, HealthResponse, IntegrationsResponse, SettingsResponse } from '@aidash/contracts';
 import { buildDoctorReport, DoctorView, redactReportText } from '../../src/screens/doctor';
 import type { DoctorDiagnostics } from '../../src/screens/doctor';
-import { integrationRows, lanSummary } from '../../src/screens/doctor/logic';
+import { hostUptimeLabel, integrationRows, lanSummary } from '../../src/screens/doctor/logic';
 import { claudeTool, settingsFixture } from '../settings/fixtures';
 
 const health: HealthResponse = { status: 'ok', version: '2.4.1', schemaVersion: 1 };
@@ -236,6 +236,17 @@ describe('Doctor screen', () => {
     const lan = lanSummary({ ...settings, lanEnabled: true, listeners: [] }, capabilities);
     expect(lan.state).toBe('off');
     expect(lan.configured).toBe(true);
+  });
+
+  it('labels uptime from reported seconds or a start timestamp, never inventing a value', () => {
+    expect(hostUptimeLabel(null, NOW)).toBe('unknown');
+    expect(hostUptimeLabel({ status: 'ok', version: '1', schemaVersion: 1 }, NOW)).toBe('unknown');
+    expect(hostUptimeLabel({
+      status: 'ok', version: '1', schemaVersion: 1, uptimeSeconds: 3725,
+    }, NOW)).toBe('1h 2m');
+    expect(hostUptimeLabel({
+      status: 'ok', version: '1', schemaVersion: 1, startedAt: '2026-12-12T11:57:55.000Z',
+    }, NOW)).toBe('2m 5s');
   });
 
   it('shows a present zero newest-ignored age as an age instead of omitting it', () => {

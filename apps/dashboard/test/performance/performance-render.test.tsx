@@ -178,7 +178,7 @@ describe('performance scoping render', () => {
     expect(scoped).not.toContain('$1.50');
   });
 
-  it('derives the Avg tokens/s tile from the WorkSession series when the rollup is unknown', () => {
+  it('derives the Avg tokens/s tile from the last-minute mean of the WorkSession series', () => {
     holder.state = {
       ...storeState(null),
       series: {
@@ -190,8 +190,10 @@ describe('performance scoping render', () => {
     };
 
     const html = renderToStaticMarkup(<Performance />);
-    expect(html).toContain('499');
-    expect(html).toContain('Session series');
+    // 909 tokens over the 1 s covered span, not the newest 499 bucket.
+    expect(html).toContain('909');
+    expect(html).not.toContain('>499<');
+    expect(html).toContain('Last 1 min');
     expect(html).not.toContain('Per-completion average');
     expect(html).not.toContain('Absent');
   });

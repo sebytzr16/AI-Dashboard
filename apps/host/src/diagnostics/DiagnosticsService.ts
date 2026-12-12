@@ -24,6 +24,8 @@ export class DiagnosticsService {
   private readonly latency = new LatencyRecorder(2000);
   /** Host intake clock per hostSequence, so ingest-to-send never depends on adapter timestamps. */
   private readonly ingestAt = new Map<number, number>();
+  private readonly startedAtMs = Date.now();
+  private readonly startedAt = new Date(this.startedAtMs).toISOString();
   private degradedSince: string | null = null;
   private lastIngestionOverloadAt: string | null = null;
 
@@ -122,7 +124,14 @@ export class DiagnosticsService {
     const degraded = [...this.adapterHealthMap.values()].some(
       (health) => health.status === 'degraded' || health.status === 'failed',
     );
-    return { status: degraded ? 'degraded' : 'ok', version: this.version, schemaVersion: SCHEMA_VERSION };
+    const uptimeSeconds = Math.max(0, Math.floor((Date.now() - this.startedAtMs) / 1000));
+    return {
+      status: degraded ? 'degraded' : 'ok',
+      version: this.version,
+      schemaVersion: SCHEMA_VERSION,
+      startedAt: this.startedAt,
+      uptimeSeconds,
+    };
   }
 
   count(): number {

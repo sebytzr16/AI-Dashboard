@@ -28,6 +28,12 @@ function displayProjectName(value: string | undefined): string | undefined {
   return value;
 }
 
+/** Old adapter-scoped ids (`project:<tool>:<digest>`) map onto the shared `project:<digest>`. */
+function canonicalProjectId(id: Id): Id {
+  const match = /^project:[^:]+:([^:]+)$/.exec(id);
+  return match ? `project:${match[1]}` : id;
+}
+
 function isLogEvidence(method: EventSource['method']): boolean {
   return method === 'jsonl' || method === 'read_only_sqlite';
 }
@@ -341,31 +347,39 @@ export class Projection {
     this.throughHostSequence = event.hostSequence;
     this.advance();
 
-    this.touchConnection(event);
-    if (event.agentId && !this.touchAgent(event)) {
-      if (event.type.startsWith('task.') && event.taskId && !this.tasks.has(event.taskId)) this.tasksDropped++;
+    // Legacy adapter-scoped ids (`project:<tool>:<digest>`) must resolve to the shared
+    // `project:<digest>` before any path records them, or a project filter misses the
+    // agents, tasks and worktrees that still carry the old id.
+    const normalized: NormalizedEvent = event.projectId
+      ? { ...event, projectId: canonicalProjectId(event.projectId) }
+      : event;
+
+    this.touchConnection(normalized);
+    if (normalized.agentId && !this.touchAgent(normalized)) {
+      if (normalized.type.startsWith('task.') && normalized.taskId && !this.tasks.has(normalized.taskId)) this.tasksDropped++;
       return;
     }
-    if (event.projectId) {
-      const projectName = displayProjectName(event.projectName);
-      const project = this.projects.get(event.projectId);
+    if (normalized.projectId) {
+      const projectId = normalized.projectId;
+      const projectName = displayProjectName(normalized.projectName);
+      const project = this.projects.get(projectId);
       if (!project) {
-        this.projects.set(event.projectId, {
-          id: event.projectId,
-          name: projectName ?? event.projectId,
-          provenance: { quality: 'derived', method: 'inferred', note: 'observed in normalized events', asOf: event.observedTimestamp },
+        this.projects.set(projectId, {
+          id: projectId,
+          name: projectName ?? projectId,
+          provenance: { quality: 'derived', method: 'inferred', note: 'observed in normalized events', asOf: normalized.observedTimestamp },
         });
       } else if (projectName !== undefined && project.name !== projectName) {
         project.name = projectName;
       }
     }
 
-    switch (event.type) {
+    switch (normalized.type) {
       case 'agent.started':
       case 'agent.status':
       case 'agent.idle':
       case 'agent.stopped':
-        this.applyAgent(event, event.payload as AgentPayload);
+        this.applyAgent(normalized, normalized.payload as AgentPayload);
         break;
       case 'task.assigned':
       case 'task.started':
@@ -373,32 +387,32 @@ export class Projection {
       case 'task.blocked':
       case 'task.completed':
       case 'task.failed':
-        this.applyTask(event);
+        this.applyTask(normalized);
         break;
       case 'review.requested':
       case 'review.passed':
       case 'review.rejected':
-        this.applyReview(event);
+        this.applyReview(normalized);
         break;
       case 'git.changed':
-        this.applyGit(event);
+        this.applyGit(normalized);
         break;
       case 'metric.usage':
-        this.applyUsage(event, event.payload as UsagePayload);
+        this.applyUsage(normalized, normalized.payload as UsagePayload);
         break;
       case 'metric.context':
-        this.applyContext(event, event.payload as EventPayloads['metric.context']);
+        this.applyContext(normalized, normalized.payload as EventPayloads['metric.context']);
         break;
       case 'response.started':
       case 'response.delta':
       case 'response.completed':
-        this.applyResponse(event);
+        this.applyResponse(normalized);
         break;
       case 'tool.failed': {
-        const payload = event.payload as EventPayloads['tool.failed'];
+        const payload = normalized.payload as EventPayloads['tool.failed'];
         // Denied, interrupted or cancelled calls are not tool errors, mirroring the alert rule.
         if (payload.outcome !== undefined && payload.outcome !== 'error') break;
-        this.metricsFor(event.agentId, event.workSessionId).errors++;
+        this.metricsFor(normalized.agentId, normalized.workSessionId).errors++;
         break;
       }
       default:

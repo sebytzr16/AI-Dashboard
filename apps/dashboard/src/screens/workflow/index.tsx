@@ -2,13 +2,14 @@ import { Bot, MessageSquare, Radio, Sparkles, Upload, Users } from 'lucide-react
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type {
-  AgentInstance, Alert, Connection, Measured, MetricRollup, Plan, Project, Task, ToolIntegration, Worktree,
+  AgentInstance, Connection, Measured, MetricRollup, Plan, Project, Task, ToolIntegration, Worktree,
 } from '@aidash/contracts';
 import { useDashboard } from '../../store';
-import { METRIC_NAMES, seriesKey, windowRate } from '../../store/metrics';
+import { METRIC_NAMES, seriesKey, windowRate, workSessionRate } from '../../store/metrics';
 import {
   connectionPill, contextFromRollup, isBusyStatus, selectWorkSessionSeries,
 } from '../../store/selectors';
+import { selectAlertItems } from '../../app/alerts';
 import { navigate } from '../../app/router';
 import { requestReconnect } from '../../net/stream';
 import {
@@ -37,7 +38,6 @@ const EMPTY_AGENTS: readonly AgentInstance[] = [];
 const EMPTY_TASKS: readonly Task[] = [];
 const EMPTY_ROLLUPS: readonly MetricRollup[] = [];
 const EMPTY_WORKTREES: readonly Worktree[] = [];
-const EMPTY_ALERTS: readonly Alert[] = [];
 const EMPTY_PROJECTS: readonly Project[] = [];
 const EMPTY_CONNECTIONS: readonly Connection[] = [];
 const EMPTY_INTEGRATIONS: readonly ToolIntegration[] = [];
@@ -58,7 +58,8 @@ export function Workflow() {
   const tasksAll = useDashboard((state) => state.snapshot?.tasks ?? EMPTY_TASKS);
   const rollups = useDashboard((state) => state.snapshot?.rollups ?? EMPTY_ROLLUPS);
   const worktrees = useDashboard((state) => state.snapshot?.worktrees ?? EMPTY_WORKTREES);
-  const alerts = useDashboard((state) => state.snapshot?.alerts ?? EMPTY_ALERTS);
+  // Same selector as the header bell and the alerts drawer, so the tile and badge agree.
+  const alertItems = useDashboard(selectAlertItems);
   const projects = useDashboard((state) => state.snapshot?.projects ?? EMPTY_PROJECTS);
   const connections = useDashboard((state) => state.snapshot?.connections ?? EMPTY_CONNECTIONS);
   const integrations = useDashboard((state) => state.snapshot?.integrations ?? EMPTY_INTEGRATIONS);
@@ -184,22 +185,25 @@ export function Workflow() {
     );
   }
 
-  const activeAlerts = alerts.filter((alert) =>
-    alert.state === 'active' && !alert.suppressed &&
-    inProjectScope(alert.projectId, globalProjectId));
+  const activeAlerts = alertItems.filter((alert) => inProjectScope(alert.projectId, globalProjectId));
   const warningAlerts = activeAlerts.filter((alert) => alert.severity !== 'info').length;
   const activeAgents = agents.filter((agent) => isBusyStatus(agent.effectiveStatus ?? agent.status)).length;
   const reviewTasks = tasks.filter((task) => task.status === 'reviewing').length;
   const selectedName = selectedAgent
     ? maskedAgentName(selectedAgent, maskIndex, privacyMode)
     : null;
-  const currentSessionRate = seriesDelta(sessionRateSeries).current;
+  // Every WorkSession tokens/s tile reads the same trailing-minute mean; the host
+  // rollup only fills in when the throughput series is empty.
+  const sessionRate = workSessionRate(
+    sessionRateSeries,
+    globalProjectId === null ? totals.tokensPerSecond.value : null,
+  );
   const scopedTotals = totals;
   const pill = connectionPill(connection, snapshotMode);
-  const tokensPerSecond: Measured<number> = scopedTotals.tokensPerSecond.value !== null
+  const tokensPerSecond: Measured<number> = globalProjectId !== null
     ? scopedTotals.tokensPerSecond
-    : globalProjectId === null && currentSessionRate !== null
-      ? { value: currentSessionRate, quality: 'derived' }
+    : sessionRate.windowed
+      ? { value: sessionRate.value, quality: 'derived' }
       : scopedTotals.tokensPerSecond;
 
   function openChat(agentId: string): void {

@@ -70,8 +70,11 @@ export function registerHealthRoutes(
   app.get<{ Querystring: { nonce?: string } }>(HEALTH_PATH, (request, reply) => {
     // Every liveness answer, including the discovery early returns, identifies the service.
     reply.header(HEALTH_SERVICE_HEADER, HEALTH_SERVICE_ID);
-    const health = diagnostics?.health() ??
+    const full = diagnostics?.health() ??
       { status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION };
+    // Uptime is for the PC's own Doctor page; unauthenticated LAN callers get the minimal answer.
+    const { startedAt, uptimeSeconds, ...minimal } = full;
+    const health: HealthResponse = isLoopbackAddress(request.socket.remoteAddress ?? '') ? full : minimal;
     const warnings = typeof resolved.configWarnings === 'function'
       ? resolved.configWarnings() : resolved.configWarnings ?? [];
     const base: HealthResponse = warnings.length > 0 ? { ...health, configWarnings: warnings } : health;

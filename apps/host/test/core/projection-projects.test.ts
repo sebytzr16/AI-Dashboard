@@ -3,6 +3,7 @@ import type { WorkSession } from '@aidash/contracts';
 import { EventBus } from '../../src/events/EventBus.js';
 import { EventStore } from '../../src/events/EventStore.js';
 import { Projection } from '../../src/state/Projection.js';
+import { projectIdFor } from '../../src/adapters/shared/eventSupport.js';
 import { adapterEvent, normalizedEvent, resetIds, statusProvenance, WS } from './helpers.js';
 
 const ACTIVE_SESSION: WorkSession = {
@@ -13,7 +14,8 @@ const ACTIVE_SESSION: WorkSession = {
   retainAnonymousAggregates: false,
 };
 
-const PROJECT_ID = 'project:claude-code:0328453261ae6aee';
+const PROJECT_ID = 'project:0328453261ae6aee';
+const LEGACY_PROJECT_ID = 'project:claude-code:0328453261ae6aee';
 
 function startAgent(name: string, hostSequence: number, projectName: string | undefined = 'aidash') {
   return normalizedEvent('agent.started', {
@@ -130,6 +132,67 @@ describe('project display names', () => {
     projection.apply(startAgent('Claude Code', 1, 'x'.repeat(128)));
     expect(projection.snapshot(ACTIVE_SESSION, []).projects).toMatchObject([
       { id: PROJECT_ID, name: 'x'.repeat(128) },
+    ]);
+  });
+
+  it('canonicalizes a legacy project id for agents, tasks, worktrees and rollups', () => {
+    resetIds();
+    const projection = new Projection();
+    projection.reset(WS);
+    const scope = {
+      agentId: 'agent:legacy', connectionId: 'adapter:claude-code', integrationId: 'claude-code',
+      projectId: LEGACY_PROJECT_ID,
+    };
+    projection.apply(normalizedEvent('agent.started', {
+      name: 'Claude Code', status: 'active', statusProvenance: statusProvenance(),
+    }, { ...scope, hostSequence: 1 }));
+    projection.apply(normalizedEvent('task.started', {
+      title: 'Legacy task', ownerAgentId: 'agent:legacy',
+    }, { ...scope, taskId: 'task:legacy', hostSequence: 2 }));
+    projection.apply(normalizedEvent('git.changed', {
+      branch: 'main', dirty: true, changedFiles: 2, insertions: 5, deletions: 1,
+    }, { ...scope, worktreeId: 'worktree:legacy', hostSequence: 3 }));
+
+    const snapshot = projection.snapshot(ACTIVE_SESSION, []);
+    expect(snapshot.agents[0]?.projectId).toBe(PROJECT_ID);
+    expect(snapshot.tasks[0]?.projectId).toBe(PROJECT_ID);
+    expect(snapshot.worktrees[0]?.projectId).toBe(PROJECT_ID);
+    expect(snapshot.rollups.find((rollup) => rollup.scope.kind === 'project')?.scope.id).toBe(PROJECT_ID);
+  });
+
+  it('maps a persisted adapter-scoped project id onto the shared id', () => {
+    resetIds();
+    const projection = new Projection();
+    projection.reset(WS);
+    projection.apply(normalizedEvent('agent.started', {
+      name: 'Claude Code', status: 'active', statusProvenance: statusProvenance(),
+    }, {
+      agentId: 'agent:legacy', connectionId: 'adapter:claude-code', integrationId: 'claude-code',
+      projectId: LEGACY_PROJECT_ID, projectName: 'aidash', hostSequence: 1,
+    }));
+
+    expect(projection.snapshot(ACTIVE_SESSION, []).projects).toMatchObject([
+      { id: PROJECT_ID, name: 'aidash' },
+    ]);
+  });
+
+  it('registers one project when different adapters observe the same working directory', () => {
+    resetIds();
+    const projection = new Projection();
+    projection.reset(WS);
+    const cwd = process.platform === 'win32' ? 'C:\\work\\OnDeviceLLM' : '/work/OnDeviceLLM';
+    const projectId = projectIdFor(cwd)!;
+    const start = (agentId: string, integrationId: string, hostSequence: number) => normalizedEvent('agent.started', {
+      name: 'Agent', status: 'active', statusProvenance: statusProvenance(),
+    }, {
+      agentId, connectionId: `adapter:${integrationId}`, integrationId,
+      projectId, projectName: 'OnDeviceLLM', hostSequence,
+    });
+    projection.apply(start('agent:1', 'claude-code', 1));
+    projection.apply(start('agent:2', 'codex', 2));
+
+    expect(projection.snapshot(ACTIVE_SESSION, []).projects).toMatchObject([
+      { id: projectId, name: 'OnDeviceLLM' },
     ]);
   });
 });

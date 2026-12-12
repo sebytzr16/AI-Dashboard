@@ -106,9 +106,10 @@ export function buildSeries(
 }
 
 /**
- * Mean tokens per second over the chart window ending at `endMs`, from points that
- * each hold the tokens seen in one second. The delta compares the newer half of the
- * window with the older half; null when the older half saw nothing.
+ * Mean tokens per second over the span the points actually cover within the chart
+ * window ending at `endMs`, from points that each hold the tokens seen in one second.
+ * The delta compares the newer half of the window with the older half; null when the
+ * older half saw nothing.
  */
 export function windowRate(points: readonly MetricPoint[], endMs: number): { rate: number | null; deltaPercent: number | null; peak: number | null } {
   if (points.length === 0 || endMs <= 0) return { rate: null, deltaPercent: null, peak: null };
@@ -116,15 +117,49 @@ export function windowRate(points: readonly MetricPoint[], endMs: number): { rat
   let older = 0;
   let newer = 0;
   let peak: number | null = null;
+  let firstTime: number | null = null;
   const start = endMs - CHART_WINDOW_MS;
   for (const point of points) {
     if (point.t <= start || point.t > endMs) continue;
+    // Only the covered span counts: a series shorter than the window must not be
+    // divided by a full 60 s, or a fresh series under-reports its rate.
+    firstTime = firstTime === null ? point.t : Math.min(firstTime, point.t);
     peak = peak === null ? point.v : Math.max(peak, point.v);
     if (point.t > half) newer += point.v;
     else older += point.v;
   }
-  const seconds = CHART_WINDOW_MS / 1000;
+  const seconds = Math.max(1, Math.min(CHART_WINDOW_MS / 1000, (endMs - Math.max(start, firstTime ?? endMs)) / 1000));
   const rate = (older + newer) / seconds;
   const deltaPercent = older > 0 ? ((newer - older) / older) * 100 : null;
   return { rate, deltaPercent, peak };
+}
+
+export interface WorkSessionRate {
+  /** Trailing-minute mean tokens/s, or the rollup value when the series is empty. */
+  value: number | null;
+  /** True when `value` came from the trailing-minute mean of the series. */
+  windowed: boolean;
+  /** Busiest single one-second bucket in the window; null with no samples. */
+  peak: number | null;
+  /** Change of the newer half over the older half of the window, in percent. */
+  deltaPercent: number | null;
+}
+
+/**
+ * The one WorkSession tokens/s figure the Overview, Performance and Workflow tiles
+ * show. It is the mean over the trailing minute ending at the newest sample, and the
+ * host rollup only fills in when the throughput series has no samples. `peak` stays
+ * the busiest one-second bucket so "Busiest second" is unaffected.
+ */
+export function workSessionRate(
+  points: readonly MetricPoint[],
+  rollupValue: number | null = null,
+): WorkSessionRate {
+  const summary = windowRate(points, points[points.length - 1]?.t ?? 0);
+  return {
+    value: summary.rate ?? rollupValue,
+    windowed: summary.rate !== null,
+    peak: summary.peak,
+    deltaPercent: summary.deltaPercent,
+  };
 }

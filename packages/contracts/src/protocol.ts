@@ -89,6 +89,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** A frame field must be an own property, never inherited from a prototype. */
+function hasOwnFields(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  return keys.every((key) => Object.hasOwn(value, key));
+}
+
 function isNullableId(value: unknown): boolean {
   return value === null || (typeof value === 'string' && value.length > 0);
 }
@@ -211,49 +216,64 @@ function isSnapshotValue(value: unknown): value is DashboardSnapshot {
 
 /** Clients reject unknown or malformed host frames before applying them to state. */
 export function isServerMessage(value: unknown): value is ServerMessage {
-  if (!isRecord(value)) return false;
+  if (!isRecord(value) || !Object.hasOwn(value, 'type')) return false;
   switch (value.type) {
     case 'hello':
-      return value.schemaVersion === SCHEMA_VERSION
+      return hasOwnFields(value, ['schemaVersion', 'heartbeatMs', 'workSessionId', 'throughHostSequence'])
+        && value.schemaVersion === SCHEMA_VERSION
         && isHostSequence(value.heartbeatMs)
         && isNullableId(value.workSessionId)
         && isHostSequence(value.throughHostSequence);
     case 'snapshot':
-      return isSnapshotValue(value.snapshot);
+      return Object.hasOwn(value, 'snapshot') && isSnapshotValue(value.snapshot);
     case 'event.batch':
-      return isNullableId(value.workSessionId)
+      return hasOwnFields(value, ['workSessionId', 'throughHostSequence', 'events'])
+        && (value.state === undefined || Object.hasOwn(value, 'state'))
+        && isNullableId(value.workSessionId)
         && isHostSequence(value.throughHostSequence)
         && Array.isArray(value.events)
         && value.events.every(isNormalizedEventValue)
         && (value.state === undefined || isProjectedStatePatchValue(value.state));
     case 'metric.batch':
-      return isNullableId(value.workSessionId)
+      return hasOwnFields(value, ['workSessionId', 'throughHostSequence', 'samples'])
+        && isNullableId(value.workSessionId)
         && isHostSequence(value.throughHostSequence)
         && Array.isArray(value.samples)
         && value.samples.every(isMetricSampleValue);
     case 'alert':
-      return isAlertValue(value.alert) && isHostSequence(value.hostSequence);
+      return hasOwnFields(value, ['alert', 'hostSequence'])
+        && isAlertValue(value.alert)
+        && isHostSequence(value.hostSequence);
     case 'adapter.health': {
+      if (!Object.hasOwn(value, 'event')) return false;
       const event = value.event;
       return isNormalizedEventValue(event) && event.type === 'adapter.health';
     }
     case 'session.closed':
-      return isNonEmptyString(value.workSessionId) && isNonEmptyString(value.closedAt);
+      return hasOwnFields(value, ['workSessionId', 'closedAt'])
+        && isNonEmptyString(value.workSessionId)
+        && isNonEmptyString(value.closedAt);
     case 'reset':
-      return isNullableId(value.workSessionId)
+      return hasOwnFields(value, ['workSessionId', 'reason'])
+        && isNullableId(value.workSessionId)
         && (value.reason === 'session_closed' || value.reason === 'session_started'
           || value.reason === 'host_reset');
     case 'heartbeat':
-      return isNonEmptyString(value.sentAt);
+      return Object.hasOwn(value, 'sentAt') && isNonEmptyString(value.sentAt);
     case 'gap':
-      return isNullableId(value.workSessionId)
+      return hasOwnFields(value, [
+        'workSessionId', 'throughHostSequence', 'requestedHostSequence', 'oldestHostSequence', 'reason',
+      ])
+        && isNullableId(value.workSessionId)
         && isHostSequence(value.throughHostSequence)
         && (value.requestedHostSequence === null || isHostSequence(value.requestedHostSequence))
         && (value.oldestHostSequence === null || isHostSequence(value.oldestHostSequence))
         && (value.reason === 'retention' || value.reason === 'session_changed'
           || value.reason === 'cursor_ahead' || value.reason === 'overload');
     case 'error':
-      return isNonEmptyString(value.code) && isNonEmptyString(value.message);
+      return hasOwnFields(value, ['code', 'message'])
+        && isNonEmptyString(value.code)
+        && isNonEmptyString(value.message);
     default:
       return false;
   }

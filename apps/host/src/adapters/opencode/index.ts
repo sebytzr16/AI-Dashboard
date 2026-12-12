@@ -7,6 +7,7 @@ import type {
   RuntimeSession, Severity, UsagePayload,
 } from '@aidash/contracts';
 import { worktreeIdFor } from '../../git/worktreeId.js';
+import { projectIdFor, projectNameFor } from '../shared/eventSupport.js';
 import { resolveOpenCodeDatabase } from './paths.js';
 import { OpenCodeReader } from './reader.js';
 import type { OpenCodeMessageRow, OpenCodePartRow, OpenCodeSessionRow } from './reader.js';
@@ -159,10 +160,6 @@ function taskEventFor(status: AgentStatus): 'task.started' | 'task.updated' | 't
     case 'idle': return 'task.updated';
     default: return 'task.started';
   }
-}
-
-function projectIdFor(connectionId: string, projectId: string): string {
-  return `${INTEGRATION_ID}:${connectionId}:project:${projectId}`;
 }
 
 function toolStatusOf(value: unknown): 'started' | 'completed' | 'failed' {
@@ -599,6 +596,8 @@ export class OpenCodeAdapter implements Adapter {
     const identity = parseModel(row.model);
     const project = row.projectId ? this.projects.get(row.projectId) : null;
     const directory = row.directory ?? project?.worktree ?? null;
+    const projectId = projectIdFor(directory);
+    const projectName = projectNameFor(directory);
     const sessionTitle = boundedText(connection.captureContent ? row.title : null, 200);
     const displayName = sessionTitle ? `OpenCode · ${sessionTitle}` : `OpenCode ${row.id}`;
     const name = displayName.length > 60 ? `${truncateText(displayName, 59)}…` : displayName;
@@ -621,7 +620,8 @@ export class OpenCodeAdapter implements Adapter {
       quality: reported ? 'exact' as const : 'derived' as const,
       severity: 'info' as const,
       ...(row.parentId ? { parentAgentId: agentIdFor(connection.connectionId, row.parentId) } : {}),
-      ...(row.projectId ? { projectId: projectIdFor(connection.connectionId, row.projectId) } : {}),
+      ...(projectId ? { projectId } : {}),
+      ...(projectName ? { projectName } : {}),
       ...(directory ? { worktreeId: worktreeIdFor(directory) } : {}),
     };
     const agentEvent = started ? 'agent.started' : 'agent.status';
@@ -839,6 +839,7 @@ export class OpenCodeAdapter implements Adapter {
       severity: Severity;
       parentAgentId?: string;
       projectId?: string;
+      projectName?: string;
       worktreeId?: string;
       taskId?: string;
       correlationId?: string;
@@ -860,6 +861,7 @@ export class OpenCodeAdapter implements Adapter {
       agentId: agentIdFor(connection.connectionId, sessionId),
       ...(details.parentAgentId ? { parentAgentId: details.parentAgentId } : {}),
       ...(details.projectId ? { projectId: details.projectId } : {}),
+      ...(details.projectName ? { projectName: details.projectName } : {}),
       ...(details.worktreeId ? { worktreeId: details.worktreeId } : {}),
       ...(details.taskId ? { taskId: details.taskId } : {}),
       ...(details.correlationId ? { correlationId: details.correlationId } : {}),
@@ -918,13 +920,14 @@ export class OpenCodeAdapter implements Adapter {
   private toRuntimeSession(row: OpenCodeSessionRow, connection: ConnectionOptions): RuntimeSession {
     const project = row.projectId ? this.projects.get(row.projectId) : null;
     const directory = row.directory ?? project?.worktree ?? null;
+    const projectId = projectIdFor(directory);
     return {
       id: runtimeIdFor(connection.connectionId, row.id),
       workSessionId: connection.workSessionId,
       connectionId: connection.connectionId,
       sourceSessionId: row.id,
       agentIds: [agentIdFor(connection.connectionId, row.id)],
-      ...(row.projectId ? { projectId: projectIdFor(connection.connectionId, row.projectId) } : {}),
+      ...(projectId ? { projectId } : {}),
       ...(directory ? { worktreeId: worktreeIdFor(directory) } : {}),
       ...(iso(row.timeCreated) ? { startedAt: iso(row.timeCreated) as string } : {}),
       lastObservedAt: iso(row.timeUpdated) ?? null,

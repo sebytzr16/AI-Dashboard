@@ -4,8 +4,7 @@ import type { AgentInstance, Connection, MetricRollup, Project, ToolIntegration 
 import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
 import { connectionPill, projectDisplayName, selectWorkSessionCostSample, selectWorkSessionSeries } from '../../store/selectors';
-import { METRIC_NAMES } from '../../store/metrics';
-import { lastValue } from '../../components/charts';
+import { METRIC_NAMES, workSessionRate } from '../../store/metrics';
 import { navigate } from '../../app/router';
 import { requestReconnect } from '../../net/stream';
 import { EmptyState, Panel, SkeletonPanel, Tag } from '../../components/ui';
@@ -186,21 +185,23 @@ export function Performance() {
   const retention = historyRetentionOn({ workSession });
   const filtered = hasActiveFilters(filters);
   const scoped = filtered || globalProjectId !== null;
-  const sessionRate = lastValue(sessionRateSeries.map((point) => point.v));
-  // Match the Overview tile: when the host rollup has no rate, use a throughput
-  // series and label the derived value. A filtered view uses the visible agents'
-  // latest samples only when every in-scope agent reports in the same bucket.
-  const rateValue: PerfValue = totals.rate.value !== null
-    ? totals.rate
-    : scoped
-      ? scopedSeriesRate(agents, seriesIndex)
-      : sessionRate === null
-        ? { value: null, quality: 'unavailable' }
-        : { value: sessionRate, quality: 'derived' };
-  const displayTotals: PerfTotals = totals.rate.value === null
-    ? { ...totals, rate: rateValue }
-    : totals;
-  const rate = rateMeasurement(rateValue, speed.sampleCount > 0, totals.rate.value === null);
+  // Every WorkSession tokens/s tile reads the same trailing-minute mean; the host
+  // rollup only fills in when the throughput series is empty. A filtered view instead
+  // uses the visible agents' latest samples, but only when every in-scope agent
+  // reports in the same bucket.
+  const sessionRate = workSessionRate(sessionRateSeries);
+  const rateValue: PerfValue = scoped
+    ? totals.rate.value !== null
+      ? totals.rate
+      : scopedSeriesRate(agents, seriesIndex)
+    : sessionRate.windowed
+      ? { value: sessionRate.value, quality: 'derived' }
+      : totals.rate.value !== null
+        ? totals.rate
+        : { value: null, quality: 'unavailable' };
+  const displayTotals: PerfTotals = rateValue === totals.rate ? totals : { ...totals, rate: rateValue };
+  const rateFromSeries = scoped ? totals.rate.value === null : sessionRate.windowed;
+  const rate = rateMeasurement(rateValue, speed.sampleCount > 0, rateFromSeries);
   const pill = connectionPill(connection, snapshotMode);
   const summaryText = filterSummaryText(
     filters,

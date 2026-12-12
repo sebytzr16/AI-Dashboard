@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import uPlot from 'uplot';
-import { CHART_COLORS, CHART_FILLS, lastValue } from './palette';
+import { windowRate } from '../../store/metrics';
+import type { MetricPoint } from '../../store/metrics';
+import { CHART_COLORS, CHART_FILLS } from './palette';
 import type { ChartTone } from './palette';
 import { formatCompact } from '../ui/format';
 
@@ -19,6 +21,11 @@ export interface LineChartProps {
   unit?: string;
   /** Grow with the host element instead of the fixed `height` (compact overview panels). */
   fill?: boolean;
+  /**
+   * Accessible-summary mode. Defaults to the newest value; `window-rate` reports the
+   * trailing-window mean and is only correct for per-second rate charts.
+   */
+  summary?: 'window-rate';
 }
 
 /** Window (seconds) shown when a series holds a single sample. */
@@ -70,7 +77,7 @@ export function formatTimeLabels(splits: readonly number[]): string[] {
  * uPlot canvas chart for larger time series. Repaints at most once per second,
  * pauses while the document is hidden and resizes through ResizeObserver.
  */
-export function LineChart({ points, label, height = 120, tone = 'cyan', unit, fill = false }: LineChartProps) {
+export function LineChart({ points, label, height = 120, tone = 'cyan', unit, fill = false, summary }: LineChartProps) {
   const host = useRef<HTMLDivElement>(null);
   const chartRef = useRef<uPlot | null>(null);
   const latest = useRef<readonly ChartPoint[]>(points);
@@ -157,7 +164,18 @@ export function LineChart({ points, label, height = 120, tone = 'cyan', unit, fi
     };
   }, [fill, height, tone]);
 
-  const current = lastValue(points.map((point) => point.v));
+  // A rate chart's legend shows the trailing-minute mean, so its accessible summary
+  // must match; every other series (CPU %, RAM bytes, context %, tokens) reports the
+  // newest value.
+  const measured: MetricPoint[] = points.flatMap((point) => (
+    Number.isFinite(point.t) && typeof point.v === 'number' && Number.isFinite(point.v)
+      ? [{ t: point.t, v: point.v }]
+      : []
+  ));
+  const lastValue = measured[measured.length - 1]?.v ?? null;
+  const current = summary === 'window-rate'
+    ? windowRate(measured, measured[measured.length - 1]?.t ?? 0).rate
+    : lastValue;
   return (
     <div className="line-chart" role="img" aria-label={label}>
       <div ref={host} className="chart-frame" />

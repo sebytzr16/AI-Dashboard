@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { Alert } from '@aidash/contracts';
+import type { AgentInstance, Alert } from '@aidash/contracts';
 import { AlertEngine } from '../../src/alerts/AlertEngine.js';
 import { defaultSettings } from '../../src/settings/schema.js';
 import { Projection } from '../../src/state/Projection.js';
-import { normalizedEvent, statusProvenance } from './helpers.js';
+import { TEST_SOURCE, normalizedEvent, statusProvenance } from './helpers.js';
 
 describe('live alert thresholds', () => {
   it.each(['denied', 'interrupted', 'cancelled'] as const)(
@@ -95,8 +95,48 @@ describe('live alert thresholds', () => {
     const id = 'alert:possibly_stalled:agent';
     expect(engine.sweep(projection.agentList(), settings, now)).toMatchObject([{ id, state: 'active' }]);
 
-    const agents = outcome === 'absent' ? [] : projection.agentList().map((agent) => ({ ...agent, status: 'idle' as const }));
+    const agents = outcome === 'absent'
+      ? []
+      : projection.agentList().map((agent) => ({ ...agent, status: 'idle' as const, effectiveStatus: 'idle' as const }));
     expect(engine.sweep(agents, settings, now)).toMatchObject([{ id, state: 'resolved' }]);
     expect(engine.sweep(agents, settings, now)).toEqual([]);
+  });
+
+  it('raises for a live agent after the projection marks it stale, never for a historic session', () => {
+    const stallMs = 60_000;
+    const settings = defaultSettings();
+    const startedAt = Date.parse('2026-12-12T10:00:00.000Z');
+    const engineStart = startedAt - 1_000;
+    const projection = new Projection(undefined, undefined, undefined, () => stallMs);
+    const started = {
+      ...normalizedEvent('agent.started', {
+        name: 'Agent', status: 'active', statusProvenance: statusProvenance(),
+      }, { agentId: 'agent', observedTimestamp: new Date(startedAt).toISOString() }),
+      // Log-backed liveness is what tick() ages into `stale`.
+      source: { ...TEST_SOURCE, method: 'read_only_sqlite' as const },
+    };
+    projection.reset(started.workSessionId);
+    projection.apply(started);
+
+    const engine = new AlertEngine(stallMs, engineStart);
+    engine.evaluate(started, settings);
+
+    const now = startedAt + stallMs + 1_000;
+    expect(projection.tick(now)).toBe(true);
+    const [agent] = projection.agentList();
+    expect(agent?.effectiveStatus).toBe('stale');
+    expect(engine.sweep(projection.agentList(), settings, now)).toMatchObject([
+      { id: 'alert:possibly_stalled:agent', state: 'active' },
+    ]);
+
+    if (!agent) throw new Error('expected the projected agent');
+    const historic: AgentInstance = {
+      ...agent,
+      id: 'historic',
+      liveness: { evidence: 'read_only_sqlite', lastEventAt: new Date(engineStart - 1).toISOString() },
+      lastObservedAt: new Date(engineStart - 1).toISOString(),
+    };
+    const historicEngine = new AlertEngine(stallMs, engineStart);
+    expect(historicEngine.sweep([historic], settings, now)).toEqual([]);
   });
 });

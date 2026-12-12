@@ -8,6 +8,7 @@ import type { AdapterEvent, ConnectionOptions } from '@aidash/contracts';
 import { createOpenCodeAdapter } from '../../src/adapters/opencode/index.js';
 import type { OpenCodeAdapterOptions } from '../../src/adapters/opencode/index.js';
 import { OpenCodeReader } from '../../src/adapters/opencode/reader.js';
+import { projectIdFor } from '../../src/adapters/shared/eventSupport.js';
 import { AlertEngine } from '../../src/alerts/AlertEngine.js';
 import { EventBus } from '../../src/events/EventBus.js';
 import { defaultSettings } from '../../src/settings/schema.js';
@@ -145,6 +146,33 @@ afterEach(async () => {
 });
 
 describe('OpenCode readonly adapter', () => {
+  it('uses the shared folder project id and name for events and runtime sessions', async () => {
+    const directory = fixtureDirectory();
+    const { db, path } = createV2Database(directory);
+    db.prepare('INSERT INTO project (id, worktree, name) VALUES (?, ?, ?)').run('p1', directory, 'project');
+    const now = Date.now();
+    insertSession(db, { id: 'sess-project', time: now });
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+    const events: AdapterEvent[] = [];
+    await adapter.connect(connection(controller.signal, now - 60_000));
+    await adapter.subscribe((event) => events.push(event));
+    await waitFor(() => events.some((event) => event.type === 'agent.started'));
+
+    // The session row's own directory is what every adapter shares, not OpenCode's project id.
+    const expectedId = projectIdFor('C:/work/project');
+    const started = events.find((event) => event.type === 'agent.started');
+    expect(started?.projectId).toBe(expectedId);
+    expect(started?.projectName).toBe('project');
+    expect(events.find((event) => event.type === 'task.assigned')?.projectId).toBe(expectedId);
+
+    const sessions = await adapter.listSessions();
+    expect(sessions[0]?.projectId).toBe(expectedId);
+    controller.abort();
+  });
+
   it('captures a late-committing row exactly once through the overlap window', async () => {
     const directory = fixtureDirectory();
     const { db, path } = createV2Database(directory);

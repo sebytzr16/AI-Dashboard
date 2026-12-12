@@ -154,6 +154,7 @@ export const AgentPanel = memo(function AgentPanel({ agentId, placement }: { age
           height={60}
           tone="iris"
           unit="t/s"
+          summary="window-rate"
           fill
         />
       </div>
