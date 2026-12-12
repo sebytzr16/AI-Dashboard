@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-export const ROUTES = ['/overview', '/performance', '/workflow', '/timeline', '/settings', '/pair'] as const;
+export const ROUTES = ['/overview', '/performance', '/workflow', '/timeline', '/glance', '/settings', '/pair'] as const;
 
 export const PAIR_ONBOARDING_PATH = '/pair';
 export const PAIR_UNAUTHORIZED_REASON = 'unauthorized';

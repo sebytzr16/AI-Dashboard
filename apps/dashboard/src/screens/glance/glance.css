@@ -1,0 +1,132 @@
+/* Glance: the across-the-room view for the wall tablet. */
+.glance {
+  gap: clamp(var(--space-4), 2.4vw, var(--space-6));
+}
+
+.glance-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+}
+
+.glance-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.glance-updated {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.glance-counts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(var(--space-3), 1.6vw, var(--space-5));
+}
+
+@media (min-width: 900px) {
+  .glance-counts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+.glance-count {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: clamp(var(--space-4), 3vw, var(--space-8)) var(--space-3);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, var(--panel-raised), var(--panel));
+  box-shadow: var(--shadow-panel), inset 0 1px 0 rgba(255, 255, 255, .03);
+  text-align: center;
+}
+
+.glance-count-icon { line-height: 0; color: var(--text-muted); }
+
+.glance-count-value {
+  font-size: clamp(4rem, 16vw, 9rem);
+  font-weight: var(--weight-bold);
+  line-height: var(--line-tight);
+  letter-spacing: -.03em;
+}
+
+.glance-count-label {
+  font-size: clamp(var(--text-base), 2.2vw, var(--text-xl));
+  font-weight: var(--weight-semibold);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.glance-count[data-tone="mint"] { background: var(--mint-soft); border-color: var(--mint); }
+.glance-count[data-tone="amber"] { background: var(--amber-soft); border-color: var(--amber); }
+.glance-count[data-tone="coral"] { background: var(--coral-soft); border-color: var(--coral); }
+.glance-count[data-tone="iris"] { background: var(--iris-soft); border-color: var(--outline-strong); }
+
+.glance-count[data-tone="mint"] .glance-count-value { color: var(--mint); }
+.glance-count[data-tone="amber"] .glance-count-value { color: var(--amber); }
+.glance-count[data-tone="coral"] .glance-count-value { color: var(--coral); }
+.glance-count[data-tone="iris"] .glance-count-value { color: var(--iris); }
+
+.glance-unknown { margin: 0; }
+
+.glance-urgent {
+  padding: clamp(var(--space-4), 2.4vw, var(--space-6));
+  border: 1px solid var(--outline);
+  border-left-width: 6px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, var(--panel-raised), var(--panel));
+  box-shadow: var(--shadow-panel);
+}
+
+.glance-urgent[data-tone="mint"] { border-left-color: var(--mint); }
+.glance-urgent[data-tone="amber"] { border-left-color: var(--amber); }
+.glance-urgent[data-tone="coral"] { border-left-color: var(--coral); }
+.glance-urgent[data-tone="iris"] { border-left-color: var(--iris); }
+
+.glance-urgent-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+
+.glance-urgent-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.glance-urgent[data-tone="mint"] .glance-urgent-kicker { color: var(--mint); }
+.glance-urgent[data-tone="amber"] .glance-urgent-kicker { color: var(--amber); }
+.glance-urgent[data-tone="coral"] .glance-urgent-kicker { color: var(--coral); }
+
+.glance-urgent-title {
+  margin: var(--space-2) 0 0;
+  font-size: clamp(1.5rem, 4.5vw, 3.25rem);
+  font-weight: var(--weight-semibold);
+  line-height: var(--line-tight);
+  overflow-wrap: anywhere;
+}
+
+.glance-urgent-detail {
+  margin: var(--space-2) 0 0;
+  color: var(--text-muted);
+  font-size: clamp(var(--text-base), 2vw, var(--text-xl));
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glance-count, .glance-urgent { transition: none; }
+}
