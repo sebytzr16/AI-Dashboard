@@ -81,6 +81,7 @@ export function registerIntegrationRoutes(
       integrationId: entry.integrationId,
       found: entry.found,
       lastSeen: entry.lastSeen,
+      observedVersion: entry.observedVersion,
       ...(entry.reason ? { reason: entry.reason } : {}),
     }));
   });
