@@ -5,7 +5,7 @@ import { useDashboard } from '../../store';
 import { connectionPill } from '../../store/selectors';
 import { Panel, Tag } from '../../components/ui';
 import {
-  CATEGORY_LABEL, CATEGORY_TONE, timelineRows,
+  CATEGORY_LABEL, CATEGORY_TONE, eventsInProject, timelineRows,
 } from './helpers';
 import type { TimelineCategory } from './helpers';
 
@@ -39,12 +39,17 @@ export interface TimelineStripProps {
 export function TimelineStrip({ maxRows = TIMELINE_STRIP_MAX_ROWS }: TimelineStripProps = {}) {
   const events = useDashboard((state) => state.events);
   const agents = useDashboard((state) => state.snapshot?.agents ?? EMPTY_AGENTS);
+  const projectId = useDashboard((state) => state.projectId);
   const privacyMode = useDashboard((state) => state.privacyMode);
   const connection = useDashboard((state) => state.connection);
   const snapshotMode = useDashboard((state) => state.snapshot?.mode ?? null);
   const [filter, setFilter] = useState<TimelineCategory | 'all'>('all');
   const [fitRows, setFitRows] = useState<number | null>(null);
   const pill = connectionPill(connection, snapshotMode);
+  const scopedEvents = useMemo(
+    () => eventsInProject(events, agents, projectId),
+    [events, agents, projectId],
+  );
 
   useEffect(() => {
     const panel = document.querySelector<HTMLElement>('.overview-timeline');
@@ -80,13 +85,13 @@ export function TimelineStrip({ maxRows = TIMELINE_STRIP_MAX_ROWS }: TimelineStr
       window.removeEventListener('resize', measure);
       document.removeEventListener('fullscreenchange', measure);
     };
-  }, [events, filter]);
+  }, [scopedEvents, filter]);
 
   const effectiveMaxRows = fitRows ?? maxRows;
 
   const rows = useMemo(
-    () => timelineRows(events, agents, filter, privacyMode, effectiveMaxRows),
-    [events, agents, filter, privacyMode, effectiveMaxRows],
+    () => timelineRows(scopedEvents, agents, filter, privacyMode, effectiveMaxRows),
+    [scopedEvents, agents, filter, privacyMode, effectiveMaxRows],
   );
 
   return (
@@ -131,7 +136,7 @@ export function TimelineStrip({ maxRows = TIMELINE_STRIP_MAX_ROWS }: TimelineStr
         </div>
       )}
       <p className="sr-only">
-        {`Showing ${rows.length} of ${events.length} recent events. Metadata only: prompts and responses stay out of the timeline.`}
+        {`Showing ${rows.length} of ${scopedEvents.length} recent events. Metadata only: prompts and responses stay out of the timeline.`}
       </p>
     </Panel>
   );

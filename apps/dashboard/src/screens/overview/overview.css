@@ -9,11 +9,11 @@
 .page.overview-fit {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   /* Named areas own the placement. Longhands set on the timeline further down
      used to override the landscape rule and drop the strip into an implicit
      row under the panels; areas cannot be overridden by rule order. */
-  grid-template-areas: "stats" "panels" "timeline" "overflow";
+  grid-template-areas: "stats" "projects" "panels" "timeline" "overflow";
   gap: var(--space-2);
   height: var(--overview-height, calc(100dvh - 13rem));
   min-width: 0;
@@ -54,8 +54,8 @@
      row and the timeline is a full-height right-hand column beside it. */
   .page.overview-fit {
     grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    grid-template-areas: "stats stats" "panels timeline" "overflow overflow";
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "stats stats" "projects projects" "panels timeline" "overflow overflow";
     height: var(--overview-height, calc(100dvh - 9rem));
   }
 }
@@ -140,6 +140,104 @@
 .page.overview-fit .stat-tile[data-compact="true"] .stat-spark .context-meter-segments > span {
   height: 12px;
 }
+
+/* ---------- projects overview ---------- */
+
+/* One compact, horizontally scrollable row of project cards. Tapping a card
+   applies the shared project filter; the header button clears it. */
+.page.overview-fit > .overview-projects {
+  grid-area: projects;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.overview-projects-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-inline: 2px;
+}
+
+.overview-projects-title {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.project-filter-all {
+  min-height: var(--touch-target);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.project-filter-all:hover { color: var(--text); background: var(--panel); }
+.project-filter-all[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--panel-raised);
+  border-color: var(--outline);
+}
+
+.overview-projects-list {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 0 2px;
+  list-style: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
+.overview-projects-list > li {
+  flex: 0 0 auto;
+  min-width: min(11rem, 78vw);
+}
+
+.project-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  min-height: var(--touch-target);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--outline-soft);
+  border-radius: var(--radius-md);
+  background: rgba(20, 31, 48, .55);
+  color: var(--text);
+  text-align: start;
+}
+
+.project-card:hover { border-color: var(--outline); background: var(--panel); }
+.project-card[aria-pressed="true"] { border-color: var(--iris); background: var(--iris-soft); }
+
+.project-card-name {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.project-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px var(--space-2);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-card-stat { display: inline-flex; align-items: baseline; gap: 3px; }
+.project-card-value { color: var(--text); font-weight: var(--weight-medium); }
+.project-card-value[data-unknown="true"] { color: var(--text-faint); }
 
 /* ---------- panel grid ---------- */
 
