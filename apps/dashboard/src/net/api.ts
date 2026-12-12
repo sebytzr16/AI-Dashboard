@@ -35,6 +35,7 @@ export interface ApiOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 const PAIRING_API_PREFIX = '/api/v1/pair';
@@ -82,6 +83,7 @@ export async function apiFetch(path: string, options: ApiOptions = {}): Promise<
     credentials: 'same-origin',
     headers,
     ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
   // A 401 from a protected route can arrive while the stream is still open. Route it
   // to pairing, but ignore a late answer for a credential that was already replaced.
@@ -91,8 +93,8 @@ export async function apiFetch(path: string, options: ApiOptions = {}): Promise<
   return response;
 }
 
-export async function getJson<T>(path: string): Promise<T> {
-  const response = await apiFetch(path);
+export async function getJson<T>(path: string, options: ApiOptions = {}): Promise<T> {
+  const response = await apiFetch(path, options);
   if (!response.ok) throw new ApiRequestError(response.status, await readError(response));
   return (await response.json()) as T;
 }

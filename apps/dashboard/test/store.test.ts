@@ -264,6 +264,31 @@ describe('dashboard state', () => {
     expect(useDashboard.getState().gapGeneration).toBe(start + 2);
   });
 
+  it('counts a reconnect only when a live connection drops', () => {
+    const store = useDashboard.getState();
+    store.setConnection('connecting');
+    const base = useDashboard.getState().reconnectCount;
+
+    // The first-ever failed connect was never connected, so it is not a reconnect.
+    store.setConnection('reconnecting');
+    expect(useDashboard.getState().reconnectCount).toBe(base);
+    store.setConnection('connecting');
+    store.setConnection('reconnecting');
+    expect(useDashboard.getState().reconnectCount).toBe(base);
+
+    // A live connection dropping is one reconnect; retries that stay reconnecting do not add.
+    store.setConnection('connected');
+    store.setConnection('reconnecting');
+    expect(useDashboard.getState().reconnectCount).toBe(base + 1);
+    store.setConnection('reconnecting');
+    expect(useDashboard.getState().reconnectCount).toBe(base + 1);
+
+    // Recovering and dropping again is a second reconnect.
+    store.setConnection('connected');
+    store.setConnection('reconnecting');
+    expect(useDashboard.getState().reconnectCount).toBe(base + 2);
+  });
+
   it('deduplicates event batches by host sequence and event id', () => {
     const store = useDashboard.getState();
     store.applySnapshot(makeSnapshot());

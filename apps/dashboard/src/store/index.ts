@@ -25,6 +25,8 @@ export interface DashboardStore {
   panelSelection: PanelSelectionState | null;
   cursor: StreamCursor;
   connection: ConnectionState;
+  /** Reconnects after a live connection, since this tab opened; never reset by a session boundary. */
+  reconnectCount: number;
   hasGap: boolean;
   /** Increments each time a new gap window starts, so a recurrence is distinguishable. */
   gapGeneration: number;
@@ -69,12 +71,20 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   panelSelection: null,
   cursor: EMPTY_CURSOR,
   connection: 'connecting',
+  reconnectCount: 0,
   hasGap: false,
   gapGeneration: 0,
   projectId: null,
   privacyMode: false,
 
-  setConnection: (connection) => set({ connection }),
+  setConnection: (connection) => set((state) => ({
+    connection,
+    // Only a live connection dropping is a reconnect: the first-ever failed
+    // connect was never connected, and repeated retries stay in one outage.
+    reconnectCount: connection === 'reconnecting' && state.connection === 'connected'
+      ? state.reconnectCount + 1
+      : state.reconnectCount,
+  })),
   selectProject: (projectId) => set({ projectId }),
   setPrivacyMode: (privacyMode) => set({ privacyMode }),
   applySettingsPanels: (configuredPanels) => set({ configuredPanels }),
