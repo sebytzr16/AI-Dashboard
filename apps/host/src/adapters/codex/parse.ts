@@ -47,6 +47,30 @@ export interface CodexToolCall {
 export interface CodexToolOutput {
   callId: string;
   failed: boolean;
+  /** Agent id recovered from a tiny JSON output of a spawn tool; never the output text. */
+  agentId: string | null;
+}
+
+export type CodexAgentToolKind = 'spawn' | 'wait' | 'close';
+
+/** Multi-agent tool call reported through a normal response_item tool call. */
+export interface CodexAgentTool {
+  kind: CodexAgentToolKind;
+  callId: string;
+  name: string;
+  /** Agent ids the source names in the tool arguments; empty when it names none. */
+  targetAgentIds: readonly string[];
+}
+
+const AGENT_TOOL_KINDS: Readonly<Record<string, CodexAgentToolKind>> = {
+  spawn_agent: 'spawn',
+  wait: 'wait',
+  wait_agent: 'wait',
+  close_agent: 'close',
+};
+
+export function agentToolKind(name: string): CodexAgentToolKind | null {
+  return AGENT_TOOL_KINDS[name] ?? null;
 }
 
 export type CodexTurnKind = 'started' | 'completed' | 'aborted';
@@ -73,6 +97,8 @@ export interface CodexLine {
   responseId: string | null;
   tool: CodexToolCall | null;
   toolOutput: CodexToolOutput | null;
+  /** Native multi-agent lifecycle signaled by spawn_agent/wait/close_agent. */
+  agentTool: CodexAgentTool | null;
   /** Turn lifecycle reported by event_msg task_started/task_complete/abort. */
   turn: CodexTurnEvent | null;
   /** Per-response usage reported by token_count.info.last_token_usage. */
@@ -133,6 +159,53 @@ function textFromContent(value: unknown): string | null {
   return text.length === 0 ? null : text.slice(0, MAX_TEXT);
 }
 
+const MAX_TOOL_ARGUMENT_TEXT = 4096;
+
+/** Tool arguments are inspected only for agent ids; prompt text is never returned. */
+function argumentRecord(value: unknown): Record<string, unknown> | null {
+  if (isRecord(value)) return value;
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_TOOL_ARGUMENT_TEXT) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function agentIdsFromArguments(args: Record<string, unknown> | null): string[] {
+  if (!args) return [];
+  const ids = new Set<string>();
+  for (const key of ['agent_id', 'agentId', 'id']) {
+    const id = stringOrNull(args[key]);
+    if (id) ids.add(id);
+  }
+  for (const key of ['agent_ids', 'agentIds', 'ids']) {
+    const list = args[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const id = stringOrNull(item);
+      if (id) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
+/** Reads only an agent id from a small JSON tool output; the text is discarded. */
+function agentIdFromOutput(value: unknown): string | null {
+  let parsed: unknown = value;
+  if (typeof value === 'string') {
+    if (value.length === 0 || value.length > MAX_TOOL_ARGUMENT_TEXT) return null;
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(parsed)) return null;
+  return stringOrNull(parsed['agent_id']) ?? stringOrNull(parsed['agentId']) ?? stringOrNull(parsed['id']);
+}
+
 /** Returns null for lines whose shape is not a Codex rollout entry. */
 export function parseCodexLine(value: unknown): CodexLine | null {
   if (!isRecord(value)) return null;
@@ -157,6 +230,7 @@ export function parseCodexLine(value: unknown): CodexLine | null {
     responseId: null,
     tool: null,
     toolOutput: null,
+    agentTool: null,
     turn: null,
     lastUsage: null,
     totalUsage: null,
@@ -219,7 +293,14 @@ export function parseCodexLine(value: unknown): CodexLine | null {
     if (payloadType === 'function_call' || payloadType === 'custom_tool_call') {
       const callId = stringOrNull(payload['call_id']);
       const name = stringOrNull(payload['name']);
-      if (callId && name) line.tool = { callId, name, id: stringOrNull(payload['id']) };
+      if (callId && name) {
+        line.tool = { callId, name, id: stringOrNull(payload['id']) };
+        const kind = agentToolKind(name);
+        if (kind) {
+          const args = argumentRecord(payload['arguments'] ?? payload['input']);
+          line.agentTool = { kind, callId, name, targetAgentIds: agentIdsFromArguments(args) };
+        }
+      }
       return line;
     }
     if (payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output') {
@@ -228,6 +309,7 @@ export function parseCodexLine(value: unknown): CodexLine | null {
         line.toolOutput = {
           callId,
           failed: payload['status'] === 'failed' || payload['is_error'] === true,
+          agentId: agentIdFromOutput(payload['output']),
         };
       }
       return line;
