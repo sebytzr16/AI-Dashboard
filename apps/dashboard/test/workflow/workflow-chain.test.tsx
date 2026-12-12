@@ -233,7 +233,10 @@ describe('observed workflow progress', () => {
   it('renders a known 0% instead of "No evidence yet" when tasks exist', () => {
     const html = renderToStaticMarkup(
       <WorkflowProgress
-        counts={{ queued: 0, working: 5, reviewing: 0, blocked: 0, completed: 0 }}
+        counts={{
+          queued: 0, working: 5, reviewing: 0, blocked: 0, completed: 0,
+          failed: 0, unknown: 0, unassigned: 0,
+        }}
         selected={null}
         onSelect={() => {}}
         pill={{ status: 'connected', label: 'Live' }}
@@ -248,7 +251,10 @@ describe('observed workflow progress', () => {
   it('renders no evidence yet instead of 0%', () => {
     const html = renderToStaticMarkup(
       <WorkflowProgress
-        counts={{ queued: 0, working: 0, reviewing: 0, blocked: 0, completed: 0 }}
+        counts={{
+          queued: 0, working: 0, reviewing: 0, blocked: 0, completed: 0,
+          failed: 0, unknown: 0, unassigned: 0,
+        }}
         selected={null}
         onSelect={() => {}}
         pill={{ status: 'connected', label: 'Live' }}
@@ -263,7 +269,10 @@ describe('observed workflow progress', () => {
   it('renders the observed percentage and counts with a progress bar', () => {
     const html = renderToStaticMarkup(
       <WorkflowProgress
-        counts={{ queued: 0, working: 1, reviewing: 0, blocked: 0, completed: 2 }}
+        counts={{
+          queued: 0, working: 1, reviewing: 0, blocked: 0, completed: 2,
+          failed: 0, unknown: 0, unassigned: 0,
+        }}
         selected={null}
         onSelect={() => {}}
         pill={{ status: 'connected', label: 'Live' }}

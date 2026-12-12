@@ -26,9 +26,9 @@ import { ImportedPlansPanel } from './ImportedPlans';
 import { PlanImportDialog } from './PlanImportDialog';
 import { requestPlans } from './planImport';
 import {
-  agentMaskIndex, bottleneckFromTimes, countStages, currentTaskFor, gitView, inProjectScope,
-  lastTenMinutes, maskTaskTitle, maskedAgentName, observedTaskProgress, pickBusiestAgent,
-  relationshipTree, reviewerIds, selectBlockedTaskTimes, seriesDelta, totalChange, workflowTotals,
+  agentMaskIndex, bottleneckFromTimes, countStages, currentTaskFor, displayTaskTitle, gitView, inProjectScope,
+  lastTenMinutes, maskedAgentName, observedTaskProgress, pickBusiestAgent, relationshipTree, reviewerIds,
+  selectBlockedTaskTimes, seriesDelta, totalChange, workflowTotals,
 } from './helpers';
 import type { StageKey } from './helpers';
 import './workflow.css';
@@ -108,7 +108,7 @@ export function Workflow() {
     [tasksAll, globalProjectId],
   );
 
-  const counts = useMemo(() => countStages(tasks), [tasks]);
+  const counts = useMemo(() => countStages(tasks, agents), [tasks, agents]);
   const progress = useMemo(() => observedTaskProgress(tasks), [tasks]);
   const maskIndex = useMemo(() => agentMaskIndex(agentsAll), [agentsAll]);
   const totals = useMemo(
@@ -151,7 +151,9 @@ export function Workflow() {
   const context = contextFromRollup(selectedRollup);
 
   const currentTask = selectedAgent ? currentTaskFor(selectedAgent, tasks) : undefined;
-  const currentTaskTitle = currentTask ? maskTaskTitle(currentTask.title, privacyMode) : null;
+  const currentTaskTitle = currentTask
+    ? displayTaskTitle(currentTask.title, privacyMode, selectedAgent?.name ?? null)
+    : null;
 
   const worktree = selectedAgent?.worktreeId
     ? worktrees.find((candidate) => candidate.id === selectedAgent.worktreeId)

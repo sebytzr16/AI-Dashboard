@@ -349,6 +349,9 @@
 .wf-stage[data-stage="reviewing"] .wf-stage-count { color: var(--cyan); }
 .wf-stage[data-stage="blocked"] .wf-stage-count { color: var(--amber); }
 .wf-stage[data-stage="completed"] .wf-stage-count { color: var(--mint); }
+.wf-stage[data-stage="failed"] .wf-stage-count { color: var(--coral); }
+.wf-stage[data-stage="unknown"] .wf-stage-count,
+.wf-stage[data-stage="unassigned"] .wf-stage-count { color: var(--text-muted); }
 
 .wf-stage-help {
   margin-top: var(--space-2);

@@ -9,13 +9,22 @@ import { formatDuration } from '../../components/ui/format';
 import type { TimelineCategory } from '../overview/helpers';
 import { eventCategory, eventSummary, eventTime, isFeedEvent } from '../overview/helpers';
 
-export type StageKey = 'queued' | 'working' | 'reviewing' | 'blocked' | 'completed';
+export type StageKey =
+  | 'queued'
+  | 'working'
+  | 'reviewing'
+  | 'blocked'
+  | 'completed'
+  | 'failed'
+  | 'unknown'
+  | 'unassigned';
 export type StageCounts = Readonly<Record<StageKey, number>>;
 
 export interface StageDefinition {
   key: StageKey;
   label: string;
-  status: Task['status'];
+  /** Reporting task status; absent for attribution-only stages such as `unassigned`. */
+  status?: Task['status'];
 }
 
 export const PIPELINE_STAGES: readonly StageDefinition[] = [
@@ -24,6 +33,9 @@ export const PIPELINE_STAGES: readonly StageDefinition[] = [
   { key: 'reviewing', label: 'Reviewing', status: 'reviewing' },
   { key: 'blocked', label: 'Blocked', status: 'blocked' },
   { key: 'completed', label: 'Completed', status: 'completed' },
+  { key: 'failed', label: 'Failed', status: 'failed' },
+  { key: 'unknown', label: 'Unknown', status: 'unknown' },
+  { key: 'unassigned', label: 'Unassigned' },
 ];
 
 export const STAGE_LABEL: Readonly<Record<StageKey, string>> = {
@@ -32,6 +44,9 @@ export const STAGE_LABEL: Readonly<Record<StageKey, string>> = {
   reviewing: 'Reviewing',
   blocked: 'Blocked',
   completed: 'Completed',
+  failed: 'Failed',
+  unknown: 'Unknown',
+  unassigned: 'Unassigned',
 };
 
 export const TASK_STATUS_LABEL: Readonly<Record<Task['status'], string>> = {
@@ -42,6 +57,18 @@ export const TASK_STATUS_LABEL: Readonly<Record<Task['status'], string>> = {
   completed: 'Completed',
   failed: 'Failed',
   unknown: 'Unknown',
+};
+
+/** Chip tone per pipeline stage; reuses the existing status tones and tokens. */
+export const STAGE_TONE: Readonly<Record<StageKey, 'neutral' | 'iris' | 'cyan' | 'mint' | 'amber' | 'coral'>> = {
+  queued: 'neutral',
+  working: 'iris',
+  reviewing: 'cyan',
+  blocked: 'amber',
+  completed: 'mint',
+  failed: 'coral',
+  unknown: 'neutral',
+  unassigned: 'neutral',
 };
 
 export const TASK_STATUS_TONE: Readonly<Record<Task['status'], 'neutral' | 'iris' | 'cyan' | 'mint' | 'amber' | 'coral'>> = {
@@ -127,32 +154,130 @@ export function eventTag(event: NormalizedEvent): EventTag {
   }
 }
 
-/** Only explicit or credibly derived statuses map to a pipeline stage. */
-export function stageOf(status: Task['status']): StageKey | null {
+/** What the source establishes about a task's ownership. */
+export type OwnershipEvidence = 'assigned' | 'unassigned' | 'unknown';
+
+export interface StageContext {
+  /**
+   * Ownership evidence: `assigned` when an owner is reported, `unassigned` only when the
+   * source establishes no agent is assigned, and `unknown` when ownership data is missing
+   * or incomplete. Absent context means ownership was not evaluated at all.
+   */
+  ownership?: OwnershipEvidence;
+  /** Owner agent's effective status, so an agent failure is not hidden by a stale task status. */
+  ownerStatus?: AgentInstance['status'];
+}
+
+function statusStage(status: Task['status']): StageKey {
   switch (status) {
     case 'queued': return 'queued';
     case 'active': return 'working';
     case 'reviewing': return 'reviewing';
     case 'blocked': return 'blocked';
     case 'completed': return 'completed';
-    default: return null;
+    case 'failed': return 'failed';
+    case 'unknown': return 'unknown';
+    // Host data is external: an added or renamed status must stay visible as unknown
+    // rather than disappear from every stage count.
+    default: return 'unknown';
   }
 }
 
-export function countStages(tasks: readonly Task[]): StageCounts {
+/** Non-terminal statuses a failed owner can override; a completed task keeps its report. */
+const FAILURE_OVERRIDE_STATUSES: ReadonlySet<Task['status']> = new Set([
+  'queued', 'active', 'reviewing', 'blocked', 'unknown',
+]);
+
+/**
+ * Pipeline stage for a task. Failure evidence wins even when the reported status is
+ * stale, but only for non-terminal work: a completed task stays completed after its
+ * agent fails. Without `context` only the reported status is mapped. With a context,
+ * `unassigned` is used only for explicit no-owner evidence; missing/unknown ownership
+ * keeps the reported status instead of hiding it as unknown.
+ */
+export function stageOf(status: Task['status'], context?: StageContext): StageKey {
+  if (status === 'failed') return 'failed';
+  if (context?.ownerStatus === 'failed' && FAILURE_OVERRIDE_STATUSES.has(status)) return 'failed';
+  if (status === 'unknown') return 'unknown';
+  if (context === undefined) return statusStage(status);
+  switch (context.ownership) {
+    case 'unassigned': return 'unassigned';
+    case 'assigned':
+    case 'unknown': return statusStage(status);
+    default: return context.ownerStatus === undefined ? 'unknown' : statusStage(status);
+  }
+}
+
+interface OwnershipState {
+  ownership: OwnershipEvidence;
+  ownerStatus?: AgentInstance['status'];
+}
+
+/**
+ * Ownership from the task plus the supplied agent list. A referenced owner absent from the
+ * list (pruned or historical) loses only the ownership signal; the task's reported status
+ * still decides its stage. Only an unstarted queued task with no agent is positively
+ * unassigned.
+ */
+function ownershipOf(
+  task: Task,
+  ownerStatuses: ReadonlyMap<string, AgentInstance['status']>,
+): OwnershipState {
+  if (task.ownerAgentId !== undefined) {
+    const ownerStatus = ownerStatuses.get(task.ownerAgentId);
+    if (ownerStatus === undefined) return { ownership: 'unknown' };
+    return { ownership: 'assigned', ownerStatus };
+  }
+  if (task.status === 'queued' && task.assignedAt === undefined && task.startedAt === undefined) {
+    return { ownership: 'unassigned' };
+  }
+  return { ownership: 'unknown' };
+}
+
+function stageForTask(
+  task: Task,
+  ownerStatuses: ReadonlyMap<string, AgentInstance['status']> | null,
+): StageKey {
+  // No agent data supplied: classify by the reported status alone rather than assuming
+  // every task is unowned.
+  if (ownerStatuses === null) return stageOf(task.status);
+  const ownership = ownershipOf(task, ownerStatuses);
+  return stageOf(task.status, {
+    ownership: ownership.ownership,
+    ...(ownership.ownerStatus === undefined ? {} : { ownerStatus: ownership.ownerStatus }),
+  });
+}
+
+function ownerStatusIndex(agents: readonly AgentInstance[]): ReadonlyMap<string, AgentInstance['status']> {
+  return new Map(agents.map((agent) => [agent.id, agent.effectiveStatus ?? agent.status]));
+}
+
+/** Stage shown in the task row; matches `countStages`/`tasksInStage` for the same agents. */
+export function stageOfTask(task: Task, agents?: readonly AgentInstance[]): StageKey {
+  return stageForTask(task, agents === undefined ? null : ownerStatusIndex(agents));
+}
+
+export function countStages(
+  tasks: readonly Task[],
+  agents?: readonly AgentInstance[],
+): StageCounts {
   const counts: Record<StageKey, number> = {
     queued: 0, working: 0, reviewing: 0, blocked: 0, completed: 0,
+    failed: 0, unknown: 0, unassigned: 0,
   };
-  for (const task of tasks) {
-    const stage = stageOf(task.status);
-    if (stage !== null) counts[stage] += 1;
-  }
+  const ownerStatuses = agents === undefined ? null : ownerStatusIndex(agents);
+  for (const task of tasks) counts[stageForTask(task, ownerStatuses)] += 1;
   return counts;
 }
 
-export function tasksInStage(tasks: readonly Task[], stage: StageKey | null): Task[] {
+export function tasksInStage(
+  tasks: readonly Task[],
+  stage: StageKey | null,
+  agents?: readonly AgentInstance[],
+): Task[] {
   if (stage === null) return [...tasks];
-  return tasks.filter((task) => stageOf(task.status) === stage);
+  const ownerStatuses = agents === undefined ? null : ownerStatusIndex(agents);
+  return tasks.filter((task) => stageForTask(task, ownerStatuses) === stage);
 }
 
 export interface ObservedTaskProgress {
@@ -420,6 +545,25 @@ export function inProjectScope(projectId: string | undefined, globalProjectId: s
 /** Privacy mode hides free-text task titles at render time only. */
 export function maskTaskTitle(title: string, privacyMode: boolean): string {
   return maskTaskText(title, privacyMode);
+}
+
+export const UNTITLED_PLAN_LABEL = 'Untitled plan';
+
+/**
+ * Display title for a task or plan. A source can report a plan without a title, so an
+ * empty title renders a stable fallback (the supplied session label, else
+ * `Untitled plan`) instead of a blank row.
+ */
+export function displayTaskTitle(
+  title: string | null | undefined,
+  privacyMode: boolean,
+  sessionLabel?: string | null,
+): string {
+  const trimmed = title?.trim() ?? '';
+  if (trimmed.length > 0) return maskTaskText(trimmed, privacyMode);
+  const fallback = sessionLabel?.trim() ?? '';
+  if (fallback.length > 0) return maskTaskText(fallback, privacyMode);
+  return UNTITLED_PLAN_LABEL;
 }
 
 function sumMeasured(

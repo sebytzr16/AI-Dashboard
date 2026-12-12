@@ -165,21 +165,26 @@ function feedEvent(
 describe('workflow pipeline', () => {
   beforeEach(() => useDashboard.getState().reset());
 
-  it('counts stages from the store and renders only explicit statuses', () => {
+  it('counts stages from the store and renders failed, unknown and unassigned separately', () => {
+    const owned = (id: string, status: Task['status']): Task => task(id, status, { ownerAgentId: 'a1' });
     const tasks: Task[] = [
-      task('q1', 'queued'), task('q2', 'queued'),
-      task('w1', 'active'), task('w2', 'active'), task('w3', 'active'),
+      owned('q1', 'queued'), owned('q2', 'queued'),
+      owned('w1', 'active'), owned('w2', 'active'), owned('w3', 'active'),
       task('r1', 'reviewing'), task('r2', 'reviewing'), task('r3', 'reviewing'), task('r4', 'reviewing'),
       task('b1', 'blocked'),
       task('c1', 'completed'), task('c2', 'completed'), task('c3', 'completed'),
       task('c4', 'completed'), task('c5', 'completed'),
       task('f1', 'failed'), task('u1', 'unknown'),
+      task('n1', 'queued'),
     ];
     useDashboard.getState().applySnapshot(makeSnapshot({ agents: [agent('a1')], tasks }));
 
     const stored = useDashboard.getState().snapshot?.tasks ?? [];
-    const counts = countStages(stored);
-    expect(counts).toEqual({ queued: 2, working: 3, reviewing: 4, blocked: 1, completed: 5 });
+    const counts = countStages(stored, [agent('a1')]);
+    expect(counts).toEqual({
+      queued: 2, working: 3, reviewing: 4, blocked: 1, completed: 5,
+      failed: 1, unknown: 1, unassigned: 1,
+    });
 
     const html = renderToStaticMarkup(
       <WorkflowProgress counts={counts} selected={null} onSelect={() => {}} pill={{ status: 'connected', label: 'Live' }} />,
@@ -189,18 +194,29 @@ describe('workflow pipeline', () => {
     expect(html).toContain('aria-label="Reviewing: 4 tasks"');
     expect(html).toContain('aria-label="Blocked: 1 task"');
     expect(html).toContain('aria-label="Completed: 5 tasks"');
+    expect(html).toContain('aria-label="Failed: 1 task"');
+    expect(html).toContain('aria-label="Unknown: 1 task"');
+    expect(html).toContain('aria-label="Unassigned: 1 task"');
     expect(html).toContain('Live');
-    expect(html).not.toContain('data-stage="failed"');
+    expect(html).toContain('data-stage="failed"');
+    expect(html).toContain('data-stage="unknown"');
+    expect(html).toContain('data-stage="unassigned"');
   });
 
-  it('maps task statuses and filters a stage without inventing others', () => {
+  it('maps task statuses and filters a stage without folding failures into pending', () => {
     expect(stageOf('queued')).toBe('queued');
     expect(stageOf('active')).toBe('working');
-    expect(stageOf('failed')).toBeNull();
-    expect(stageOf('unknown')).toBeNull();
+    expect(stageOf('failed')).toBe('failed');
+    expect(stageOf('unknown')).toBe('unknown');
+    expect(stageOf('queued', {})).toBe('unknown');
+    expect(stageOf('queued', { ownership: 'unassigned' })).toBe('unassigned');
 
-    const tasks = [task('r1', 'reviewing'), task('w1', 'active'), task('r2', 'reviewing')];
-    expect(tasksInStage(tasks, 'reviewing').map((entry) => entry.id)).toEqual(['r1', 'r2']);
+    const tasks = [
+      task('r1', 'reviewing', { ownerAgentId: 'a1' }),
+      task('w1', 'active', { ownerAgentId: 'a1' }),
+      task('r2', 'reviewing', { ownerAgentId: 'a1' }),
+    ];
+    expect(tasksInStage(tasks, 'reviewing', [agent('a1')]).map((entry) => entry.id)).toEqual(['r1', 'r2']);
     expect(tasksInStage(tasks, null)).toHaveLength(3);
   });
 });
