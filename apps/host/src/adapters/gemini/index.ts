@@ -139,13 +139,12 @@ function fileIdentity(filePath: string): string {
 /**
  * Stable per-message identity used for events and for exactly-once usage accounting.
  *
- * The key is a pure function of the message and its occurrence index within the
- * ordered snapshot being read, so a re-read of the same list produces the same
- * keys with no in-memory ledger to lose. Gemini CLI normally gives each message a
- * unique id (occurrence 0 -> opaqueId(id)); some writers (the A2A server under
+ * The key is a function of the message and its occurrence index among messages
+ * sharing the same identity. Gemini CLI normally gives each message a unique id
+ * (occurrence 0 -> opaqueId(id)); some writers (the A2A server under
  * ~/.gemini/tmp) reuse one id for every turn, sometimes with an identical or
  * absent timestamp, so each further occurrence is suffixed with its index. That
- * keeps distinct turns apart while a replay of the same ordered list still
+ * keeps distinct turns apart while a replay of the same ordered stream still
  * deduplicates, and it never collapses two same-id/same-time messages.
  */
 function messageKeyFor(sourceSessionId: string, message: GeminiMessage, occurrence: number): string {
@@ -163,17 +162,18 @@ interface OccurrenceEntry {
   occurrence: number;
 }
 
-/** Assigns each message its occurrence index in one ordered snapshot. */
-function withOccurrences(messages: readonly GeminiMessage[]): OccurrenceEntry[] {
-  const counts = new Map<string, number>();
-  const entries: OccurrenceEntry[] = [];
-  for (const message of messages) {
-    const id = message.id ?? `${message.type}|${message.timestamp ?? ''}`;
-    const occurrence = counts.get(id) ?? 0;
-    counts.set(id, occurrence + 1);
-    entries.push({ message, occurrence });
-  }
-  return entries;
+/** Takes the next occurrence index for one message and records it in the ledger. */
+function takeOccurrence(counts: Map<string, number>, message: GeminiMessage): number {
+  const id = message.id ?? `${message.type}|${message.timestamp ?? ''}`;
+  const occurrence = counts.get(id) ?? 0;
+  // An existing id keeps counting; only a new id can be refused at the cap.
+  if (counts.has(id) || counts.size < MAX_MESSAGES_PER_FILE) counts.set(id, occurrence + 1);
+  return occurrence;
+}
+
+/** Assigns each message in one ordered snapshot its occurrence index. */
+function withOccurrences(messages: readonly GeminiMessage[], counts: Map<string, number>): OccurrenceEntry[] {
+  return messages.map((message) => ({ message, occurrence: takeOccurrence(counts, message) }));
 }
 
 function fileMetaFrom(meta: GeminiSessionMeta): FileSessionMeta {
@@ -247,6 +247,8 @@ class GeminiTranscriptAdapter implements Adapter {
   private countedUsageSize = 0;
   /** Vendor session ids already claimed by a source file, so a reused id cannot merge sessions. */
   private readonly sessionIdOwners = new Map<string, string>();
+  /** Per-runtime-session occurrence counts, so a reused id cannot collapse standalone lines. */
+  private readonly messageOccurrences = new Map<Id, Map<string, number>>();
   /** Admitted file identities survive retirement for the duration of the connection. */
   private readonly trackedFileIds = new Set<string>();
   private trackingCapped = false;
@@ -333,6 +335,7 @@ class GeminiTranscriptAdapter implements Adapter {
     this.countedUsage.clear();
     this.countedUsageSize = 0;
     this.sessionIdOwners.clear();
+    this.messageOccurrences.clear();
     this.trackedFileIds.clear();
     this.trackingCapped = false;
     this.trackingCappedPending = false;
@@ -791,6 +794,8 @@ class GeminiTranscriptAdapter implements Adapter {
     if (record.kind === 'metadata') {
       const fileMeta = this.rememberFileMeta(filePath, record.meta);
       const session = this.ensureSession(fileMeta.sourceSessionId, fileMeta.meta);
+      // A header starts (or restarts, after truncation) this file's ordered stream.
+      this.messageCounts(session).clear();
       this.applyMeta(session, fileMeta.meta, events);
       if (record.meta.messages) this.handleMessages(session, record.meta.messages, filePath, events);
       return;
@@ -805,8 +810,9 @@ class GeminiTranscriptAdapter implements Adapter {
       this.handleMessages(session, record.messages, filePath, events);
       return;
     }
-    // A standalone line has no ordered snapshot context, so its id is occurrence 0.
-    this.handleMessage(session, record.message, filePath, events, 0);
+    // A standalone line continues the stream the last snapshot left behind.
+    const occurrence = takeOccurrence(this.messageCounts(session), record.message);
+    this.handleMessage(session, record.message, filePath, events, occurrence);
   }
 
   /**
@@ -842,6 +848,20 @@ class GeminiTranscriptAdapter implements Adapter {
       return candidate;
     }
     return owner === fileKey ? candidate : `${candidate}#${fileKey}`;
+  }
+
+  /** Per-runtime-session occurrence counts; bounded like the session map. */
+  private messageCounts(state: SessionState): Map<string, number> {
+    let counts = this.messageOccurrences.get(state.runtimeSessionId);
+    if (!counts) {
+      if (this.messageOccurrences.size >= MAX_SESSIONS) {
+        const oldest = this.messageOccurrences.keys().next().value;
+        if (oldest !== undefined) this.messageOccurrences.delete(oldest);
+      }
+      counts = new Map();
+      this.messageOccurrences.set(state.runtimeSessionId, counts);
+    }
+    return counts;
   }
 
   /** Message keys are a pure function of the message and its occurrence in the snapshot. */
@@ -903,9 +923,11 @@ class GeminiTranscriptAdapter implements Adapter {
     events: AdapterEvent[],
   ): void {
     const bounded = messages.length > MAX_MESSAGES_PER_FILE ? messages.slice(-MAX_MESSAGES_PER_FILE) : messages;
-    // Occurrence indexes are recomputed from the ordered list on every read, so the
-    // same snapshot always maps to the same keys without any stored ledger.
-    for (const { message, occurrence } of withOccurrences(bounded)) {
+    // A snapshot is a complete ordered list: restart its counts so a replay maps to
+    // the same keys. Standalone lines continue from the last snapshot's counts.
+    const counts = this.messageCounts(state);
+    counts.clear();
+    for (const { message, occurrence } of withOccurrences(bounded, counts)) {
       if (this.connection?.signal.aborted) break;
       this.handleMessage(state, message, filePath, events, occurrence);
     }
@@ -1188,7 +1210,9 @@ class GeminiTranscriptAdapter implements Adapter {
     const bounded = messages.length > MAX_MESSAGES_PER_FILE ? messages.slice(-MAX_MESSAGES_PER_FILE) : messages;
     // The occurrence index is derived from the same ordered stream the live path
     // reads, so both paths map a message to the identical key.
-    for (const { message, occurrence } of withOccurrences(bounded)) {
+    const counts = this.messageCounts(session);
+    counts.clear();
+    for (const { message, occurrence } of withOccurrences(bounded, counts)) {
       if (this.jsonFiles.get(filePath)?.usageCapped) break;
       if (!message.timestamp || !this.withinBoundary(message.timestamp)) continue;
       const messageKey = this.messageKeyFor(session, message, occurrence);

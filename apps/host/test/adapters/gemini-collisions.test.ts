@@ -149,6 +149,37 @@ describe('Gemini adapter source-identity collisions', () => {
     expect(usageKeys(secondEvents)).toEqual(usageKeys(firstEvents));
   });
 
+  it('keeps distinct messages that reuse one id across standalone JSONL lines', async () => {
+    const home = await makeHome('gemini-standalone-id');
+    const file = chatsPath(home, 'hash-standalone', 'session-standalone.jsonl');
+    await ensureFile(file);
+
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createGeminiAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    const header = JSON.stringify({ sessionId: 'standalone-session', startTime: '2026-11-28T09:00:00.000Z' });
+    const timestamp = '2026-11-28T09:00:01.000Z';
+    const lines = [
+      { id: 'line-shared', timestamp, type: 'user', content: 'Synthetic first prompt.' },
+      {
+        id: 'line-shared',
+        timestamp,
+        type: 'gemini',
+        content: 'Synthetic first answer.',
+        tokens: { input: 1, output: 1, cached: 0, thoughts: 0, tool: 0, total: 2 },
+      },
+      { id: 'line-shared', timestamp, type: 'user', content: 'Synthetic second prompt.' },
+    ];
+    await writeFile(file, `${[header, ...lines.map((line) => JSON.stringify(line))].join('\n')}\n`, 'utf8');
+
+    const events = await adapter.collect();
+    expect(eventsOfType(events, 'prompt.created')).toHaveLength(2);
+    expect(eventsOfType(events, 'response.completed')).toHaveLength(1);
+    expect(new Set(eventsOfType(events, 'prompt.created').map((event) => event.eventId)).size).toBe(2);
+    expect(eventsOfType(events, 'metric.usage')).toHaveLength(1);
+  });
+
   it('keeps distinct sessions when different files report the same vendor session id', async () => {
     const home = await makeHome('gemini-repeated-session-id');
     const firstFile = chatsPath(home, 'hash-one', 'session-one.json');
