@@ -31,6 +31,7 @@ import { MetricAggregator } from './metrics/MetricAggregator.js';
 import { AlertEngine } from './alerts/AlertEngine.js';
 import { AggregateHistory } from './db/AggregateHistory.js';
 import { DiagnosticsService } from './diagnostics/DiagnosticsService.js';
+import { RuntimeMonitor } from './diagnostics/RuntimeMonitor.js';
 import { RealtimeHub } from './realtime/RealtimeHub.js';
 import { MockSource } from './mock/MockSource.js';
 import { registerHealthRoutes } from './app/routes/health.js';
@@ -119,6 +120,8 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const acceptsAlert = (alert: Alert) => projection.acceptsAlert(alert);
   const alerts = new AlertEngine(config.stallMs);
   const diagnostics = new DiagnosticsService();
+  const runtime = new RuntimeMonitor();
+  runtime.start();
   const aggregateHistory = new AggregateHistory({ enabled: config.aggregateHistory === true, ...(config.dbPath ? { path: config.dbPath } : {}) });
   const content = new ContentStore(1_048_576, 256, 16_384,
     (id) => sessions.accepts(id) && (sessions.current()?.captureContent ?? false));
@@ -430,6 +433,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     await listeners.close();
   });
   app.addHook('onClose', async () => {
+    runtime.stop();
     await mock.disconnect();
     await auth.flush();
     await aggregateHistory.close();
@@ -539,7 +543,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       resourceSampling: () => currentSettings.resourceSampling,
       aggregateHistory: aggregateHistory.enabled,
     });
-    app.get('/api/v1/diagnostics', () => ({ ingestion: diagnostics.ingestion(bus) }));
+    app.get('/api/v1/diagnostics', () => ({ ingestion: diagnostics.ingestion(bus), runtime: runtime.snapshot() }));
     registerSnapshotRoutes(app, snapshot);
     registerTelemetryRoutes(app, store, snapshot);
     registerWorkSessionRoutes(app, sessions, startSession, publishBoundary, {
@@ -581,6 +585,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     unsubscribeSettings();
     unsubscribeEnablement();
     stopSources();
+    runtime.stop();
     hub?.close();
     await app.close();
     throw error;
