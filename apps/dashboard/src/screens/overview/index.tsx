@@ -11,6 +11,8 @@ import {
 } from '../../components/ui';
 import { AgentPanel } from './AgentPanel';
 import { GroupPanel } from './GroupPanel';
+import { ProjectsOverview } from './ProjectsOverview';
+import { scopeSnapshotToProject } from './projects';
 import { StatRow } from './StatRow';
 import { TimelineStrip } from './TimelineStrip';
 import { useOverviewFit } from './useOverviewFit';
@@ -39,9 +41,14 @@ export function Overview() {
   const configuredPanels = useDashboard((state) => state.configuredPanels);
   const agentRoles = useDashboard((state) => state.agentRoles);
   const panelSelection = useDashboard((state) => state.panelSelection);
+  const projectId = useDashboard((state) => state.projectId);
   const privacyMode = useDashboard((state) => state.privacyMode);
   const [selectionTick, setSelectionTick] = useState(0);
   const { rootRef, landscape } = useOverviewFit<HTMLDivElement>();
+  const scopedSnapshot = useMemo(
+    () => (snapshot ? scopeSnapshotToProject(snapshot, projectId) : null),
+    [snapshot, projectId],
+  );
   const hasData = Boolean(snapshot && (
     snapshot.agents.length > 0 ||
     snapshot.groups.length > 0 ||
@@ -60,8 +67,8 @@ export function Overview() {
   const resolved = useMemo(
     // Before settings load, `agentRoles` is null; an empty map gives neutral ordering
     // instead of applying the built-in defaults and reordering once saved roles arrive.
-    () => resolvePanelsState(snapshot, configuredPanels, agentRoles ?? {}, panelSelection, Date.now()),
-    [snapshot, configuredPanels, agentRoles, panelSelection, selectionTick],
+    () => resolvePanelsState(scopedSnapshot, configuredPanels, agentRoles ?? {}, panelSelection, Date.now()),
+    [scopedSnapshot, configuredPanels, agentRoles, panelSelection, selectionTick],
   );
   const panels = resolved.panels;
   useEffect(() => {
@@ -83,7 +90,8 @@ export function Overview() {
 
   // Live agents that no panel represents; the drawer route does not exist yet, so
   // this stays a plain text line instead of a link.
-  const overflow = selectLiveOverflow(snapshot, panels);
+  const overflow = selectLiveOverflow(scopedSnapshot, panels);
+  const projectEmpty = projectId !== null && (scopedSnapshot?.agents.length ?? 0) === 0;
 
   if (!snapshot) {
     if (connection === 'disconnected' || connection === 'reconnecting') {
@@ -119,6 +127,7 @@ export function Overview() {
   return (
     <div className="page overview-fit" ref={rootRef}>
       <StatRow compact />
+      <ProjectsOverview />
       <div className="overview-panels" aria-label="Monitoring panels" data-filled={filledPanels.length}>
         {filledPanels.map((panel) => {
           const placement = { slot: panel.slot, pinned: panel.pinned };
@@ -142,6 +151,10 @@ export function Overview() {
                 privacyMode,
               )).join(', ')}`
             : ''}
+        </p>
+      ) : projectEmpty ? (
+        <p className="overview-overflow xs muted" role="note">
+          No agents observed in this project. Choose All projects to see every agent.
         </p>
       ) : null}
       <TimelineStrip maxRows={landscape ? 6 : 4} />

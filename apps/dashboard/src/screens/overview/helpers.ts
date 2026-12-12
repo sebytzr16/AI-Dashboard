@@ -121,6 +121,25 @@ export interface TimelineRow {
   text: string;
 }
 
+/**
+ * Events visible under one project filter. An event's own project scope wins;
+ * otherwise its agent's project decides. An event that cannot be attributed to a
+ * project stays visible, so the filter never hides host-wide health events.
+ */
+export function eventsInProject(
+  events: readonly NormalizedEvent[],
+  agents: readonly AgentInstance[],
+  projectId: string | null,
+): readonly NormalizedEvent[] {
+  if (!projectId) return events;
+  const projectByAgent = new Map(agents.map((agent) => [agent.id, agent.projectId]));
+  return events.filter((event) => {
+    if (event.projectId) return event.projectId === projectId;
+    const agentProject = event.agentId ? projectByAgent.get(event.agentId) : undefined;
+    return agentProject === undefined || agentProject === projectId;
+  });
+}
+
 /** Newest-first feed rows, bounded to the strip height. */
 export function timelineRows(
   events: readonly NormalizedEvent[],

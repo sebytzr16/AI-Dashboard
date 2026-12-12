@@ -185,9 +185,9 @@ describe('landscape body row', () => {
   it('puts the timeline in the right-hand column beside the panels at tablet width', () => {
     const landscape = mediaBlock(1100);
     expect(landscape).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\) minmax\(280px, 340px\)/);
-    expect(landscape).toMatch(/grid-template-rows:\s*auto minmax\(0, 1fr\)/);
-    // KPI row spans both columns; panels sit left of the timeline in the body row.
-    expect(landscape).toMatch(/grid-template-areas:\s*"stats stats"\s*"panels timeline"/);
+    expect(landscape).toMatch(/grid-template-rows:\s*auto auto minmax\(0, 1fr\) auto/);
+    // KPI and projects rows span both columns; panels sit left of the timeline.
+    expect(landscape).toMatch(/grid-template-areas:\s*"stats stats"\s*"projects projects"\s*"panels timeline"/);
   });
 
   it('assigns panels and the timeline to those body-row areas', () => {
@@ -199,7 +199,7 @@ describe('landscape body row', () => {
   });
 
   it('keeps the portrait default stacking the strip under the panels', () => {
-    expect(overviewCss).toMatch(/\.page\.overview-fit \{[^}]*grid-template-areas:\s*"stats"\s*"panels"\s*"timeline"/);
+    expect(overviewCss).toMatch(/\.page\.overview-fit \{[^}]*grid-template-areas:\s*"stats"\s*"projects"\s*"panels"\s*"timeline"/);
   });
 });
 
