@@ -20,8 +20,8 @@ import {
 import type { AgentEventsPanelProps } from './parts';
 import { AgentTrend } from './AgentTrend';
 import {
-  agentMaskIndex, bottleneckFromTimes, countStages, currentTaskFor, gitView, inProjectScope,
-  lastTenMinutes, maskTaskTitle, maskedAgentName, pickBusiestAgent, relationshipTree, reviewerIds,
+  agentMaskIndex, bottleneckFromTimes, countStages, currentTaskFor, displayTaskTitle, gitView, inProjectScope,
+  lastTenMinutes, maskedAgentName, pickBusiestAgent, relationshipTree, reviewerIds,
   selectBlockedTaskTimes, seriesDelta, totalChange, workflowTotals,
 } from './helpers';
 import type { StageKey } from './helpers';
@@ -74,7 +74,7 @@ export function Workflow() {
     [tasksAll, globalProjectId],
   );
 
-  const counts = useMemo(() => countStages(tasks), [tasks]);
+  const counts = useMemo(() => countStages(tasks, agents), [tasks, agents]);
   const maskIndex = useMemo(() => agentMaskIndex(agentsAll), [agentsAll]);
   const totals = useMemo(
     () => workflowTotals({ rollups, workSession }, agents, globalProjectId),
@@ -116,7 +116,9 @@ export function Workflow() {
   const context = contextFromRollup(selectedRollup);
 
   const currentTask = selectedAgent ? currentTaskFor(selectedAgent, tasks) : undefined;
-  const currentTaskTitle = currentTask ? maskTaskTitle(currentTask.title, privacyMode) : null;
+  const currentTaskTitle = currentTask
+    ? displayTaskTitle(currentTask.title, privacyMode, selectedAgent?.name ?? null)
+    : null;
 
   const worktree = selectedAgent?.worktreeId
     ? worktrees.find((candidate) => candidate.id === selectedAgent.worktreeId)

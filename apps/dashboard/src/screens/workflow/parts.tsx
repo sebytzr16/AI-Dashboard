@@ -13,8 +13,8 @@ import {
 } from '../../components/ui';
 import type { NormalizedEvent } from '@aidash/contracts';
 import {
-  EVENT_CATEGORIES, EVENT_TAG_TONE, PIPELINE_STAGES, STAGE_LABEL, TASK_STATUS_LABEL, TASK_STATUS_TONE,
-  eventRows, maskTaskTitle, maskedAgentName, tasksInStage,
+  EVENT_CATEGORIES, EVENT_TAG_TONE, PIPELINE_STAGES, STAGE_LABEL, STAGE_TONE,
+  displayTaskTitle, eventRows, maskedAgentName, stageOfTask, tasksInStage,
 } from './helpers';
 import type {
   EventRow, GitView, RelationshipNode, StageCounts, StageKey,
@@ -121,7 +121,7 @@ export function WorkflowProgress({ counts, selected, onSelect, pill }: WorkflowP
       </div>
       <p className="xs muted wf-stage-help">
         {selected === null
-          ? 'Only explicit or credibly derived task statuses are counted. Tap a stage to filter the task list.'
+          ? 'Failed, unknown and unassigned tasks are counted separately. Tap a stage to filter the task list.'
           : `Showing ${STAGE_LABEL[selected]} tasks. Tap the stage again to clear the filter.`}
       </p>
     </Panel>
@@ -170,7 +170,8 @@ function WorkflowTaskRows({
           : null;
         const age = formatRelativeAge(task.startedAt ?? task.assignedAt ?? null);
         const selectable = Boolean(task.ownerAgentId);
-        const taskTitle = maskTaskTitle(task.title, privacyMode);
+        const taskTitle = displayTaskTitle(task.title, privacyMode, owner ? owner.agent.name : null);
+        const taskStage = stageOfTask(task, agents);
         return (
           <button
             key={task.id}
@@ -188,7 +189,7 @@ function WorkflowTaskRows({
             <span className="wf-task-worktree">
               {worktreeLabel ? <Tag title={worktreeLabel}>{worktreeLabel}</Tag> : <span className="faint">—</span>}
             </span>
-            <span className="wf-task-status"><Tag tone={TASK_STATUS_TONE[task.status]}>{TASK_STATUS_LABEL[task.status]}</Tag></span>
+            <span className="wf-task-status"><Tag tone={STAGE_TONE[taskStage]}>{STAGE_LABEL[taskStage]}</Tag></span>
             <span className="wf-task-age tabular">{age ?? '—'}</span>
           </button>
         );
@@ -200,7 +201,7 @@ function WorkflowTaskRows({
 export function WorkflowTaskList({
   tasks, agents, worktrees, privacyMode, maskIndex, selectedAgentId, stage, onSelectAgent, onClearStage,
 }: WorkflowTaskListProps) {
-  const visible = useMemo(() => tasksInStage(tasks, stage), [tasks, stage]);
+  const visible = useMemo(() => tasksInStage(tasks, stage, agents), [tasks, stage, agents]);
 
   return (
     <Panel
