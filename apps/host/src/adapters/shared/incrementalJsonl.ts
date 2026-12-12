@@ -10,7 +10,10 @@ import type { PathGuard } from './pathGuard.js';
  */
 
 export const DEFAULT_READ_CHUNK_BYTES = 256 * 1024;
+/** Budget for an unterminated line while waiting for its newline. */
 export const MAX_PARTIAL_LINE_BYTES = 1024 * 1024;
+/** Hard cap for a complete record; a complete line larger than this is skipped. */
+export const MAX_LINE_BYTES = 1024 * 1024;
 
 export interface JsonlRecord {
   value: unknown;
@@ -23,6 +26,8 @@ export interface JsonlPollResult {
   bytesRead: number;
   /** Cumulative count of lines that were not valid JSON. */
   malformedLines: number;
+  /** Cumulative count of lines skipped for exceeding the complete-line cap. */
+  oversizeLines: number;
   /** Cumulative count of blank lines (not treated as malformed). */
   blankLines: number;
   /** The same file shrank below the previous offset; the reader restarted at 0. */
@@ -54,6 +59,7 @@ export class IncrementalJsonlTailer {
   private identity: FileIdentity | null = null;
   private lineNumber = 0;
   private malformed = 0;
+  private oversize = 0;
   private blank = 0;
   private seeded = false;
 
@@ -62,6 +68,7 @@ export class IncrementalJsonlTailer {
     private readonly guard: PathGuard,
     private readonly chunkBytes = DEFAULT_READ_CHUNK_BYTES,
     private readonly maxPartialBytes = MAX_PARTIAL_LINE_BYTES,
+    private readonly maxLineBytes = MAX_LINE_BYTES,
   ) {
     if (chunkBytes <= 0) throw new Error('chunkBytes must be positive');
   }
@@ -70,8 +77,13 @@ export class IncrementalJsonlTailer {
     return this.offset;
   }
 
-  get counters(): { malformedLines: number; blankLines: number; lineNumber: number; partialBytes: number } {
-    return { malformedLines: this.malformed, blankLines: this.blank, lineNumber: this.lineNumber, partialBytes: this.partial.length };
+  get counters(): {
+    malformedLines: number; oversizeLines: number; blankLines: number; lineNumber: number; partialBytes: number;
+  } {
+    return {
+      malformedLines: this.malformed, oversizeLines: this.oversize, blankLines: this.blank,
+      lineNumber: this.lineNumber, partialBytes: this.partial.length,
+    };
   }
 
   /** Establishes a fresh checkpoint. `startAtEnd` seeds to the current EOF (T13). */
@@ -82,6 +94,7 @@ export class IncrementalJsonlTailer {
     this.partial = Buffer.alloc(0);
     this.lineNumber = 0;
     this.malformed = 0;
+    this.oversize = 0;
     this.blank = 0;
     this.seeded = true;
   }
@@ -93,6 +106,7 @@ export class IncrementalJsonlTailer {
     this.partial = Buffer.alloc(0);
     this.lineNumber = 0;
     this.malformed = 0;
+    this.oversize = 0;
     this.blank = 0;
     this.seeded = false;
   }
@@ -145,6 +159,7 @@ export class IncrementalJsonlTailer {
       records,
       bytesRead,
       malformedLines: this.malformed,
+      oversizeLines: this.oversize,
       blankLines: this.blank,
       truncated,
       rotated,
@@ -172,8 +187,8 @@ export class IncrementalJsonlTailer {
       return;
     }
     if (remainder.length > this.maxPartialBytes) {
-      // Bound memory: an unwritten line larger than the cap is dropped and counted.
-      this.malformed++;
+      // Bound memory: an unterminated line larger than the buffer budget is dropped.
+      this.oversize++;
       this.partial = Buffer.alloc(0);
       return;
     }
@@ -182,6 +197,12 @@ export class IncrementalJsonlTailer {
 
   private acceptLine(raw: Buffer, records: JsonlRecord[]): void {
     this.lineNumber++;
+    if (raw.length > this.maxLineBytes) {
+      // A complete record larger than the line cap is skipped so it can never
+      // bypass the bounded line budget. The partial-buffer budget is separate.
+      this.oversize++;
+      return;
+    }
     const text = raw.toString('utf8').replace(/\r$/, '').trim();
     if (text.length === 0) {
       this.blank++;

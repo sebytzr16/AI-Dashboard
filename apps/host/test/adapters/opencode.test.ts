@@ -530,6 +530,97 @@ describe('OpenCode readonly adapter', () => {
     controller.abort();
   });
 
+  it('skips invalid, truncated and oversized message data without crashing', async () => {
+    const { db, path } = createV2Database(fixtureDirectory());
+    const now = Date.now();
+    insertSession(db, { id: 'bad-data', time: now });
+    const insert = db.prepare(
+      'INSERT INTO session_message (id, session_id, type, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    insert.run('msg-invalid', 'bad-data', 'assistant', now - 4000, now - 3000, '{ this is not json');
+    insert.run('msg-truncated', 'bad-data', 'assistant', now - 4000, now - 2000, '{"tokens":{"input":7');
+    // The oversized cell mirrors a valid assistant message, so it would emit usage and
+    // completion events if the reader parsed it; only the size cap can suppress it.
+    insert.run('msg-huge', 'bad-data', 'assistant', now - 4000, now - 1000,
+      JSON.stringify({
+        time: { created: now - 4000, completed: now - 1000 },
+        tokens: { input: 999, output: 999 },
+        finish: 'stop',
+        content: [{ type: 'text', text: 'x'.repeat(4_000_001) }],
+      }));
+    insertAssistantMessage(db, { id: 'msg-valid', sessionId: 'bad-data', time: now });
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+    await adapter.connect(connection(controller.signal, now - 600_000));
+    const events: AdapterEvent[] = [];
+    await adapter.subscribe((event) => events.push(event));
+
+    await waitFor(() => events.some((event) => event.type === 'metric.usage' && event.payload.inputTokens === 120));
+    const completed = events.filter((event) => event.type === 'response.completed');
+    expect(completed.map((event) => event.payload.messageId)).toContain('msg-valid');
+    expect(completed.map((event) => event.payload.messageId)).not.toContain('msg-invalid');
+    expect(completed.map((event) => event.payload.messageId)).not.toContain('msg-truncated');
+    expect(completed.map((event) => event.payload.messageId)).not.toContain('msg-huge');
+    // The oversized assistant row is dropped as unknown, while the valid twin is kept.
+    const usage = events.filter((event) => event.type === 'metric.usage');
+    expect(usage.some((event) => event.payload.inputTokens === 120)).toBe(true);
+    expect(usage.some((event) => event.payload.inputTokens === 999)).toBe(false);
+    controller.abort();
+  });
+
+  it('treats an empty database file as unreadable and re-detects a replaced file', async () => {
+    const directory = fixtureDirectory();
+    const path = join(directory, 'opencode.db');
+    writeFileSync(path, '');
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+
+    expect(await adapter.detect(controller.signal)).toMatchObject({ detected: false });
+    await adapter.connect(connection(controller.signal, Date.now() - 60_000));
+    expect(adapter.getHealth()).toMatchObject({ status: 'degraded', reason: 'OpenCode database unreadable' });
+    expect(await adapter.listSessions()).toEqual([]);
+    expect(await adapter.subscribe(() => undefined)).toBeTypeOf('function');
+
+    // Replace the file in place with a readable database seeded with a session.
+    const now = Date.now();
+    const { db } = createV2Database(directory);
+    insertSession(db, { id: 'replacement-session', time: now });
+    expect(await adapter.detect(controller.signal)).toMatchObject({ detected: true });
+
+    // Reconnecting must open the replacement file, not serve a cached empty reader.
+    await adapter.disconnect();
+    await adapter.connect(connection(controller.signal, now - 60_000));
+    const sessions = await adapter.listSessions();
+    expect(sessions.map((session) => session.sourceSessionId)).toContain('replacement-session');
+    controller.abort();
+  });
+
+  it('truncates a unicode display name without splitting a surrogate pair', async () => {
+    const { db, path } = createV2Database(fixtureDirectory());
+    const now = Date.now();
+    // The 60-code-unit name limit lands on the emoji's two surrogate halves.
+    insertSession(db, { id: 'unicode-session', time: now, title: `${'a'.repeat(47)}🚀${'b'.repeat(20)}` });
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+    const events: AdapterEvent[] = [];
+    await adapter.connect(connection(controller.signal, now - 60_000, true));
+    await adapter.subscribe((event) => events.push(event));
+    await waitFor(() => events.some((event) => event.type === 'agent.started'));
+
+    const name = events.find((event) => event.type === 'agent.started')?.payload.name;
+    expect(typeof name).toBe('string');
+    expect(name).toContain('🚀');
+    expect(name?.endsWith('…')).toBe(true);
+    // A lone high/low surrogate is not valid UTF-16 text.
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(name ?? '')).toBe(false);
+    controller.abort();
+  });
+
   it('backfills only after the WorkSession boundary and honours the limit', async () => {
     const directory = fixtureDirectory();
     const { db, path } = createV2Database(directory);
