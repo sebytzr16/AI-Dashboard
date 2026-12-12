@@ -3,21 +3,21 @@ import type { ReactNode } from 'react';
 import {
   Bot, ChevronRight, Circle, GitBranch, MessageSquare, Radio,
 } from 'lucide-react';
-import type { AgentInstance, Measured, Task, Worktree } from '@aidash/contracts';
+import type { AgentInstance, Measured, NormalizedEvent, Task, TaskReview, Worktree } from '@aidash/contracts';
 import type { ContextUsage } from '../../store/selectors';
 import type { ConnectionPill } from '../../store/selectors';
 import { maskWorktreeLabel } from '../../store/privacy';
 import {
   ContextMeter, EmptyState, MeasuredValue, Panel, QualityBadge, StatTile, StatusChip, Tag,
-  collapseRows, formatCompact, formatNumber, formatRelativeAge, usePanelCollapsed,
+  collapseRows, formatClock, formatCompact, formatNumber, formatRelativeAge, usePanelCollapsed,
 } from '../../components/ui';
-import type { NormalizedEvent } from '@aidash/contracts';
 import {
   EVENT_CATEGORIES, EVENT_TAG_TONE, PIPELINE_STAGES, STAGE_LABEL, TASK_STATUS_LABEL, TASK_STATUS_TONE,
-  eventRows, maskTaskTitle, maskedAgentName, tasksInStage,
+  eventRows, maskTaskTitle, maskedAgentName, taskAgentIndex, taskAttemptChain, tasksInStage,
 } from './helpers';
 import type {
-  EventRow, GitView, RelationshipNode, StageCounts, StageKey,
+  EventRow, GitView, ObservedTaskProgress, RelationshipNode, StageCounts, StageKey, TaskAttemptOutcome,
+  TaskChainStep,
 } from './helpers';
 import { CATEGORY_LABEL } from '../overview/helpers';
 import type { TimelineCategory } from '../overview/helpers';
@@ -81,6 +81,45 @@ export interface WorkflowProgressProps {
   selected: StageKey | null;
   onSelect: (stage: StageKey | null) => void;
   pill: ConnectionPill;
+  evidence?: ObservedTaskProgress;
+}
+
+function EvidenceProgress({ progress }: { progress: ObservedTaskProgress }) {
+  if (progress.percent === null) {
+    return (
+      <div className="wf-evidence" data-empty="true">
+        <div className="wf-evidence-head">
+          <span className="metric-label">Observed progress</span>
+          <span className="wf-evidence-value">No evidence yet</span>
+        </div>
+        <p className="xs muted">
+          {progress.total === 0
+            ? 'No tasks reported in this WorkSession.'
+            : 'No completed tasks reported yet.'}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="wf-evidence">
+      <div className="wf-evidence-head">
+        <span className="metric-label">Observed progress</span>
+        <span className="wf-evidence-value">{progress.percent}%</span>
+      </div>
+      <div
+        className="wf-evidence-bar"
+        role="progressbar"
+        aria-label="Observed task progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress.percent}
+        aria-valuetext={`${progress.completed} of ${progress.total} tasks completed`}
+      >
+        <span className="wf-evidence-fill" style={{ width: `${progress.percent}%` }} />
+      </div>
+      <p className="xs muted">{progress.completed} of {progress.total} tasks completed</p>
+    </div>
+  );
 }
 
 function ConnectionBadge({ pill }: { pill: ConnectionPill }) {
@@ -93,7 +132,7 @@ function ConnectionBadge({ pill }: { pill: ConnectionPill }) {
   );
 }
 
-export function WorkflowProgress({ counts, selected, onSelect, pill }: WorkflowProgressProps) {
+export function WorkflowProgress({ counts, selected, onSelect, pill, evidence }: WorkflowProgressProps) {
   return (
     <Panel
       className="wf-progress"
@@ -101,6 +140,7 @@ export function WorkflowProgress({ counts, selected, onSelect, pill }: WorkflowP
       subtitle="Task pipeline across all agents"
       badge={<ConnectionBadge pill={pill} />}
     >
+      {evidence ? <EvidenceProgress progress={evidence} /> : null}
       <div className="wf-stages" role="group" aria-label="Task pipeline stages">
         {PIPELINE_STAGES.map((stage) => (
           <button
@@ -125,6 +165,69 @@ export function WorkflowProgress({ counts, selected, onSelect, pill }: WorkflowP
           : `Showing ${STAGE_LABEL[selected]} tasks. Tap the stage again to clear the filter.`}
       </p>
     </Panel>
+  );
+}
+
+const ATTEMPT_OUTCOME_LABEL: Readonly<Record<TaskAttemptOutcome, string>> = {
+  queued: 'Queued',
+  active: 'In progress',
+  reviewing: 'In review',
+  blocked: 'Blocked',
+  completed: 'Completed',
+  failed: 'Failed review',
+  passed: 'Review passed',
+  unknown: 'Unknown',
+};
+
+const REVIEW_STATUS_LABEL: Readonly<Record<TaskReview['status'], string>> = {
+  requested: 'Review requested',
+  passed: 'Review passed',
+  rejected: 'Review rejected',
+};
+
+export interface TaskAttemptChainProps {
+  steps: readonly TaskChainStep[];
+  agents: readonly AgentInstance[];
+  maskIndex: ReadonlyMap<string, number>;
+  privacyMode: boolean;
+}
+
+/** Ordered attempt/review evidence; links without an observed session stay "not reported". */
+export function TaskAttemptChain({ steps, agents, maskIndex, privacyMode }: TaskAttemptChainProps) {
+  const byId = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
+  if (steps.length === 0) return null;
+
+  return (
+    <ol className="wf-chain" aria-label="Attempt and review chain">
+      {steps.map((step) => {
+        const linked = step.agentId ? byId.get(step.agentId) : undefined;
+        const agentName = linked
+          ? maskedAgentName(linked, maskIndex, privacyMode)
+          : step.kind === 'review' ? 'Reviewer not reported' : 'Agent not reported';
+        const label = step.kind === 'attempt'
+          ? `Attempt ${step.attempt ?? 1}`
+          : REVIEW_STATUS_LABEL[step.review ?? 'requested'];
+        return (
+          <li className="wf-chain-step" key={step.id} data-kind={step.kind}>
+            <span className="wf-chain-step-label">{label}</span>
+            {step.kind === 'attempt' && step.outcome ? (
+              <span className="wf-chain-outcome" data-outcome={step.outcome}>
+                {ATTEMPT_OUTCOME_LABEL[step.outcome]}
+              </span>
+            ) : null}
+            {step.kind === 'review' ? (
+              <span className="wf-chain-outcome" data-review={step.review}>
+                {step.review === 'rejected' ? 'Changes requested' : step.review === 'passed' ? 'Approved' : 'Waiting'}
+              </span>
+            ) : null}
+            <span className="wf-chain-agent truncate" title={linked ? agentName : undefined}>{agentName}</span>
+            {step.timestamp ? (
+              <time className="wf-chain-time" dateTime={step.timestamp}>{formatClock(step.timestamp)}</time>
+            ) : null}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -155,9 +258,13 @@ function WorkflowTaskRows({
   tasks, agents, worktrees, privacyMode, maskIndex, selectedAgentId, onSelectAgent,
 }: WorkflowTaskRowsProps) {
   const collapsed = usePanelCollapsed();
-  const { visible } = collapseRows([...tasks], collapsed);
+  const visible = useMemo(() => collapseRows([...tasks], collapsed).visible, [tasks, collapsed]);
   const agentIndex = new Map(agents.map((agent, index) => [agent.id, { agent, index }]));
   const worktreeIndex = new Map(worktrees.map((worktree, index) => [worktree.id, index]));
+  const chains = useMemo(() => {
+    const index = taskAgentIndex(agents);
+    return new Map(visible.map((task) => [task.id, taskAttemptChain(task, agents, index)]));
+  }, [visible, agents]);
 
   return (
     <div className="wf-task-list">
@@ -171,26 +278,45 @@ function WorkflowTaskRows({
         const age = formatRelativeAge(task.startedAt ?? task.assignedAt ?? null);
         const selectable = Boolean(task.ownerAgentId);
         const taskTitle = maskTaskTitle(task.title, privacyMode);
+        const chain = chains.get(task.id) ?? [];
+        const attempts = chain.filter((step) => step.kind === 'attempt').length;
+        const reviews = chain.length - attempts;
         return (
-          <button
-            key={task.id}
-            type="button"
-            className="wf-task"
-            aria-pressed={Boolean(task.ownerAgentId && task.ownerAgentId === selectedAgentId)}
-            onClick={() => {
-              if (task.ownerAgentId) onSelectAgent(task.ownerAgentId);
-            }}
-            disabled={!selectable}
-            title={selectable ? `Select ${name}` : 'No owner agent reported'}
-          >
-            <span className="wf-task-title truncate" title={taskTitle}>{taskTitle}</span>
-            <span className="wf-task-agent truncate" title={name}>{name}</span>
-            <span className="wf-task-worktree">
-              {worktreeLabel ? <Tag title={worktreeLabel}>{worktreeLabel}</Tag> : <span className="faint">—</span>}
-            </span>
-            <span className="wf-task-status"><Tag tone={TASK_STATUS_TONE[task.status]}>{TASK_STATUS_LABEL[task.status]}</Tag></span>
-            <span className="wf-task-age tabular">{age ?? '—'}</span>
-          </button>
+          <div className="wf-task-row" key={task.id}>
+            <button
+              type="button"
+              className="wf-task"
+              aria-pressed={Boolean(task.ownerAgentId && task.ownerAgentId === selectedAgentId)}
+              onClick={() => {
+                if (task.ownerAgentId) onSelectAgent(task.ownerAgentId);
+              }}
+              disabled={!selectable}
+              title={selectable ? `Select ${name}` : 'No owner agent reported'}
+            >
+              <span className="wf-task-title truncate" title={taskTitle}>{taskTitle}</span>
+              <span className="wf-task-agent truncate" title={name}>{name}</span>
+              <span className="wf-task-worktree">
+                {worktreeLabel ? <Tag title={worktreeLabel}>{worktreeLabel}</Tag> : <span className="faint">—</span>}
+              </span>
+              <span className="wf-task-status"><Tag tone={TASK_STATUS_TONE[task.status]}>{TASK_STATUS_LABEL[task.status]}</Tag></span>
+              <span className="wf-task-age tabular">{age ?? '—'}</span>
+            </button>
+            <details className="wf-chain-details">
+              <summary className="wf-chain-summary">
+                <ChevronRight className="wf-chain-chevron" size={13} aria-hidden="true" />
+                <span>Attempt chain</span>
+                <span className="faint">
+                  {attempts} attempt{attempts === 1 ? '' : 's'} · {reviews} review{reviews === 1 ? '' : 's'}
+                </span>
+              </summary>
+              <TaskAttemptChain
+                steps={chain}
+                agents={agents}
+                maskIndex={maskIndex}
+                privacyMode={privacyMode}
+              />
+            </details>
+          </div>
         );
       })}
     </div>

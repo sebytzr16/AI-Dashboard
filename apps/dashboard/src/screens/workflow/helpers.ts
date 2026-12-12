@@ -1,5 +1,5 @@
 import type {
-  AgentInstance, DashboardSnapshot, Measured, MetricRollup, NormalizedEvent, Quality, Task, Worktree,
+  AgentInstance, DashboardSnapshot, Measured, MetricRollup, NormalizedEvent, Quality, Task, TaskReview, Worktree,
 } from '@aidash/contracts';
 import { CHART_WINDOW_MS } from '../../store/metrics';
 import type { MetricPoint } from '../../store/metrics';
@@ -153,6 +153,195 @@ export function countStages(tasks: readonly Task[]): StageCounts {
 export function tasksInStage(tasks: readonly Task[], stage: StageKey | null): Task[] {
   if (stage === null) return [...tasks];
   return tasks.filter((task) => stageOf(task.status) === stage);
+}
+
+export interface ObservedTaskProgress {
+  completed: number;
+  total: number;
+  /** null only when no tasks were observed, so the UI says "No evidence yet" instead of a placeholder. */
+  percent: number | null;
+}
+
+/**
+ * Evidence-only progress: explicit completed tasks over the tasks actually observed
+ * in this WorkSession. Nothing is estimated; observed tasks with no completions are a
+ * real 0 %, and only an empty task set reports no percentage.
+ */
+export function observedTaskProgress(tasks: readonly Task[]): ObservedTaskProgress {
+  const total = tasks.length;
+  let completed = 0;
+  for (const task of tasks) {
+    if (task.status === 'completed') completed += 1;
+  }
+  const percent = total === 0
+    ? null
+    : Math.round((completed / total) * 1000) / 10;
+  return { completed, total, percent };
+}
+
+export type TaskAttemptOutcome =
+  | 'queued' | 'active' | 'reviewing' | 'blocked' | 'completed' | 'failed' | 'passed' | 'unknown';
+
+export interface TaskChainStep {
+  id: string;
+  kind: 'attempt' | 'review';
+  /** 1-based attempt number, present on attempt steps. */
+  attempt?: number;
+  /** Review verdict, present on review steps. */
+  review?: TaskReview['status'];
+  /** Agent id only when that session is actually present in the snapshot. */
+  agentId: string | null;
+  timestamp: string | null;
+  /** Attempt outcome from reported status or an explicit review verdict. */
+  outcome?: TaskAttemptOutcome;
+}
+
+const ATTEMPT_OUTCOME: Readonly<Record<Task['status'], TaskAttemptOutcome>> = {
+  queued: 'queued',
+  active: 'active',
+  reviewing: 'reviewing',
+  blocked: 'blocked',
+  completed: 'completed',
+  failed: 'failed',
+  unknown: 'unknown',
+};
+
+function parseTime(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Host appends reviews chronologically; re-sort only when timestamps are comparable. */
+function chronologicalReviews(task: Task): TaskReview[] {
+  return (task.reviews ?? [])
+    .map((review, index) => ({ review, index }))
+    .sort((left, right) => {
+      const leftTime = Date.parse(left.review.timestamp);
+      const rightTime = Date.parse(right.review.timestamp);
+      if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && leftTime !== rightTime) {
+        return leftTime - rightTime;
+      }
+      return left.index - right.index;
+    })
+    .map((entry) => entry.review);
+}
+
+export interface TaskAgentIndex {
+  /** Every agent id present in the snapshot. */
+  observed: ReadonlySet<string>;
+  /** Observed agent ids linked to a task via `agent.taskId`, in snapshot order. */
+  linkedByTask: ReadonlyMap<string, readonly string[]>;
+  /** Parsed last-observed time per agent, for placing a session inside an attempt window. */
+  observedAt: ReadonlyMap<string, number>;
+}
+
+/** One pass over agents so a snapshot tick does not rescan them once per task. */
+export function taskAgentIndex(agents: readonly AgentInstance[]): TaskAgentIndex {
+  const observed = new Set<string>();
+  const linkedByTask = new Map<string, string[]>();
+  const observedAt = new Map<string, number>();
+  for (const agent of agents) {
+    observed.add(agent.id);
+    const at = parseTime(agent.lastObservedAt);
+    if (at !== null) observedAt.set(agent.id, at);
+    if (!agent.taskId) continue;
+    const list = linkedByTask.get(agent.taskId);
+    if (list) list.push(agent.id);
+    else linkedByTask.set(agent.taskId, [agent.id]);
+  }
+  return { observed, linkedByTask, observedAt };
+}
+
+/**
+ * Attempt/review chain from existing snapshot links only: the task owner, agents
+ * whose `taskId` points at this task, and review authors. A rejection starts the
+ * next attempt; without a rejection there is exactly one attempt.
+ *
+ * Attempt 1 is the assignment, so it carries the reported owner (or the sole observed
+ * session linked to the task). Later attempts have no per-attempt link, so a distinct
+ * linked session is attached only when its last observation falls inside that attempt's
+ * window (after the rejection that started it, before the next rejection). Links to
+ * sessions that are not in the snapshot, or that cannot be placed by time, stay unknown
+ * instead of being materialised.
+ */
+export function taskAttemptChain(
+  task: Task,
+  agents: readonly AgentInstance[],
+  index?: TaskAgentIndex,
+): TaskChainStep[] {
+  const resolved = index ?? taskAgentIndex(agents);
+  const observed = resolved.observed;
+  const linked = resolved.linkedByTask.get(task.id) ?? [];
+  const owner = task.ownerAgentId && observed.has(task.ownerAgentId) ? task.ownerAgentId : null;
+  const firstAgent = owner ?? (linked.length === 1 ? linked[0] ?? null : null);
+  const distinct = linked.filter((id) => id !== firstAgent);
+
+  const steps: TaskChainStep[] = [];
+  // Zero-based attempt starts: attempt 1 is the assignment, later attempts start at the
+  // rejection that created them. Used to place linked sessions by time, never by order.
+  const attemptStarts: (number | null)[] = [parseTime(task.startedAt ?? task.assignedAt)];
+  let attemptNo = 1;
+  let current: TaskChainStep = {
+    id: `attempt:${attemptNo}`,
+    kind: 'attempt',
+    attempt: attemptNo,
+    agentId: firstAgent,
+    timestamp: task.startedAt ?? task.assignedAt ?? null,
+  };
+  steps.push(current);
+
+  chronologicalReviews(task).forEach((review, index) => {
+    steps.push({
+      id: `review:${index}`,
+      kind: 'review',
+      review: review.status,
+      agentId: review.reviewerAgentId && observed.has(review.reviewerAgentId) ? review.reviewerAgentId : null,
+      timestamp: review.timestamp,
+    });
+    if (review.status === 'rejected') {
+      current.outcome = 'failed';
+      attemptNo += 1;
+      attemptStarts.push(parseTime(review.timestamp));
+      current = {
+        id: `attempt:${attemptNo}`,
+        kind: 'attempt',
+        attempt: attemptNo,
+        agentId: null,
+        timestamp: null,
+      };
+      steps.push(current);
+    } else if (review.status === 'passed' && current.outcome !== 'failed') {
+      current.outcome = 'passed';
+    }
+  });
+
+  // A reported status always wins over a review verdict; the review step keeps its own
+  // verdict, so conflicting evidence stays visible instead of being dropped.
+  if (task.status !== 'unknown') current.outcome = ATTEMPT_OUTCOME[task.status];
+  else if (current.outcome === undefined) current.outcome = 'unknown';
+
+  // Distinct linked sessions can only be attributed by timing: place each one in the
+  // attempt whose window contains its last observation. An attempt window opens at its
+  // rejection and closes at the next rejection; the last attempt has no upper bound.
+  const candidates = distinct
+    .map((id) => ({ id, at: resolved.observedAt.get(id) }))
+    .filter((entry): entry is { id: string; at: number } => entry.at !== undefined)
+    .sort((left, right) => left.at - right.at);
+  for (const step of steps) {
+    if (step.kind !== 'attempt' || (step.attempt ?? 0) <= 1) continue;
+    const start = attemptStarts[(step.attempt ?? 1) - 1] ?? null;
+    if (start === null) {
+      step.agentId = null;
+      continue;
+    }
+    const end = attemptStarts[step.attempt ?? 1] ?? null;
+    const inWindow = candidates.filter(
+      (entry) => entry.at > start && (end === null || entry.at < end),
+    );
+    step.agentId = inWindow.length === 1 ? inWindow[0]!.id : null;
+  }
+  return steps;
 }
 
 /** Busiest working agent; falls back to the most recently observed agent. */
