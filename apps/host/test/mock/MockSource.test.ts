@@ -28,18 +28,21 @@ class StallClock extends ManualClock {
 }
 
 describe('scenario selection', () => {
-  it('exposes the four scenarios and resolves config, environment and aliases', () => {
-    expect(listScenarios()).toEqual(['solo', 'founder', 'swarm20', 'unsupported']);
+  it('exposes the demo scenarios and resolves config, environment and aliases', () => {
+    expect(listScenarios()).toEqual(['solo', 'founder', 'swarm20', 'incident', 'swarm50', 'unsupported']);
     expect(DEFAULT_SCENARIO).toBe('founder');
     expect(resolveScenario(undefined)).toBe('founder');
     expect(resolveScenario(' Founder ')).toBe('founder');
     expect(resolveScenario('swarm20')).toBe('swarm20');
+    expect(resolveScenario('incident')).toBe('incident');
+    expect(resolveScenario('SWARM50')).toBe('swarm50');
     expect(resolveScenario('unsupported-telemetry')).toBe('unsupported');
     expect(resolveScenario('unknown-value')).toBe('founder');
     expect(SCENARIO_ENV_VAR).toBe('AIDASH_SCENARIO');
 
     const clock = new ManualClock();
     expect(new MockSource(undefined, { env: { AIDASH_SCENARIO: 'solo' }, clock }).scenario).toBe('solo');
+    expect(new MockSource(undefined, { env: { AIDASH_SCENARIO: 'incident' }, clock }).scenario).toBe('incident');
     expect(new MockSource(undefined, { env: {}, clock }).scenario).toBe('founder');
     expect(new MockSource('founder', { env: { AIDASH_SCENARIO: 'solo' }, clock }).scenario).toBe('founder');
   });
@@ -211,6 +214,142 @@ describe('swarm scenario', () => {
   });
 });
 
+describe('incident scenario', () => {
+  it('starts one lead and fifteen Luna subagents with real parent links', async () => {
+    const harness = await startScenario('incident', { seed: 21 });
+    harness.clock.advance(10_000);
+    const started = harness.events.filter(isStarted);
+    expect(started).toHaveLength(16);
+
+    const lead = started.find((event) => event.source.sourceSessionId === 'luna-lead');
+    expect(lead).toBeTruthy();
+    expect(lead?.parentAgentId).toBeUndefined();
+    const children = started.filter((event) =>
+      event.source.sourceSessionId !== 'luna-lead' && event.source.sourceSessionId?.startsWith('luna-'));
+    expect(children).toHaveLength(15);
+    expect(new Set(children.map((event) => event.source.sourceSessionId)).size).toBe(15);
+    for (const child of children) {
+      expect(child.parentAgentId).toBe(lead?.agentId);
+      expect(child.payload.role).toBe('Luna subagent');
+      expect(child.source.integrationId).toBe('demo-codex');
+      expect(child.projectId).toBe('demo:incident:project:luna-incident');
+    }
+    await harness.stop();
+  });
+
+  it('settles finishing, failing and awaiting-tool children within seconds and keeps quiet gaps', async () => {
+    const harness = await startScenario('incident', { seed: 21 });
+    // Every unsettled child advances on each tick, so the terminal states must land
+    // within a handful of ticks; a 25s horizon is well inside a few worst-case ticks.
+    harness.clock.advance(25_000);
+
+    const lastStatus = new Map<string, string>();
+    for (const event of harness.events) {
+      if ((event.type === 'agent.started' || event.type === 'agent.status') && event.agentId) {
+        lastStatus.set(event.agentId, event.payload.status);
+      }
+    }
+    const statusOf = (key: string) => lastStatus.get(`demo:incident:agent:${key}`);
+    const countStatus = (status: string) => [...lastStatus.values()].filter((value) => value === status).length;
+    expect(lastStatus.size).toBe(16);
+    expect(statusOf('luna-12')).toBe('failed');
+    expect(statusOf('luna-13')).toBe('awaiting_tool');
+    expect(statusOf('luna-14')).toBe('completed');
+    expect(statusOf('luna-15')).toBe('completed');
+    expect(countStatus('completed')).toBe(2);
+    expect(countStatus('failed')).toBe(1);
+    expect(countStatus('awaiting_tool')).toBe(1);
+    // The lead plus the eleven workers that never settle.
+    expect(countStatus('active')).toBe(12);
+    expect(harness.events.some((event) => event.type === 'task.completed')).toBe(true);
+    expect(harness.events.some((event) => event.type === 'task.failed')).toBe(true);
+
+    // Activity alternates short busy ticks (0.7-1.3s) with long quiet gaps (5-9s);
+    // every tick emits events, so each observed gap must be one of those two delays.
+    const times = [...new Set(harness.events
+      .map((event) => Date.parse(event.sourceTimestamp ?? ''))
+      .filter((value) => Number.isFinite(value)))].sort((left, right) => left - right);
+    const gaps = times.slice(1).map((value, index) => value - (times[index] ?? value));
+    const quiet = gaps.filter((gap) => gap >= 5_000);
+    const busy = gaps.filter((gap) => gap < 2_000);
+    for (const gap of gaps) {
+      expect((gap >= 700 && gap <= 1_300) || (gap >= 5_000 && gap <= 9_000)).toBe(true);
+    }
+    expect(quiet.length).toBeGreaterThanOrEqual(2);
+    expect(busy.length).toBeGreaterThanOrEqual(2);
+    let transitions = 0;
+    for (let index = 1; index < gaps.length; index += 1) {
+      const previous = (gaps[index - 1] ?? 0) >= 5_000;
+      const current = (gaps[index] ?? 0) >= 5_000;
+      if (previous !== current) transitions += 1;
+    }
+    expect(transitions).toBeGreaterThanOrEqual(2);
+    await harness.stop();
+  });
+
+  it('leaves the unreported Luna subagent model unknown', async () => {
+    const harness = await startScenario('incident', { seed: 21 });
+    harness.clock.advance(2_000);
+    const started = harness.events.filter(isStarted);
+
+    const lead = started.find((event) => event.source.sourceSessionId === 'luna-lead');
+    expect(lead?.payload.model).toBe('gpt-6.2-sol');
+    expect(lead?.payload.provider).toBe('openai');
+
+    const children = started.filter((event) =>
+      event.source.sourceSessionId !== 'luna-lead' && event.source.sourceSessionId?.startsWith('luna-'));
+    expect(children).toHaveLength(15);
+    for (const child of children) {
+      expect(child.payload.model).toBeUndefined();
+      expect(child.payload.provider).toBeUndefined();
+      expect(child.payload.role).toBe('Luna subagent');
+    }
+    await harness.stop();
+  });
+
+  it('keeps the work stage on a failed task and carries the failure in the reason', async () => {
+    const harness = await startScenario('incident', { seed: 21 });
+    harness.clock.advance(120_000);
+    const failed = harness.events.filter((event): event is AdapterEvent<'task.failed'> =>
+      event.type === 'task.failed');
+    expect(failed.length).toBeGreaterThan(0);
+    for (const event of failed) {
+      expect(event.payload.stage).toBe('implementation');
+      expect(event.payload.reason).toBeTruthy();
+    }
+    await harness.stop();
+  });
+
+  it('is deterministic for a given seed', async () => {
+    const first = await startScenario('incident', { seed: 31 });
+    const second = await startScenario('incident', { seed: 31 });
+    first.clock.advance(20_000);
+    second.clock.advance(20_000);
+    expect(JSON.stringify(first.events)).toBe(JSON.stringify(second.events));
+    await first.stop();
+    await second.stop();
+  });
+});
+
+describe('swarm50 scenario', () => {
+  it('runs fifty independent agents across eight projects without a hierarchy', async () => {
+    const harness = await startScenario('swarm50', { seed: 9 });
+    harness.clock.advance(20_000);
+    const started = harness.events.filter(isStarted);
+    expect(started).toHaveLength(50);
+    expect(new Set(started.map((event) => event.projectId)).size).toBe(8);
+    for (const event of started) {
+      expect(event.parentAgentId).toBeUndefined();
+      expect(event.worktreeId).toBeUndefined();
+    }
+    const types = new Set(harness.events.map((event) => event.type));
+    expect(types.has('tool.started')).toBe(true);
+    expect(types.has('metric.usage')).toBe(true);
+    expect(types.has('task.assigned')).toBe(false);
+    await harness.stop();
+  });
+});
+
 describe('unsupported telemetry', () => {
   it('emits only status and tool activity without usage, context or timing', async () => {
     const harness = await startScenario('unsupported');
@@ -293,8 +432,10 @@ describe('metric hygiene', () => {
       const harness = await startScenario(scenario, { seed: 3 });
       harness.clock.advance(30_000);
       const perSecond = harness.events.length / 30;
+      const agents = harness.events.filter(isStarted).length;
       expect(perSecond).toBeGreaterThanOrEqual(4);
-      expect(perSecond).toBeLessThanOrEqual(45);
+      // Each agent reports one usage sample per second, so larger swarms scale the ceiling.
+      expect(perSecond).toBeLessThanOrEqual(Math.max(45, Math.ceil(agents * 2.5)));
       await harness.stop();
     }
   });

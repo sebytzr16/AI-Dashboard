@@ -46,6 +46,23 @@ const SWARM_PROJECTS: readonly DemoProjectSpec[] = [
   { key: 'delta', name: 'Demo Delta' },
 ];
 
+const SWARM50_PROJECTS: readonly DemoProjectSpec[] = [
+  ...SWARM_PROJECTS,
+  { key: 'ember', name: 'Demo Ember' },
+  { key: 'fjord', name: 'Demo Fjord' },
+  { key: 'garnet', name: 'Demo Garnet' },
+  { key: 'harbor', name: 'Demo Harbor' },
+];
+
+export const INCIDENT_PROJECT: DemoProjectSpec = { key: 'luna-incident', name: 'Luna incident' };
+
+/** One orchestrating lead plus fifteen Luna children mirroring the recorded incident. */
+export const INCIDENT_LEAD_KEY = 'luna-lead';
+export const INCIDENT_CHILD_COUNT = 15;
+export const INCIDENT_FAILING_KEY = 'luna-12';
+export const INCIDENT_AWAITING_TOOL_KEY = 'luna-13';
+export const INCIDENT_COMPLETED_KEYS: readonly string[] = ['luna-14', 'luna-15'];
+
 const SWARM_TOOLS: readonly DemoToolId[] = ['opencode', 'codex', 'claude-code'];
 
 const TOOL_PROFILES: Readonly<Record<DemoToolId, { model: string | null; provider: string | null }>> = {
@@ -60,6 +77,8 @@ export function projectsFor(scenario: string): readonly DemoProjectSpec[] {
     case 'founder': return [FOUNDER_PROJECT];
     case 'solo': return [{ key: 'solo', name: 'Solo demo project' }];
     case 'swarm20': return SWARM_PROJECTS;
+    case 'incident': return [INCIDENT_PROJECT];
+    case 'swarm50': return SWARM50_PROJECTS;
     case 'unsupported': return [{ key: 'metadata-only', name: 'Metadata-only project' }];
     default: return [];
   }
@@ -74,6 +93,8 @@ export function agentSpecsFor(scenario: string): readonly DemoAgentSpec[] {
     case 'founder': return founderAgents();
     case 'solo': return soloAgents();
     case 'swarm20': return swarmAgents();
+    case 'incident': return incidentAgents();
+    case 'swarm50': return swarm50Agents();
     case 'unsupported': return unsupportedAgents();
     default: return [];
   }
@@ -126,6 +147,40 @@ function swarmAgents(): DemoAgentSpec[] {
       projectKey: project.key, worktreeSlug: null
     };
   });
+}
+
+function swarm50Agents(): DemoAgentSpec[] {
+  return Array.from({ length: 50 }, (_, index) => {
+    const tool = SWARM_TOOLS[index % SWARM_TOOLS.length]!;
+    const project = SWARM50_PROJECTS[index % SWARM50_PROJECTS.length]!;
+    const profile = TOOL_PROFILES[tool];
+    return {
+      key: `swarm50-${index + 1}`, name: `Demo agent ${index + 1}`, tool, role: 'Independent agent',
+      model: profile.model, provider: profile.provider, parentKey: null,
+      projectKey: project.key, worktreeSlug: null
+    };
+  });
+}
+
+/**
+ * One lead supervising fifteen Luna children: eleven keep working, two finish,
+ * one fails and one is left waiting on a tool. "Luna" is the observed agent
+ * profile, so it is reported in the role rather than guessed as a model.
+ */
+function incidentAgents(): DemoAgentSpec[] {
+  const agents: DemoAgentSpec[] = [{
+    key: INCIDENT_LEAD_KEY, name: 'Luna lead', tool: 'codex', role: 'Lead',
+    model: 'gpt-6.2-sol', provider: 'openai', parentKey: null,
+    projectKey: INCIDENT_PROJECT.key, worktreeSlug: null
+  }];
+  for (let index = 1; index <= INCIDENT_CHILD_COUNT; index += 1) {
+    agents.push({
+      key: `luna-${index}`, name: `Luna worker ${index}`, tool: 'codex', role: 'Luna subagent',
+      model: null, provider: null, parentKey: INCIDENT_LEAD_KEY,
+      projectKey: INCIDENT_PROJECT.key, worktreeSlug: null
+    });
+  }
+  return agents;
 }
 
 function unsupportedAgents(): DemoAgentSpec[] {
