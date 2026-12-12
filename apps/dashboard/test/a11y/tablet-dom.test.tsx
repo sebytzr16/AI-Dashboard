@@ -122,7 +122,7 @@ describe('shell landmarks', () => {
     expect(container.querySelector('.skip-link')?.getAttribute('href')).toBe('#main-content');
     expect(container.querySelector('nav[aria-label="Dashboard"]')).not.toBeNull();
     expect(container.querySelector('a[aria-label="Settings"]')).not.toBeNull();
-    expect(container.querySelector('a[aria-label^="Alerts"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label^="Alerts"]')).not.toBeNull();
   });
 });
 

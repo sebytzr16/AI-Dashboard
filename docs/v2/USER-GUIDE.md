@@ -153,7 +153,7 @@ devices and panel pins are kept; session data is ephemeral.
 The tablet is a thin browser client. It shows the same host, over USB once for a quick check, then over your
 local Wi-Fi for daily use.
 
-### 3.1 First check over USB (Android)
+## Pair the tablet over USB once
 
 This verifies the dashboard and the tablet browser before you touch LAN or Windows firewall settings.
 
@@ -189,7 +189,7 @@ adb reverse --remove tcp:4317
 The USB page stores no credential because loopback is trusted without one. Only the Wi-Fi LAN address needs
 pairing, and it is a different browser origin, so pair again over Wi-Fi.
 
-### 3.2 Daily use over Wi-Fi
+## Pair over Wi-Fi
 
 1. **On the PC**, open **Settings → Local Wi-Fi Connection**.
 2. Turn on **Local network (LAN)**.
@@ -532,9 +532,10 @@ opens the Timeline.
   touch original coding-tool histories, source code or Git worktrees. Paired devices and settings are kept.
 - The host opens a WorkSession at startup. After you end one, restart the host to begin a new monitoring
   session; this screen only ends the current one.
-- **Paired devices receive labels, not transcripts.** The live stream carries metadata plus short labels such
-  as agent names, task titles and milestone text. With content capture on, a title or agent name taken from the
-  tool can repeat part of a prompt. With capture off, those labels stay generic.
+- **Paired devices receive labels, not transcripts.** Conversation content stays on the host; a paired device
+  does not receive captured chat. The live stream carries metadata plus short labels such as agent names, task
+  titles and milestone text, and never carries message text. With content capture on, a title or agent name taken
+  from the tool can repeat part of a prompt. With capture off, those labels stay generic.
 
 ### Paired-device credentials
 

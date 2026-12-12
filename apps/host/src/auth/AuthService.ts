@@ -110,6 +110,7 @@ const INVITATION_WRITE_GRACE_MS = 10_000;
 const DEFAULT_MAX_INVITATIONS = 32;
 const DEFAULT_MAX_DEVICES = 32;
 const PAIRING_LIMIT = 10;
+const HANDOFF_LIMIT = 5;
 const PAIRING_WINDOW_MS = 60_000;
 const GLOBAL_PAIRING_LIMIT = 30;
 const MAX_INVITATION_FAILURES = 3;
@@ -207,7 +208,7 @@ export class AuthService {
       PAIRING_LOCKOUT_THRESHOLD, pairingLockoutBaseMs, PAIRING_LOCKOUT_MAX_MS, 1024, this.now,
     );
     this.failureLimiter = new SlidingWindowLimiter(AUTH_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_MS, 1024, this.now);
-    this.handoffLimiter = new SlidingWindowLimiter(PAIRING_LIMIT, PAIRING_WINDOW_MS, 1024, this.now);
+    this.handoffLimiter = new SlidingWindowLimiter(HANDOFF_LIMIT, PAIRING_WINDOW_MS, 1024, this.now);
     this.handoffDeviceLimiter = new SlidingWindowLimiter(12, PAIRING_WINDOW_MS, this.maxDevices * 3, this.now);
     const dataDir = resolveDataDir(options.dataDir);
     this.filePath = join(dataDir, 'devices.json');

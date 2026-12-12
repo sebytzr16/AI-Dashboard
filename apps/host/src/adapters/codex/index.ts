@@ -623,8 +623,12 @@ export class CodexAdapter implements Adapter {
   private noteObservation(file: DiscoveryObserved): void {
     if (file.isNew) {
       const birthtime = file.identity?.birthtimeMs;
-      if (birthtime && birthtime >= this.connectedAtMs) this.unseededPaths.add(file.path);
-      else this.queueHydration(file);
+      if (birthtime && birthtime >= this.connectedAtMs) {
+        this.unseededPaths.add(file.path);
+        // Born after connect, so this is new data: admit it even when a copied
+        // file kept an older mtime that falls outside the hot window.
+        this.index.requestPromotion(file.path, file.size);
+      } else this.queueHydration(file);
     }
     if (file.changed) this.index.requestPromotion(file.path, file.size);
   }

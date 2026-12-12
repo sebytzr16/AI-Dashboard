@@ -218,7 +218,7 @@ describe('pairing routes', () => {
   it('counts malformed pairing payloads toward the lockout', async () => {
     const { app, auth } = await makeApp();
     const { pairingLockout } = auth as unknown as { pairingLockout: { isLocked(key: string): boolean } };
-    const payload = { code: 'x'.repeat(22), confirmationCode: '123456' };
+    const payload = { code: 'x'.repeat(22), confirmationCode: '123456', deviceName: '   ' };
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const response = await app.inject({
         method: 'POST', url: '/api/v1/pair/complete', remoteAddress: FAKE_LAN,

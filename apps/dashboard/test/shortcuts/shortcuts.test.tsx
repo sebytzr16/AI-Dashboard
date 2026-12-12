@@ -87,12 +87,15 @@ function storeState(): Record<string, unknown> {
     snapshot: emptySnapshot(),
     events: [],
     privacyMode: false,
-    connection: 'disconnected',
+    connection: 'connected',
     hasGap: false,
     setGap: () => undefined,
     projectId: null,
     selectProject: () => undefined,
     setPrivacyMode: () => undefined,
+    applySettingsPanels: () => undefined,
+    applyAgentRoles: () => undefined,
+    applyAttentionNotifications: () => undefined,
   };
 }
 

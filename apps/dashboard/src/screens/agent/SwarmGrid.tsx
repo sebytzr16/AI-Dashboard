@@ -5,7 +5,7 @@ import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
 import { agentPseudonymIndex, buildPseudonymIndexFrom, groupPseudonymIndex } from '../../lib/pseudonyms';
 import type { PseudonymIndex } from '../../lib/pseudonyms';
-import { EMPTY_SWARM_GROUPING, selectSwarmGrouping } from '../../store/selectors';
+import { selectSwarmGrouping } from '../../store/selectors';
 import type { SwarmGroup, SwarmGroupKind } from '../../store/selectors';
 import { formatRelativeAge, StatusChip } from '../../components/ui';
 import { navigate } from '../../app/router';
@@ -59,10 +59,6 @@ export function sliceSwarmGroups(groups: readonly SwarmGroup[], limit: number): 
   }
   return { slices, rendered, hidden };
 }
-
-const EMPTY_PSEUDONYMS: PseudonymIndex = {
-  agents: new Map(), groups: new Map(), projects: new Map(), worktrees: new Map(),
-};
 
 /**
  * Mark the app behind the drawer inert so the dialog's focus trap is not the only
@@ -160,16 +156,21 @@ function groupLabel(group: SwarmGroup, pseudonyms: PseudonymIndex, privacyMode: 
   return maskAgentName(group.label, agentPseudonymIndex(pseudonyms, ownerId), privacyMode);
 }
 
+/**
+ * The drawer body only exists while open, so a closed drawer holds no store
+ * subscription and a stream batch cannot repaint the agent list around it.
+ */
 export function SwarmGrid({ open, activeId, onClose }: SwarmGridProps) {
+  if (!open) return null;
+  return <SwarmDrawer activeId={activeId} onClose={onClose} />;
+}
+
+function SwarmDrawer({ activeId, onClose }: Omit<SwarmGridProps, 'open'>) {
   const snapshot = useDashboard((state) => state.snapshot);
   const privacyMode = useDashboard((state) => state.privacyMode);
-  // A closed drawer must not group the whole swarm on every snapshot batch; gate
-  // the selector on open so the work happens on the open transition instead.
-  const grouping = useDashboard(
-    (state) => (open ? selectSwarmGrouping(state) : EMPTY_SWARM_GROUPING),
-  );
+  const grouping = useDashboard(selectSwarmGrouping);
   // Ages tick slowly so 100+ tiles do not repaint at chart cadence.
-  const now = useNow(open ? 15_000 : null);
+  const now = useNow(15_000);
   const agents = snapshot?.agents;
   const groups = snapshot?.groups;
   const projects = snapshot?.projects;
@@ -177,10 +178,8 @@ export function SwarmGrid({ open, activeId, onClose }: SwarmGridProps) {
   // Keyed on the entity arrays, not the snapshot object, so one batch costs one
   // index at most; a closed drawer skips the O(agents) build entirely.
   const pseudonyms = useMemo(
-    () => (open
-      ? buildPseudonymIndexFrom({ agents, groups, projects, worktrees })
-      : EMPTY_PSEUDONYMS),
-    [open, agents, groups, projects, worktrees],
+    () => buildPseudonymIndexFrom({ agents, groups, projects, worktrees }),
+    [agents, groups, projects, worktrees],
   );
   const drawerRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -197,12 +196,6 @@ export function SwarmGrid({ open, activeId, onClose }: SwarmGridProps) {
   }, [onClose]);
 
   useEffect(() => {
-    if (open) return;
-    setLimit(SWARM_RENDER_LIMIT);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
     const drawer = drawerRef.current;
     const activeElement = document.activeElement;
     if (activeElement instanceof HTMLElement && activeElement !== document.body && !drawer?.contains(activeElement)) {
@@ -239,14 +232,12 @@ export function SwarmGrid({ open, activeId, onClose }: SwarmGridProps) {
       const opener = openerRef.current;
       if (opener?.isConnected) opener.focus();
     };
-  }, [open]);
+  }, []);
 
   const focusAgent = useCallback((agentId: string): void => {
     navigate(`/agents/${encodeURIComponent(agentId)}`);
     onClose();
   }, [onClose]);
-
-  if (!open) return null;
 
   return (
     <div className="dr-swarm-overlay" role="presentation" onClick={onClose}>
