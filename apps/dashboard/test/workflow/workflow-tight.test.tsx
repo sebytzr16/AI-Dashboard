@@ -281,7 +281,7 @@ describe('compact agent relationships', () => {
     expect(html).toContain('class="wf-tree-children" data-columns="true"');
     expect((html.match(/class="wf-tree-row"/g) ?? [])).toHaveLength(9);
     expect(html).toContain('aria-pressed="true"');
-    expect(workflowCss).toMatch(/\.wf-tree-row \{[^}]*min-height: 36px/);
+    expect(workflowCss).toMatch(/\.wf-tree-row \{[^}]*min-height: var\(--touch-target\)/);
     expect(workflowCss).toMatch(/\.wf-tree-children\[data-columns="true"\] \{[^}]*display: grid/);
     expect(workflowCss).toMatch(/\.wf-tree-children\[data-columns="true"\] \{[^}]*grid-template-columns: repeat\(auto-fill, minmax/);
   });
