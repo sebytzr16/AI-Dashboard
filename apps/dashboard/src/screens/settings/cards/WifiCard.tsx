@@ -1,12 +1,14 @@
 import { QrCode, WifiOff } from 'lucide-react';
 import { useEffect, useReducer, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import type { PairedDeviceSummary, SettingsResponse } from '@aidash/contracts';
 import { ConfirmDialog, Panel, StatusChip, Tag, formatRelativeAge } from '../../../components/ui';
-import { beginPairing, loadPairedDevices, loadSettings, revokePairedDevice } from '../api';
+import { beginPairing, loadPairedDevices, loadSettings, renamePairedDevice, revokePairedDevice } from '../api';
 import {
-  CONNECTION_NOTICE, IDLE_REVOKE_FLOW, LAN_STATUS_REFRESH_MS, PAIRING_QR_TARGET_PX, confirmRevoke, deviceCountLabel,
-  errorText, formatCountdown, formatTimestamp, isHostDevice, listenerAddress, listenerChip, needsLanTroubleshooting,
-  pairingQrWidth, reduceRevokeFlow, remainingSeconds, renderPairingQr, requestRevoke,
+  CONNECTION_NOTICE, DEVICE_LABEL_MAX_LENGTH, IDLE_REVOKE_FLOW, LAN_STATUS_REFRESH_MS, PAIRING_QR_TARGET_PX,
+  confirmRevoke, deviceCountLabel, errorText, formatCountdown, formatTimestamp, isHostDevice, listenerAddress,
+  listenerChip, needsLanTroubleshooting, pairingQrWidth, reduceRevokeFlow, remainingSeconds, renderPairingQr,
+  requestRevoke, validateDeviceLabel,
 } from '../logic';
 import { useNow } from '../useNow';
 import { useSettingsSave } from '../useSettingsSave';
@@ -31,9 +33,83 @@ export interface PairedDeviceRowProps {
   device: PairedDeviceSummary;
   /** Opens the confirmation dialog; it must never revoke directly. */
   onRevoke: (device: PairedDeviceSummary) => void;
+  /** Saves the trimmed label through the host; resolves after persistence. */
+  onRename?: (device: PairedDeviceSummary, label: string) => Promise<void>;
 }
 
-export function PairedDeviceRow({ device, onRevoke }: PairedDeviceRowProps) {
+export function PairedDeviceRow({ device, onRevoke, onRename }: PairedDeviceRowProps) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(device.name);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputId = `pairing-device-label-${device.deviceId}`;
+
+  useEffect(() => {
+    if (!editing) setDraft(device.name);
+  }, [device.name, editing]);
+
+  function startRename(): void {
+    setDraft(device.name);
+    setError(null);
+    setEditing(true);
+  }
+
+  function cancelRename(): void {
+    setDraft(device.name);
+    setError(null);
+    setEditing(false);
+  }
+
+  async function saveRename(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (!onRename || saving) return;
+    const invalid = validateDeviceLabel(draft);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onRename(device, draft.trim());
+      setEditing(false);
+    } catch (caught) {
+      setError(errorText(caught, 'The device label could not be saved.'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (editing) {
+    return (
+      <li className="pairing-device">
+        <form className="pairing-device-edit" onSubmit={(event) => void saveRename(event)}>
+          <label className="settings-row-help" htmlFor={inputId}>Device label</label>
+          <input
+            id={inputId}
+            className="settings-input"
+            type="text"
+            value={draft}
+            maxLength={DEVICE_LABEL_MAX_LENGTH}
+            autoComplete="off"
+            aria-label="Device label"
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <span className="pairing-device-actions">
+            <button type="button" className="btn btn-quiet" onClick={cancelRename} disabled={saving}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? <InlineSpinner label="Saving device label" /> : null}
+              Save
+            </button>
+          </span>
+          {error ? <span className="settings-error" role="alert">{error}</span> : null}
+        </form>
+      </li>
+    );
+  }
+
   return (
     <li className="pairing-device">
       <span className="pairing-device-text">
@@ -42,9 +118,16 @@ export function PairedDeviceRow({ device, onRevoke }: PairedDeviceRowProps) {
           {`Paired ${formatTimestamp(device.createdAt)} · Last seen ${device.lastSeen ? `${formatRelativeAge(device.lastSeen)} ago` : 'never'}`}
         </span>
       </span>
-      <button type="button" className="btn btn-quiet" onClick={() => onRevoke(device)}>
-        Revoke
-      </button>
+      <span className="pairing-device-actions">
+        {onRename ? (
+          <button type="button" className="btn btn-quiet" onClick={startRename}>
+            Rename
+          </button>
+        ) : null}
+        <button type="button" className="btn btn-quiet" onClick={() => onRevoke(device)}>
+          Revoke
+        </button>
+      </span>
     </li>
   );
 }
@@ -192,6 +275,13 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
     } catch (caught) {
       dispatchRevoke({ type: 'failure', message: errorText(caught, 'The device could not be revoked.') });
     }
+  }
+
+  async function handleRename(target: PairedDeviceSummary, label: string): Promise<void> {
+    const result = await renamePairedDevice(target.deviceId, label);
+    setDevices((current) => current === null
+      ? current
+      : current.map((device) => (device.deviceId === result.device.deviceId ? result.device : device)));
   }
 
   const remaining = invite ? remainingSeconds(invite.expiresAt, now) : null;
@@ -417,6 +507,7 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
                     key={device.deviceId}
                     device={device}
                     onRevoke={(target) => requestRevoke(dispatchRevoke, target)}
+                    onRename={handleRename}
                   />
                 ))}
               </ul>

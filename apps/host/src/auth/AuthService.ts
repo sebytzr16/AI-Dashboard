@@ -3,11 +3,12 @@ import { join } from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type {
   Id, PairBeginRequest, PairBeginResponse, PairCompleteRequest, PairCompleteResponse,
-  PairedDeviceSummary, PairRevokeRequest, PairRevokeResponse, RotateDeviceResponse, Timestamp,
+  PairDeviceRenameResponse, PairedDeviceSummary, PairRevokeRequest, PairRevokeResponse, RotateDeviceResponse, Timestamp,
 } from '@aidash/contracts';
 import { readJsonIfExists, resolveDataDir, writeJsonAtomic } from '../settings/storage.js';
 import { isLanAddress } from '../settings/LanInterfaces.js';
 import { AuthError } from './errors.js';
+import { validDeviceLabel } from './deviceLabel.js';
 import { SlidingWindowLimiter } from './rateLimit.js';
 import {
   WS_SUBPROTOCOL, formatUrlHost, isLoopbackAddress, isLoopbackHostname,
@@ -101,6 +102,10 @@ function sha256Hex(value: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function summarizeDevice({ deviceId, name, createdAt, lastSeen }: StoredDevice): PairedDeviceSummary {
+  return { deviceId, name, createdAt, lastSeen };
 }
 
 function validText(value: unknown, maxLength: number): value is string {
@@ -329,9 +334,28 @@ export class AuthService {
 
   /** Device summaries for the local operator; token digests are never returned. */
   listDevices(): PairedDeviceSummary[] {
-    return [...this.devices.values()].map(({ deviceId, name, createdAt, lastSeen }) => ({
-      deviceId, name, createdAt, lastSeen,
-    }));
+    return [...this.devices.values()].map(summarizeDevice);
+  }
+
+  /** Rename one paired device; the label is trimmed and stored in the registry. */
+  async rename(deviceId: string, label: string): Promise<PairDeviceRenameResponse> {
+    if (typeof deviceId !== 'string' || deviceId.length === 0 || deviceId.length > 64) {
+      throw new AuthError('invalid_request', 400, 'Pairing request is invalid');
+    }
+    if (!validDeviceLabel(label)) {
+      throw new AuthError('invalid_request', 400, 'Pairing request is invalid');
+    }
+    const name = label.trim();
+    return this.mutate(async () => {
+      const existing = this.devices.get(deviceId);
+      if (existing === undefined) throw new AuthError('unknown_device', 404, 'Device is not paired');
+      const updated: StoredDevice = { ...existing, name };
+      const next = new Map(this.devices);
+      next.set(deviceId, updated);
+      await this.writeDevices(next);
+      this.devices = next;
+      return { device: summarizeDevice(updated) };
+    });
   }
 
   /** Constant-time digest comparison for an HTTP/WEB client bearer token. */

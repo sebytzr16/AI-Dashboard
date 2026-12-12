@@ -334,6 +334,16 @@
   background: rgba(16, 23, 34, .6);
 }
 .pairing-device-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pairing-device-actions { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
+.pairing-device-edit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+.pairing-device-edit .settings-input { flex: 1 1 12rem; min-width: 0; }
 
 /* ---------- session ---------- */
 

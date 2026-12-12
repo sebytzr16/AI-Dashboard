@@ -358,6 +358,18 @@ export function requiresCaptureConfirmation(current: boolean, next: boolean): bo
   return current !== next;
 }
 
+export const DEVICE_LABEL_MAX_LENGTH = 40;
+export const DEVICE_LABEL_MESSAGE = 'Device label must be 1-40 characters';
+
+/** Returns the first validation message, or null when the label may be saved. */
+export function validateDeviceLabel(label: string): string | null {
+  const trimmed = label.trim();
+  if (trimmed.length < 1 || trimmed.length > DEVICE_LABEL_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(label)) {
+    return DEVICE_LABEL_MESSAGE;
+  }
+  return null;
+}
+
 /** Revocation always runs from the confirmation dialog, never from the row button itself. */
 export async function confirmRevoke(
   target: PairedDeviceSummary | null,

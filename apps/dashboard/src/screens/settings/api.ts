@@ -1,6 +1,6 @@
 import type {
   ApiError, ConnectIntegrationRequest, ConnectIntegrationResponse, CurrentWorkSessionResponse, EndWorkSessionRequest,
-  EndWorkSessionResponse, IntegrationsResponse, PairBeginResponse, PairDevicesResponse,
+  EndWorkSessionResponse, IntegrationsResponse, PairBeginResponse, PairDeviceRenameResponse, PairDevicesResponse,
   PairRevokeResponse, SettingsResponse, UpdateSettingsRequest,
 } from '@aidash/contracts';
 import { ApiRequestError, apiFetch, getJson, postJson } from '../../net/api';
@@ -50,6 +50,16 @@ export function loadPairedDevices(): Promise<PairDevicesResponse> {
 
 export function revokePairedDevice(deviceId: string): Promise<PairRevokeResponse> {
   return postJson<PairRevokeResponse>('/api/v1/pair/revoke', { deviceId });
+}
+
+/** Rename a paired device; the host is authoritative and returns the updated summary. */
+export async function renamePairedDevice(deviceId: string, label: string): Promise<PairDeviceRenameResponse> {
+  const response = await apiFetch(`/api/v1/pair/devices/${encodeURIComponent(deviceId)}`, {
+    method: 'PATCH',
+    body: { label },
+  });
+  if (!response.ok) throw await parseError(response);
+  return (await response.json()) as PairDeviceRenameResponse;
 }
 
 export function loadCurrentWorkSession(): Promise<CurrentWorkSessionResponse> {

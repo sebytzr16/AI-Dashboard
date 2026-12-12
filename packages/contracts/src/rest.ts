@@ -189,4 +189,6 @@ export interface PairedDeviceSummary {
   lastSeen: Timestamp | null;
 }
 export interface PairDevicesResponse { devices: readonly PairedDeviceSummary[] }
+export interface PairDeviceRenameRequest { label: string }
+export interface PairDeviceRenameResponse { device: PairedDeviceSummary }
 export interface RotateDeviceResponse { deviceId: Id; deviceToken: string }
