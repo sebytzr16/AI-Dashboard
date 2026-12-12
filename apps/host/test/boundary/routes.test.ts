@@ -59,6 +59,7 @@ const ALLOWED_ROUTES = [
   'POST /api/v1/tablet/tls',
   'POST /api/v1/tablet/invitation',
   'POST /api/v1/tablet/status',
+  'PATCH /api/v1/pair/devices/:id',
 ].sort();
 
 const FORBIDDEN_ROUTE_PATH =

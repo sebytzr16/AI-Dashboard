@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { DiscoveryPin, PairBeginRequest, PairCompleteRequest, PairDevicesResponse } from '@aidash/contracts';
 import { requireAuth } from '../../auth/AuthService.js';
 import type { AuthService } from '../../auth/AuthService.js';
+import { defaultDeviceLabel } from '../../auth/deviceLabel.js';
 import { AuthError } from '../../auth/errors.js';
 import { normalizeRemoteAddress, readBearerToken, serializeOrigin } from '../../auth/request.js';
 import { tabletCors, tabletPreflight } from './tabletCors.js';
@@ -20,6 +21,7 @@ export const CONFIRM_HANDOFF_PATH = `${HANDOFF_PATH}/confirm`;
 const BEGIN_KEYS = ['label'] as const;
 const COMPLETE_KEYS = ['code', 'secret', 'confirmationCode', 'deviceName'] as const;
 const REVOKE_KEYS = ['deviceId'] as const;
+const RENAME_KEYS = ['label'] as const;
 
 class BadRequest extends AuthError {
   constructor() {
@@ -99,8 +101,13 @@ export function registerPairingRoutes(app: FastifyInstance, { auth, discoveryPin
         throw new BadRequest();
       }
       if (typeof code !== 'string' || typeof body.confirmationCode !== 'string' ||
-          typeof body.deviceName !== 'string') throw new BadRequest();
-      completeRequest = { code, confirmationCode: body.confirmationCode, deviceName: body.deviceName };
+          (body.deviceName !== undefined && typeof body.deviceName !== 'string')) throw new BadRequest();
+      // Without an explicit name the host labels the device from its User-Agent;
+      // the owner can rename it later from Settings.
+      const deviceName = typeof body.deviceName === 'string'
+        ? body.deviceName
+        : defaultDeviceLabel(request.headers['user-agent']);
+      completeRequest = { code, confirmationCode: body.confirmationCode, deviceName };
     } catch (error) {
       // Invalid pairing payloads count toward both limits.
       if (error instanceof AuthError) {
@@ -195,5 +202,18 @@ export function registerPairingRoutes(app: FastifyInstance, { auth, discoveryPin
     reply.header('Cache-Control', 'no-store');
     const response: PairDevicesResponse = { devices: auth.listDevices() };
     return reply.send(response);
+  });
+
+  app.patch('/api/v1/pair/devices/:id', { onRequest: localOnly, bodyLimit: 2_048 }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    try {
+      const body = bodyObject(request.body);
+      rejectUnknownKeys(body, RENAME_KEYS);
+      if (typeof body.label !== 'string') throw new BadRequest();
+      const { id } = request.params as { id: string };
+      return reply.send(await auth.rename(id, body.label));
+    } catch (error) {
+      return fail(reply, error);
+    }
   });
 }

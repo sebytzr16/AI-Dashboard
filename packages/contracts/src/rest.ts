@@ -204,6 +204,8 @@ export interface PairedDeviceSummary {
   lastAddress?: string | null;
 }
 export interface PairDevicesResponse { devices: readonly PairedDeviceSummary[] }
+export interface PairDeviceRenameRequest { label: string }
+export interface PairDeviceRenameResponse { device: PairedDeviceSummary }
 export interface RotateDeviceResponse { deviceId: Id; deviceToken: string }
 
 /** Every REST response body the host can return. Keeps clients exhaustive. */
