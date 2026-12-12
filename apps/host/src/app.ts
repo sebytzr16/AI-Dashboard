@@ -54,6 +54,10 @@ const ALERT_SWEEP_MS = 15_000;
 const GIT_SYNC_MS = 5_000;
 /** No ingested event for this long means nothing is being monitored, so compaction may run. */
 const HOST_ACTIVITY_IDLE_MS = 5 * 60_000;
+/** Bound on waiting for peers to answer the 1001 shutdown frame. */
+const WEBSOCKET_CLOSE_GRACE_MS = 250;
+/** Bound on flushing a pending settings or enablement write during shutdown. */
+const SHUTDOWN_FLUSH_GRACE_MS = 250;
 /** Routes that must work before a device is paired. */
 const SELF_VALIDATING_API_PATHS = new Set([
   HEALTH_PATH, '/api/v1/pair/complete', HANDOFF_PATH, REDEEM_HANDOFF_PATH, CONFIRM_HANDOFF_PATH,
@@ -65,6 +69,51 @@ const NO_CAPABILITIES: AdapterCapabilities = Object.freeze(
 function pathInside(directory: string, target: string): boolean {
   const fromDirectory = relative(directory, target);
   return !isAbsolute(fromDirectory) && fromDirectory !== '..' && !fromDirectory.startsWith(`..${sep}`);
+}
+
+/**
+ * Resolve once admitted streams have answered the close frame (or the bounded
+ * grace expires), so a socket destroy follows a delivered 1001 instead of racing it.
+ */
+function waitForWebSocketClose(app: FastifyInstance, timeoutMs: number): Promise<void> {
+  const clients = [...app.websocketServer.clients];
+  if (clients.length === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let remaining = clients.length;
+    const timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+    const done = (): void => {
+      remaining -= 1;
+      if (remaining > 0) return;
+      clearTimeout(timer);
+      resolve();
+    };
+    for (const client of clients) {
+      if (client.readyState === 3) done();
+      else client.once('close', done);
+    }
+  });
+}
+
+/**
+ * Bound a shutdown flush so a stalled write (fsync, full disk) cannot keep
+ * streams and listeners open past the process deadline.
+ */
+function withDeadline(promise: Promise<void>, timeoutMs: number, label: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} did not settle within ${timeoutMs} ms`)), timeoutMs);
+    timer.unref?.();
+    promise.then(
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance & { listenHost(): Promise<string> }> {
@@ -460,6 +509,20 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     }
     return reply.code(500).send({ code: 'internal_error', message: 'Request could not be completed' });
   });
+  async function flushPendingWrites(): Promise<void> {
+    // A failed or stalled flush must still close streams and listeners within
+    // the process deadline.
+    const flushed = await Promise.allSettled([
+      withDeadline(settingsService.flush(), SHUTDOWN_FLUSH_GRACE_MS, 'settings write'),
+      withDeadline(integrationEnablement.flush(), SHUTDOWN_FLUSH_GRACE_MS, 'integration enablement write'),
+    ]);
+    for (const result of flushed) {
+      if (result.status === 'rejected') {
+        console.warn('A pending host write could not be flushed on shutdown:',
+          result.reason instanceof Error ? result.reason.message : 'unknown error');
+      }
+    }
+  }
   app.addHook('preClose', async () => {
     closingHost = true;
     if (sweepTimer) clearInterval(sweepTimer);
@@ -467,7 +530,11 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     unsubscribeSettings();
     unsubscribeEnablement();
     stopSources();
-    hub?.close();
+    // Let a write that was already in flight land before the process exits.
+    await flushPendingWrites();
+    hub?.close(app.websocketServer?.clients);
+    // Give admitted streams time to receive 1001 before raw sockets are destroyed.
+    await waitForWebSocketClose(app, WEBSOCKET_CLOSE_GRACE_MS);
     await listeners.close();
   });
   app.addHook('onClose', async () => {
@@ -475,6 +542,9 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     await auth.flush();
     await aggregateHistory.close();
     await planStore.close();
+    // The listener has drained; await any write an in-flight request enqueued
+    // after the pre-close flush resolved.
+    await flushPendingWrites();
   });
 
   const demoTools = new Set(DEMO_INTEGRATIONS.values());

@@ -14,6 +14,8 @@ const MAX_CLIENTS_PER_DEVICE = 2;
 const MAX_SEND_QUEUE = 128;
 const MAX_BUFFERED_BYTES = 1_048_576;
 const HELLO_DEADLINE_MS = 5000;
+/** Bound on waiting for a peer to answer the 1001 close frame before terminating. */
+export const CLOSE_TERMINATE_GRACE_MS = 1_000;
 
 interface Peer {
   auth: AuthContext;
@@ -214,12 +216,35 @@ export class RealtimeHub {
     }
   }
 
-  close(): void {
+  /**
+   * Close every stream with 1001 (going away). `upgraded` carries sockets the
+   * server accepted but the hub never admitted, so they get the same code
+   * instead of an abrupt 1006 when the server tears down.
+   */
+  close(upgraded: Iterable<WebSocket> = []): void {
     clearInterval(this.flushTimer);
     clearInterval(this.heartbeatTimer);
     clearInterval(this.freshnessTimer);
-    for (const socket of this.peers.keys()) socket.terminate();
+    // 1001 (going away) tells the tablet the host is restarting, not that the
+    // stream failed. A peer that ignores it is terminated within a bounded grace
+    // instead of holding the HTTP server open until ws's ~30 s close timeout.
+    const sockets = new Set<WebSocket>(this.peers.keys());
+    for (const socket of upgraded) sockets.add(socket);
+    for (const socket of sockets) this.closeGracefully(socket);
     this.peers.clear();
+  }
+
+  private closeGracefully(socket: WebSocket): void {
+    if (socket.readyState === 3) return;
+    try {
+      socket.close(1001, 'Host shutting down');
+    } catch {
+      socket.terminate();
+      return;
+    }
+    const timer = setTimeout(() => socket.terminate(), CLOSE_TERMINATE_GRACE_MS);
+    timer.unref?.();
+    socket.once('close', () => clearTimeout(timer));
   }
 
   private handleHello(

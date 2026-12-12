@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.js';
 import { resolveMode } from './app/config.js';
+import { installShutdownHandlers } from './app/shutdown.js';
 import { readNetworkProfiles } from './network/networkProfile.js';
 import { SettingsService } from './settings/SettingsService.js';
 
@@ -16,10 +17,8 @@ try {
   });
   try {
     const address = await app.listenHost();
-    const close = () => void app.close().catch(() => { process.exitCode = 1; });
     console.info(`AI Dashboard (${mode}) listening at ${address}`);
-    process.once('SIGINT', close);
-    process.once('SIGTERM', close);
+    installShutdownHandlers(() => app.close());
   } catch (error) {
     await app.close();
     throw error;

@@ -4,7 +4,7 @@ import type { DashboardSnapshot, ServerMessage } from '@aidash/contracts';
 import type { WebSocket } from 'ws';
 import { EventStore } from '../../src/events/EventStore.js';
 import { IntegrationEnablement } from '../../src/observers/IntegrationEnablement.js';
-import { RealtimeHub } from '../../src/realtime/RealtimeHub.js';
+import { CLOSE_TERMINATE_GRACE_MS, RealtimeHub } from '../../src/realtime/RealtimeHub.js';
 import { Projection } from '../../src/state/Projection.js';
 import { normalizedEvent, statusProvenance } from './helpers.js';
 
@@ -150,6 +150,24 @@ it('reserves capacity for the local dashboard when paired devices fill their sha
   const local = new TestSocket();
   hub.attach(local as unknown as WebSocket, { role: 'local', transport: 'loopback' });
   expect(local.close).not.toHaveBeenCalled();
+});
+
+it('sends 1001 to upgraded streams the hub never admitted', () => {
+  hub = createHub();
+  const unadmitted = new TestSocket();
+  hub.close([unadmitted as unknown as WebSocket]);
+  expect(unadmitted.close).toHaveBeenCalledWith(1001, 'Host shutting down');
+});
+
+it('terminates a peer that never answers the close frame', () => {
+  vi.useFakeTimers();
+  hub = createHub();
+  const socket = attachDevice('tablet');
+  hub.close();
+  expect(socket.close).toHaveBeenCalledWith(1001, 'Host shutting down');
+  expect(socket.terminate).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(CLOSE_TERMINATE_GRACE_MS);
+  expect(socket.terminate).toHaveBeenCalledTimes(1);
 });
 
 it('filters retained replay and discards disabled events from backpressured batches and snapshots', async () => {
