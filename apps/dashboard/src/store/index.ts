@@ -24,6 +24,8 @@ export interface DashboardStore {
   /** Previous automatic Overview selection; hysteresis keeps it until a challenger wins. */
   panelSelection: PanelSelectionState | null;
   cursor: StreamCursor;
+  /** Monotonic counter bumped for every newly received event; drives idle dimming. */
+  activityTick: number;
   connection: ConnectionState;
   hasGap: boolean;
   projectId: string | null;
@@ -51,10 +53,24 @@ const MAX_SAMPLES = 600;
 /* Two minutes at the host's fastest 0.5 s tick stays well under this cap. */
 const MAX_SERIES_POINTS = 240;
 
-function mergeEvents(previous: readonly NormalizedEvent[], next: readonly NormalizedEvent[]): readonly NormalizedEvent[] {
-  if (!next.length) return previous;
-  const byId = new Map([...previous, ...next].map((event) => [event.eventId, event]));
-  return [...byId.values()].sort((a, b) => a.hostSequence - b.hostSequence).slice(-MAX_EVENTS);
+interface MergedEvents {
+  events: readonly NormalizedEvent[];
+  /** Events in `next` whose id was not already known; 0 for a replay of the same events. */
+  added: number;
+}
+
+function mergeEvents(previous: readonly NormalizedEvent[], next: readonly NormalizedEvent[]): MergedEvents {
+  if (!next.length) return { events: previous, added: 0 };
+  const byId = new Map(previous.map((event) => [event.eventId, event]));
+  let added = 0;
+  for (const event of next) {
+    if (!byId.has(event.eventId)) added += 1;
+    byId.set(event.eventId, event);
+  }
+  return {
+    events: [...byId.values()].sort((a, b) => a.hostSequence - b.hostSequence).slice(-MAX_EVENTS),
+    added,
+  };
 }
 
 export const useDashboard = create<DashboardStore>((set, get) => ({
@@ -66,6 +82,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   agentRoles: null,
   panelSelection: null,
   cursor: EMPTY_CURSOR,
+  activityTick: 0,
   connection: 'connecting',
   hasGap: false,
   projectId: null,
@@ -82,9 +99,13 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   applySnapshot: (snapshot) => set((state) => {
     const workSessionId = snapshot.workSession?.id ?? null;
     const sameSession = workSessionId === state.cursor.workSessionId;
+    const merged = mergeEvents(sameSession ? state.events : [], snapshot.recentEvents);
     return {
       snapshot,
-      events: mergeEvents(sameSession ? state.events : [], snapshot.recentEvents),
+      events: merged.events,
+      // A reconnect replay counts as activity even when the cursor sequence is unchanged;
+      // a snapshot that repeats known events is not activity and must not restart the idle timer.
+      activityTick: merged.added > 0 ? state.activityTick + 1 : state.activityTick,
       samples: snapshot.samples.slice(-MAX_SAMPLES),
       series: buildSeries(snapshot.samples.slice(-MAX_SAMPLES), MAX_SERIES_POINTS),
       projectId: snapshot.projects.some(({ id }) => id === state.projectId) ? state.projectId : null,
@@ -113,8 +134,10 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
     if (!patch && !fresh.length && highest === (state.cursor.lastHostSequence ?? -1)) return true;
     const nextSnapshot = !snapshot ? null : patch ? applyProjectedState(snapshot, patch, highest)
       : snapshot.revision === undefined ? applyEventsToSnapshot(snapshot, fresh) : snapshot;
+    const merged = mergeEvents(state.events, fresh);
     set({
-      events: mergeEvents(state.events, fresh),
+      events: merged.events,
+      activityTick: merged.added > 0 ? state.activityTick + 1 : state.activityTick,
       snapshot: nextSnapshot,
       cursor: {
         workSessionId: cursor.workSessionId,

@@ -6,13 +6,17 @@ import type { ReactElement } from 'react';
 import { act } from 'react-dom/test-utils';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { FullscreenButton } from '../../src/app/AppShell';
+import type { Alert, DashboardSnapshot } from '@aidash/contracts';
+import { AppShell, FullscreenButton, WakeLockIndicator } from '../../src/app/AppShell';
 import {
+  DIM_AFTER_MS,
   readKeepAwakePreference,
+  resetKeepAwakeLaunchModeForTests,
   resetStoredFlagOverridesForTests,
   useWakeLock,
   writeKeepAwakePreference,
 } from '../../src/lib/kiosk';
+import { useDashboard } from '../../src/store';
 import { SessionCard } from '../../src/screens/settings/cards/SessionCard';
 import { settingsFixture } from '../settings/fixtures';
 
@@ -23,6 +27,9 @@ vi.mock('../../src/screens/settings/api', () => ({
   endCurrentWorkSession: vi.fn(),
   updateSettings: vi.fn(),
 }));
+// The Overview screen's panel selection is out of scope here; a light stub keeps
+// the shell-level dim assertions focused on AppShell.
+vi.mock('../../src/screens/overview', () => ({ Overview: () => <div data-overview="" /> }));
 
 interface FullscreenState {
   requests: number;
@@ -118,6 +125,8 @@ beforeEach(() => {
   window.localStorage.clear();
   // The in-memory fallback map lives in the module, not in storage, so it needs its own reset.
   resetStoredFlagOverridesForTests();
+  // The launch-time display mode is snapshotted once per session; each test is a fresh session.
+  resetKeepAwakeLaunchModeForTests();
 });
 
 afterEach(() => {
@@ -362,6 +371,43 @@ describe('screen wake lock', () => {
   });
 });
 
+function IndicatorProbe({ enabled }: { enabled: boolean }) {
+  useWakeLock(enabled);
+  return <WakeLockIndicator />;
+}
+
+describe('wake lock indicator', () => {
+  it('shows an unobtrusive indicator when the API is unsupported', async () => {
+    installMatchMedia();
+    window.localStorage.setItem('aidash.keepAwake', '1');
+    await render(<WakeLockIndicator />);
+
+    const indicator = container.querySelector('[data-wakelock="unsupported"]');
+    expect(indicator).not.toBeNull();
+    expect(indicator?.textContent).toContain('unavailable');
+  });
+
+  it('is hidden while the lock is held and returns when the lock is lost', async () => {
+    const wake = installWakeLock(true);
+    installMatchMedia();
+    window.localStorage.setItem('aidash.keepAwake', '1');
+    await render(<IndicatorProbe enabled />);
+    expect(container.querySelector('[data-wakelock]')).toBeNull();
+
+    await act(async () => {
+      for (const release of wake.releaseHandlers) release();
+    });
+    expect(container.querySelector('[data-wakelock="lost"]')).not.toBeNull();
+  });
+
+  it('stays hidden when the owner turns keep-awake off', async () => {
+    installMatchMedia();
+    window.localStorage.setItem('aidash.keepAwake', '0');
+    await render(<WakeLockIndicator />);
+    expect(container.querySelector('[data-wakelock]')).toBeNull();
+  });
+});
+
 describe('settings display rows', () => {
   it('shows the plain-HTTP note and the full screen instructions', async () => {
     installMatchMedia();
@@ -374,16 +420,55 @@ describe('settings display rows', () => {
     expect(text).toContain('Install');
   });
 
-  it('keeps the default on and persists the toggle', async () => {
+  it('defaults the keep-awake toggle off in a normal browser tab', async () => {
     installMatchMedia();
     await render(<SessionCard settings={settingsFixture} snapshotSession={null} onSaved={() => undefined} />);
 
     const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Keep screen on"]');
     expect(toggle).not.toBeNull();
-    expect(toggle?.getAttribute('aria-checked')).toBe('true');
-    await click(toggle as HTMLButtonElement);
-    expect(window.localStorage.getItem('aidash.keepAwake')).toBe('0');
     expect(toggle?.getAttribute('aria-checked')).toBe('false');
+    await click(toggle as HTMLButtonElement);
+    expect(window.localStorage.getItem('aidash.keepAwake')).toBe('1');
+    expect(toggle?.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('defaults the keep-awake toggle on for an installed standalone app', async () => {
+    installMatchMedia((query) => query === '(display-mode: standalone)');
+    await render(<SessionCard settings={settingsFixture} snapshotSession={null} onSaved={() => undefined} />);
+
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Keep screen on"]');
+    expect(toggle?.getAttribute('aria-checked')).toBe('true');
+    expect(window.localStorage.getItem('aidash.keepAwake')).toBeNull();
+  });
+
+  it('defaults the keep-awake toggle on in display-mode fullscreen', async () => {
+    installMatchMedia((query) => query === '(display-mode: fullscreen)');
+    await render(<SessionCard settings={settingsFixture} snapshotSession={null} onSaved={() => undefined} />);
+
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Keep screen on"]')?.getAttribute('aria-checked'))
+      .toBe('true');
+  });
+
+  it('honors an explicit keep-awake choice across launch modes', () => {
+    // An explicit choice wins over the mode-specific default; only absent storage uses it.
+    installMatchMedia((query) => query === '(display-mode: standalone)');
+    writeKeepAwakePreference(false);
+    expect(readKeepAwakePreference()).toBe(false);
+
+    installMatchMedia();
+    expect(readKeepAwakePreference()).toBe(false);
+  });
+
+  it('keeps the launch-time default when fullscreen is entered later in a normal tab', () => {
+    // A normal tab launches with display-mode off; the top-bar FullscreenButton then makes
+    // `(display-mode: fullscreen)` match, but that must not silently flip the default on.
+    let fullscreen = false;
+    installMatchMedia((query) => query === '(display-mode: fullscreen)' && fullscreen);
+    expect(readKeepAwakePreference()).toBe(false);
+
+    fullscreen = true;
+    expect(readKeepAwakePreference()).toBe(false);
+    expect(window.localStorage.getItem('aidash.keepAwake')).toBeNull();
   });
 
   it('keeps the in-memory preference when storage refuses writes', () => {
@@ -394,11 +479,107 @@ describe('settings display rows', () => {
 });
 
 describe('kiosk shell entry points', () => {
+  it('lets the first tap through the idle overlay so it wakes and activates the control', () => {
+    const css = readFileSync(join(__dirname, '../../src/styles/base.css'), 'utf8');
+    const rule = css.match(/\.idle-dim\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(rule).toContain('pointer-events: none');
+    // The overlay sits below the top bar/bottom nav, so the alert bell stays undimmed.
+    expect(rule).toContain('calc(var(--z-header) - 1)');
+  });
+
   it('ships a manifest link and safe-area viewport in index.html', () => {
     const html = readFileSync(join(__dirname, '../../index.html'), 'utf8');
     expect(html).toContain('rel="manifest" href="/manifest.webmanifest"');
     expect(html).toContain('name="mobile-web-app-capable" content="yes"');
     expect(html).toContain('viewport-fit=cover');
     expect(html).toContain('rel="apple-touch-icon"');
+  });
+});
+
+const IDLE_ALERT: Alert = {
+  id: 'alert:1',
+  workSessionId: 'ws1',
+  ruleId: 'rule:1',
+  title: 'Context nearly full',
+  severity: 'warning',
+  state: 'active',
+  raisedAt: '2026-11-28T10:00:00.000Z',
+  acknowledged: false,
+  suppressed: false,
+};
+
+function shellSnapshot(alerts: readonly Alert[]): DashboardSnapshot {
+  return {
+    schemaVersion: 1,
+    mode: 'demo',
+    asOf: '2026-11-28T10:00:00.000Z',
+    throughHostSequence: 10,
+    workSession: {
+      id: 'ws1',
+      startedAt: '2026-11-28T09:00:00.000Z',
+      status: 'active',
+      captureContent: false,
+      retainAnonymousAggregates: false,
+    },
+    integrations: [],
+    connections: [],
+    projects: [],
+    runtimeSessions: [],
+    agents: [],
+    groups: [],
+    panels: [],
+    tasks: [],
+    worktrees: [],
+    alerts: [...alerts],
+    notes: [],
+    rollups: [],
+    samples: [],
+    recentEvents: [],
+  };
+}
+
+describe('idle dim with active alerts', () => {
+  it('lifts the dim overlay when an active alert is raised', async () => {
+    installMatchMedia();
+    window.localStorage.setItem('aidash.dimWhenIdle', '1');
+    useDashboard.getState().reset();
+    useDashboard.getState().applySnapshot(shellSnapshot([]));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await render(<AppShell />);
+      await act(async () => {
+        vi.advanceTimersByTime(DIM_AFTER_MS);
+      });
+      expect(container.querySelector('.idle-dim')).not.toBeNull();
+
+      // Dimming must never hide alerts: a newly raised active alert clears the overlay, so its
+      // cards and text stay fully readable instead of being dimmed to the overlay opacity.
+      await act(async () => {
+        useDashboard.getState().applySnapshot(shellSnapshot([IDLE_ALERT]));
+      });
+      expect(container.querySelector('.idle-dim')).toBeNull();
+
+      // A long-lived alert keeps the sheet bright; the idle window does not re-dim over it.
+      await act(async () => {
+        vi.advanceTimersByTime(DIM_AFTER_MS * 2);
+      });
+      expect(container.querySelector('.idle-dim')).toBeNull();
+
+      // Clearing the alert starts a fresh idle window rather than dimming immediately.
+      await act(async () => {
+        useDashboard.getState().applySnapshot(shellSnapshot([]));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(DIM_AFTER_MS - 1);
+      });
+      expect(container.querySelector('.idle-dim')).toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(container.querySelector('.idle-dim')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+      useDashboard.getState().reset();
+    }
   });
 });
