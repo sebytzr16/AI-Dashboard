@@ -21,8 +21,8 @@ import type { AgentEventsPanelProps } from './parts';
 import { AgentTrend } from './AgentTrend';
 import {
   agentMaskIndex, bottleneckFromTimes, countStages, currentTaskFor, gitView, inProjectScope,
-  lastTenMinutes, maskTaskTitle, maskedAgentName, pickBusiestAgent, relationshipTree, reviewerIds,
-  selectBlockedTaskTimes, seriesDelta, totalChange, workflowTotals,
+  lastTenMinutes, maskTaskTitle, maskedAgentName, observedTaskProgress, pickBusiestAgent,
+  relationshipTree, reviewerIds, selectBlockedTaskTimes, seriesDelta, totalChange, workflowTotals,
 } from './helpers';
 import type { StageKey } from './helpers';
 import './workflow.css';
@@ -75,6 +75,7 @@ export function Workflow() {
   );
 
   const counts = useMemo(() => countStages(tasks), [tasks]);
+  const progress = useMemo(() => observedTaskProgress(tasks), [tasks]);
   const maskIndex = useMemo(() => agentMaskIndex(agentsAll), [agentsAll]);
   const totals = useMemo(
     () => workflowTotals({ rollups, workSession }, agents, globalProjectId),
@@ -211,6 +212,7 @@ export function Workflow() {
             selected={stage}
             onSelect={setStage}
             pill={pill}
+            evidence={progress}
           />
 
           <BottleneckBanner hint={hint} />
