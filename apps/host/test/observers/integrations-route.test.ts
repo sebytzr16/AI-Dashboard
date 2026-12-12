@@ -1,7 +1,33 @@
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import type { Connection, DashboardSnapshot } from '@aidash/contracts';
+import { buildApp as buildHostApp } from '../../src/app.js';
 import { registerIntegrationRoutes } from '../../src/app/routes/integrations.js';
+
+const FIXTURES = fileURLToPath(new URL('../adapters/fixtures/', import.meta.url));
+
+function seedClaudeTranscript(home: string): void {
+  const target = join(home, '.claude', 'projects', 'project-alpha', 'session.jsonl');
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(join(FIXTURES, 'claude-code', 'project-alpha', 'session.jsonl'), target);
+}
+
+function withHome<T>(home: string, run: () => Promise<T>): Promise<T> {
+  const previousHome = process.env.HOME;
+  const previousProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  return run().finally(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousProfile;
+  });
+}
 
 function emptySnapshot(): DashboardSnapshot {
   return {
@@ -55,6 +81,21 @@ describe('integration routes', () => {
       detected: [{ integrationId: 'opencode', found: true }],
       health: { opencode: { status: 'disconnected' } },
     });
+    await app.close();
+  });
+
+  it('exposes the version observed in tool logs and leaves it unknown when absent', async () => {
+    const app = fastify({ logger: false });
+    registerIntegrationRoutes(app, emptySnapshot, {
+      detect: async () => [
+        { integrationId: 'claude', found: true, lastSeen: null, observedVersion: '2.1.330' },
+        { integrationId: 'codex', found: true, lastSeen: null, observedVersion: null },
+      ],
+    });
+    const response = await app.inject({ method: 'GET', url: '/api/v1/integrations' });
+    const detected = (response.json() as { detected: { integrationId: string; observedVersion?: string | null }[] }).detected;
+    expect(detected.find((entry) => entry.integrationId === 'claude')).toMatchObject({ observedVersion: '2.1.330' });
+    expect(detected.find((entry) => entry.integrationId === 'codex')).toMatchObject({ observedVersion: null });
     await app.close();
   });
 
@@ -139,4 +180,54 @@ describe('integration routes', () => {
     });
     await app.close();
   });
+
+  it('maps the host-detected version into the app integrations response', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aidash-app-version-'));
+    const dataDir = mkdtempSync(join(tmpdir(), 'aidash-app-data-'));
+    seedClaudeTranscript(home);
+    try {
+      await withHome(home, async () => {
+        const app = await buildHostApp({ mode: 'live', dataDir, allowedOrigins: [] });
+        try {
+          const response = await app.inject({ method: 'GET', url: '/api/v1/integrations' });
+          expect(response.statusCode).toBe(200);
+          const detected = (response.json() as {
+            detected: { integrationId: string; found: boolean; observedVersion?: string | null }[];
+          }).detected;
+          expect(detected.find((entry) => entry.integrationId === 'claude'))
+            .toMatchObject({ found: true, observedVersion: '2.1.330' });
+        } finally {
+          await app.close();
+        }
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('keeps the observed version unknown for demo connections', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'aidash-app-version-'));
+    const dataDir = mkdtempSync(join(tmpdir(), 'aidash-app-data-'));
+    seedClaudeTranscript(home);
+    try {
+      await withHome(home, async () => {
+        const app = await buildHostApp({ mode: 'demo', demoScenario: 'solo', dataDir, allowedOrigins: [] });
+        try {
+          const response = await app.inject({ method: 'GET', url: '/api/v1/integrations' });
+          expect(response.statusCode).toBe(200);
+          const detected = (response.json() as {
+            detected: { integrationId: string; found: boolean; observedVersion?: string | null }[];
+          }).detected;
+          expect(detected.find((entry) => entry.integrationId === 'claude'))
+            .toMatchObject({ found: true, observedVersion: null });
+        } finally {
+          await app.close();
+        }
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

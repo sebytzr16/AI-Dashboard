@@ -3,8 +3,13 @@ import { homedir } from 'node:os';
 import type { AdapterDetection, Id, Timestamp } from '@aidash/contracts';
 import { TOOL_CATALOG } from './catalog.js';
 import type { CatalogContext, CatalogPlatform } from './catalog.js';
+import { defaultObservedVersionReader } from './observedVersion.js';
+import type { ObservedVersionReader } from './observedVersion.js';
 
 export { isDetectOnly } from './catalog.js';
+
+/** Matches the integrations route detection TTL so a version scan runs at most that often. */
+const VERSION_CACHE_TTL_MS = 5_000;
 
 export interface DiscoveryPathOptions {
   home?: string;
@@ -27,6 +32,8 @@ export interface DiscoveryEntry {
   found: boolean;
   lastSeen: Timestamp | null;
   kind: 'directory' | 'database';
+  /** Version read from the tool's own logs; null when the source does not report one. */
+  observedVersion: string | null;
   reason?: string;
 }
 
@@ -64,14 +71,21 @@ export class DiscoveryService {
   private readonly env: NodeJS.ProcessEnv;
   private readonly platform: CatalogPlatform;
   private readonly probe: DiscoveryProbe;
+  private readonly readVersion: ObservedVersionReader;
+  private readonly versionCache = new Map<Id, { value: string | null; at: number }>();
 
-  constructor(options: DiscoveryPathOptions = {}, probe: DiscoveryProbe = defaultProbe) {
+  constructor(
+    options: DiscoveryPathOptions = {},
+    probe: DiscoveryProbe = defaultProbe,
+    readVersion: ObservedVersionReader = defaultObservedVersionReader,
+  ) {
     this.home = options.home ?? homedir();
     this.appData = options.appData === undefined ? process.env.APPDATA ?? null : options.appData;
     this.localAppData = options.localAppData === undefined ? process.env.LOCALAPPDATA ?? null : options.localAppData;
     this.env = options.env ?? process.env;
     this.platform = options.platform ?? normalizePlatform(process.platform);
     this.probe = probe;
+    this.readVersion = readVersion;
   }
 
   async detect(signal: AbortSignal): Promise<Readonly<Record<Id, AdapterDetection>>> {
@@ -80,7 +94,7 @@ export class DiscoveryService {
     for (const entry of entries) {
       result[entry.integrationId] = {
         detected: entry.found,
-        sourceVersion: null,
+        sourceVersion: entry.observedVersion,
         permissionRequired: false,
         ...(entry.found ? {} : { reason: 'Source not found' }),
       };
@@ -104,16 +118,41 @@ export class DiscoveryService {
             found: false,
             lastSeen: null,
             kind: location.kind,
+            observedVersion: null,
             reason: 'Source not found',
           });
         }
         continue;
+      }
+      let observedVersion: string | null = null;
+      const cached = this.versionCache.get(location.integrationId);
+      if (cached && Date.now() - cached.at < VERSION_CACHE_TTL_MS) {
+        observedVersion = cached.value;
+      } else {
+        try {
+          observedVersion = await this.readVersion({
+            integrationId: location.integrationId,
+            path: location.path,
+            kind: location.kind,
+          }, signal);
+        } catch {
+          // Version metadata is optional: an unreadable log must not hide a detected tool.
+          observedVersion = null;
+        }
+        // An aborted scan must not cache a partial result, but the tool that was
+        // already detected must still be reported.
+        if (signal.aborted) {
+          observedVersion = null;
+        } else {
+          this.versionCache.set(location.integrationId, { value: observedVersion, at: Date.now() });
+        }
       }
       entries.set(location.integrationId, {
         integrationId: location.integrationId,
         found: true,
         lastSeen: probed.lastModifiedAt,
         kind: location.kind,
+        observedVersion,
       });
     }
     return [...entries.values()];

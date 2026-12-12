@@ -19,6 +19,7 @@ const MAX_MESSAGES = 20_000;
 const MAX_MESSAGE_TEXT = 16_384;
 const MAX_REQUEST_INFO_CHARS = 4_000_000;
 const MAX_MODEL_ID = 200;
+const MAX_VERSION = 64;
 const MAX_MODEL_USAGE_ROWS = 64;
 /** Largest millisecond epoch a JS Date can represent. */
 const MAX_EPOCH_MS = 8_640_000_000_000_000;
@@ -47,6 +48,8 @@ export interface ClineTaskMessage {
 export interface ClineTaskMetadata {
   /** Model id reported by the extension; never a provider secret or key. */
   model: string | null;
+  /** Extension version when the file reports one; otherwise unknown. */
+  version: string | null;
 }
 
 function epochMsOrNull(value: unknown): number | null {
@@ -57,6 +60,16 @@ function epochMsOrNull(value: unknown): number | null {
 
 function costOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** A version is bounded printable text; anything else stays unknown rather than truncated. */
+function versionOrNull(value: unknown): string | null {
+  const text = stringOrNull(value);
+  if (text === null) return null;
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_VERSION) return null;
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  return trimmed;
 }
 
 /**
@@ -114,7 +127,7 @@ export function parseClineUiMessages(value: unknown): ClineTaskMessage[] | null 
  * history and provider secrets are ignored even when the file contains them.
  */
 export function parseClineTaskMetadata(value: unknown): ClineTaskMetadata {
-  if (!isRecord(value)) return { model: null };
+  if (!isRecord(value)) return { model: null, version: null };
   let model = stringOrNull(value['modelId']) ?? stringOrNull(value['model_id']) ?? stringOrNull(value['model']);
   const usage = Array.isArray(value['model_usage']) ? value['model_usage'] : [];
   let scanned = 0;
@@ -127,5 +140,10 @@ export function parseClineTaskMetadata(value: unknown): ClineTaskMetadata {
       break;
     }
   }
-  return { model: model === null ? null : model.slice(0, MAX_MODEL_ID) };
+  return {
+    model: model === null ? null : model.slice(0, MAX_MODEL_ID),
+    version: versionOrNull(value['extensionVersion'])
+      ?? versionOrNull(value['extension_version'])
+      ?? versionOrNull(value['version']),
+  };
 }

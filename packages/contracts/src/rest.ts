@@ -20,6 +20,8 @@ export interface IntegrationDetectionView {
   integrationId: Id;
   found: boolean;
   lastSeen: Timestamp | null;
+  /** Version the tool reports in its own local logs, or null when unknown. */
+  observedVersion?: string | null;
   reason?: string;
 }
 export type IntegrationDiscoveryState = 'ok' | 'degraded' | 'unsupported';

@@ -460,10 +460,10 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const integrationDeps = {
     detect: async (signal: AbortSignal): Promise<readonly IntegrationDetectionView[]> => {
       const entries = await discovery.detectDetailed(signal);
-      return entries.map(({ integrationId, found, lastSeen, reason }) =>
+      return entries.map(({ integrationId, found, lastSeen, observedVersion, reason }) =>
         mode === 'demo' && demoTools.has(integrationId)
-          ? { integrationId, found: true, lastSeen: null }
-          : { integrationId, found, lastSeen, ...(reason ? { reason } : {}) });
+          ? { integrationId, found: true, lastSeen: null, observedVersion: null }
+          : { integrationId, found, lastSeen, observedVersion, ...(reason ? { reason } : {}) });
     },
     describeIntegration: (integrationId: string) => {
       const adapterId = adapterIdFor(integrationId);

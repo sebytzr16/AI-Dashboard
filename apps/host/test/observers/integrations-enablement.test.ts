@@ -546,7 +546,9 @@ async function withLiveHost(
     return adapter;
   });
   const detection = vi.spyOn(DiscoveryService.prototype, 'detectDetailed').mockResolvedValue(
-    ['claude', 'claude-code', 'qwen'].map((integrationId) => ({ integrationId, found: true, lastSeen: null, kind: 'directory' as const })),
+    ['claude', 'claude-code', 'qwen'].map((integrationId) => ({
+      integrationId, found: true, lastSeen: null, kind: 'directory' as const, observedVersion: null,
+    })),
   );
   const start = async (aggregateHistory = false) => {
     const host = await buildHost({ mode: 'live', dataDir, aggregateHistory, dbPath: join(dataDir, 'aggregates.sqlite') });
@@ -853,7 +855,7 @@ describe('integration supervision', () => {
       if (id === adapter.id) register.call(this, id, () => adapter);
     });
     const discovery = vi.spyOn(DiscoveryService.prototype, 'detectDetailed').mockResolvedValue([
-      { integrationId: 'gemini', found: true, lastSeen: null, kind: 'directory' },
+      { integrationId: 'gemini', found: true, lastSeen: null, kind: 'directory', observedVersion: null },
     ]);
     let app: Awaited<ReturnType<typeof buildHost>> | undefined;
     vi.useFakeTimers({ toFake: ['Date'] });
