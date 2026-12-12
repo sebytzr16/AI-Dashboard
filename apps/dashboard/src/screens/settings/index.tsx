@@ -6,6 +6,7 @@ import { useDashboard } from '../../store';
 import { loadIntegrations, loadSettings } from './api';
 import { ConversationsCard } from './cards/ConversationsCard';
 import { DeviceAlertsCard } from './cards/DeviceAlertsCard';
+import { DeviceSettingsCard } from './cards/DeviceSettingsCard';
 import { GlanceCard } from './cards/GlanceCard';
 import { IntegrationsCard } from './cards/IntegrationsCard';
 import { NotificationsCard } from './cards/NotificationsCard';
@@ -186,6 +187,7 @@ export function DashboardSettingsScreen() {
         <ConversationsCard settings={settings} onSaved={applySavedSettings} />
         <SessionCard settings={settings} snapshotSession={session} onSaved={applySavedSettings} />
         <GlanceCard />
+        <DeviceSettingsCard />
       </div>
     </div>
   );
