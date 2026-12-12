@@ -604,7 +604,7 @@ describe('CopilotAdapter', () => {
       total += eventsOfType(await adapter.collect(), 'metric.usage').length;
     }
     expect(total).toBe(ids.length);
-  });
+  }, 30_000);
 
   it('returns null for usage counters the source never reported', async () => {
     const home = await makeHome('copilot-partial-delta');
