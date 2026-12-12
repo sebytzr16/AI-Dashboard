@@ -158,3 +158,7 @@ The macOS and Linux paths are built in. Feedback from those platforms is welcome
 ## License
 
 [MIT](LICENSE)
+
+---
+
+**Keywords:** AI coding agent dashboard, Claude Code monitor, Codex monitor, OpenCode, GitHub Copilot, Cline, Gemini CLI, LM Studio, multi-agent monitoring, token usage tracker, tokens per second, LLM observability, local-first, self-hosted, privacy-first, second screen, tablet dashboard, PWA, Node.js, React, TypeScript.
