@@ -27,6 +27,7 @@ const allowedOrigin = 'http://127.0.0.1:5173';
 const GET_ROUTES = [
   '/api/v1/health',
   '/api/v1/capabilities',
+  '/api/v1/diagnostics',
   '/api/v1/snapshot',
   '/api/v1/projects',
   '/api/v1/events',
