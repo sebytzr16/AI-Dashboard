@@ -193,6 +193,9 @@ export class RealtimeHub {
               recentEvents: snapshot.recentEvents.filter(keepEvent),
               samples: snapshot.samples.filter(keepsAgent),
               alerts: snapshot.alerts.filter(acceptsAlert),
+              ...(snapshot.attention ? {
+                attention: snapshot.attention.filter((request) => visible.has(request.agentId)),
+              } : {}),
               notes: snapshot.notes.filter((note) => note.agentId === undefined || visible.has(note.agentId)),
               rollups: snapshot.rollups.filter((rollup) =>
                 rollup.scope.kind !== 'agent' || visible.has(rollup.scope.id)),

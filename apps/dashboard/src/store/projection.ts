@@ -34,6 +34,7 @@ export function applyProjectedState(
     agents: applyEntityPatch(snapshot.agents, patch.agents),
     tasks: applyEntityPatch(snapshot.tasks, patch.tasks),
     alerts: applyEntityPatch(snapshot.alerts, patch.alerts),
+    ...(patch.attention ? { attention: applyEntityPatch(snapshot.attention ?? [], patch.attention) } : {}),
     worktrees: applyEntityPatch(snapshot.worktrees, patch.worktrees),
     connections: applyEntityPatch(snapshot.connections, patch.connections),
     integrations: applyEntityPatch(snapshot.integrations, patch.integrations),

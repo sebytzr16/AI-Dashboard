@@ -149,3 +149,20 @@ export interface Note extends Scope {
   createdAt: Timestamp;
   text: string;
 }
+
+export const ATTENTION_KINDS = ['approval', 'question', 'error', 'stalled'] as const;
+export type AttentionKind = (typeof ATTENTION_KINDS)[number];
+
+/**
+ * Notification-only evidence that a monitored agent may need its owner. Nothing is
+ * ever sent back to the agent; the dashboard shows the badge and the evidence only.
+ */
+export interface AttentionRequest {
+  id: Id;
+  agentId: Id;
+  kind: AttentionKind;
+  /** When the evidence behind this request was observed. */
+  since: Timestamp;
+  /** Short metadata describing the evidence; never prompt, response or tool output. */
+  evidence: string;
+}

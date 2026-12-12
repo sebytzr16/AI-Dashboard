@@ -11,7 +11,7 @@ import { PrivacyCard } from './cards/PrivacyCard';
 import { SessionCard } from './cards/SessionCard';
 import { WifiCard } from './cards/WifiCard';
 import {
-  currentHostname, errorText, markSetupDone, readSetupDone, shouldAutoOpenSetup,
+  applySavedSettingsToStore, currentHostname, errorText, markSetupDone, readSetupDone, shouldAutoOpenSetup,
 } from './logic';
 import { OnboardingWizard } from './onboarding';
 import './settings.css';
@@ -57,8 +57,8 @@ export function DashboardSettingsScreen() {
 
   const applySavedSettings = useCallback((next: SettingsResponse): void => {
     setSettings(next);
-    // Agent cards read roles from the live store, not just this screen.
-    useDashboard.getState().applyAgentRoles(next.agentRoles ?? null);
+    // Agent cards and OS notifications read from the live store, not just this screen.
+    applySavedSettingsToStore(next);
   }, []);
 
   const refreshIntegrations = useCallback(async (): Promise<void> => {

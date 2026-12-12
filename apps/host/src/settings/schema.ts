@@ -40,6 +40,7 @@ export function defaultSettings(): HostSettings {
       contextWarnings: true,
       budgetAlerts: true,
       sound: false,
+      attentionRequests: false,
     },
     thresholds: { stallMinutes: 5, contextWarnPct: 85 },
     panels: [],
@@ -137,7 +138,7 @@ function readPanels(value: unknown): DashboardPanel[] {
 
 function readNotifications(value: unknown): NotificationSettings {
   if (!isPlainObject(value)) fail('notifications', 'notifications must be an object');
-  const known = new Set(['agentErrors', 'stalled', 'taskCompleted', 'contextWarnings', 'budgetAlerts', 'sound']);
+  const known = new Set(['agentErrors', 'stalled', 'taskCompleted', 'contextWarnings', 'budgetAlerts', 'sound', 'attentionRequests']);
   for (const key of Object.keys(value)) {
     if (!known.has(key)) fail('notifications', `notifications has an unknown key "${key}"`);
   }
@@ -148,6 +149,10 @@ function readNotifications(value: unknown): NotificationSettings {
     contextWarnings: readBoolean(value.contextWarnings, 'notifications.contextWarnings'),
     budgetAlerts: readBoolean(value.budgetAlerts, 'notifications.budgetAlerts'),
     sound: readBoolean(value.sound, 'notifications.sound'),
+    // Absent in settings persisted before this option existed; default off.
+    attentionRequests: value.attentionRequests === undefined
+      ? false
+      : readBoolean(value.attentionRequests, 'notifications.attentionRequests'),
   };
 }
 

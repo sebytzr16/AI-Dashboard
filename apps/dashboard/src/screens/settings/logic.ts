@@ -5,7 +5,9 @@ import type {
 } from '@aidash/contracts';
 import QRCode from 'qrcode';
 import { AGENT_ROLE_VALUES } from '@aidash/contracts';
+import type { AttentionPermission } from '../../lib/attention';
 import { ApiRequestError, readDeviceToken } from '../../net/api';
+import { useDashboard } from '../../store';
 
 /** Only the browser-side setup flag is stored locally; nothing else is persisted by this screen. */
 export const SETUP_DONE_KEY = 'aidash.setupDone';
@@ -57,6 +59,13 @@ export interface SettingsChangeResult<T extends DashboardSettings> {
   error: string | null;
 }
 
+/** Pushes a confirmed settings document into the live store outside this screen. */
+export function applySavedSettingsToStore(next: DashboardSettings): void {
+  const state = useDashboard.getState();
+  state.applyAgentRoles(next.agentRoles ?? null);
+  state.applyAttentionNotifications(next.notifications.attentionRequests === true);
+}
+
 export function errorText(error: unknown, fallback = 'The host rejected the change.'): string {
   if (error instanceof ApiRequestError) {
     if (error.status === 403 || error.code === 'loopback_only') return 'Change this on the host PC';
@@ -90,6 +99,25 @@ export function notificationPatch(
   const notifications: NotificationSettings = { ...settings.notifications };
   notifications[key] = value;
   return { notifications };
+}
+
+/**
+ * Requests browser permission for a user gesture and always saves the switch, so a
+ * throwing or missing implementation cannot leave the toggle unpersisted. The
+ * switch stays off whenever this browser cannot actually deliver a notification.
+ */
+export async function applyAttentionRequest(
+  requestPermission: () => Promise<AttentionPermission>,
+  save: (enabled: boolean) => Promise<unknown>,
+): Promise<AttentionPermission> {
+  let permission: AttentionPermission;
+  try {
+    permission = await requestPermission();
+  } catch {
+    permission = 'unsupported';
+  }
+  await save(permission === 'granted');
+  return permission;
 }
 
 export function thresholdPatch(

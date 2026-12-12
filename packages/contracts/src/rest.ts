@@ -92,6 +92,11 @@ export interface NotificationSettings {
   contextWarnings: boolean;
   budgetAlerts: boolean;
   sound: boolean;
+  /**
+   * Opt-in browser notification for an AttentionRequest. Off by default and
+   * absent from settings persisted before this option existed.
+   */
+  attentionRequests?: boolean;
 }
 
 export interface ThresholdSettings {
