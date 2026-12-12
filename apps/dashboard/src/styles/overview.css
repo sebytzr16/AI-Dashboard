@@ -193,7 +193,7 @@
 .timeline-time { color: var(--text-faint); font-variant-numeric: tabular-nums; font-size: var(--text-xs); white-space: nowrap; }
 .timeline-text { color: var(--text); min-width: 0; overflow-wrap: anywhere; }
 .timeline-text .muted { color: var(--text-muted); }
-.timeline-filter { min-height: 34px; max-width: 9rem; }
+.timeline-filter { min-height: var(--touch-target); max-width: 9rem; }
 
 @media (max-width: 480px) {
   .timeline-row { grid-template-columns: auto minmax(0, 1fr); }

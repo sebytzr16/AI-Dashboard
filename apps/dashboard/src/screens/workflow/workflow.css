@@ -156,15 +156,15 @@
   color: var(--text);
 }
 
-.wf-stage:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px var(--cyan);
-}
-
 .wf-stage[aria-pressed="true"] {
   color: var(--text);
   background: var(--iris-soft);
   box-shadow: inset 0 0 0 1px var(--outline-strong);
+}
+
+.wf-stage:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--cyan);
 }
 
 .wf-stage-head {
@@ -512,7 +512,7 @@
   flex-wrap: nowrap;
   gap: var(--space-2);
   width: 100%;
-  min-height: 36px;
+  min-height: var(--touch-target);
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--text-muted);

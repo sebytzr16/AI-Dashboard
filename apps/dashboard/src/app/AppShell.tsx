@@ -123,6 +123,19 @@ export function AppShell() {
   const keepAwake = useKeepAwakePreference();
   useWakeLock(keepAwake.enabled);
 
+  // The stylesheet keys its one-row top bar to the viewport orientation; mirror it
+  // on the shell so the rendered branch is observable and stays in sync on resize.
+  const [orientation, setOrientation] = useState<'portrait' | 'landscape'>(() =>
+    (typeof window === 'undefined' || window.innerWidth > window.innerHeight ? 'landscape' : 'portrait'));
+
+  useEffect(() => {
+    const updateOrientation = (): void => {
+      setOrientation(window.innerWidth > window.innerHeight ? 'landscape' : 'portrait');
+    };
+    window.addEventListener('resize', updateOrientation);
+    return () => window.removeEventListener('resize', updateOrientation);
+  }, []);
+
   const workSessionId = snapshot?.workSession?.id ?? null;
   const pill = connectionPill(connection, snapshot?.mode);
 
@@ -208,7 +221,7 @@ export function AppShell() {
   if (isPairingPath(path) || isPairingRequired()) return <Pair />;
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-orientation={orientation}>
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="shell-top">
         <a className="shell-brand" href="/overview" onClick={follow}>

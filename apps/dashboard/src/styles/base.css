@@ -193,6 +193,22 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   .shell-nav { display: none; }
 }
 
+/*
+ * A tall window (tablet portrait or a desktop window taller than wide) keeps the
+ * wrapping top bar and the bottom nav above 1200 px, so the one-row landscape
+ * rules above never force a horizontal scroll.
+ */
+@media (min-width: 1200px) and (orientation: portrait) {
+  .shell-done-wide { display: none; }
+  .shell-top { flex-wrap: wrap; }
+  .shell-top .shell-project-select { max-width: min(15rem, 46vw); }
+  .shell-tabs { display: none; }
+  .shell-nav { display: flex; }
+  .done-label-full { display: inline; }
+  .done-label-short { display: none; }
+  .shell-actions { gap: var(--space-1); }
+}
+
 /* ---------- top-bar status ---------- */
 
 .skip-link {
@@ -217,7 +233,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 }
 .shell-project-select {
   max-width: min(15rem, 46vw);
-  min-height: 36px;
+  min-height: var(--touch-target);
   padding-block: 2px;
   border-radius: var(--radius-pill);
   background: var(--panel);
@@ -383,6 +399,6 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .icon-btn:hover { color: var(--text); background: var(--panel); border-color: var(--outline-soft); }
 .icon-btn[aria-pressed="true"] { color: var(--text); background: var(--panel-raised); border-color: var(--outline); }
 .icon-btn:disabled { opacity: .5; cursor: not-allowed; }
-.icon-btn[data-size="sm"] { width: 32px; height: 32px; border-radius: var(--radius-sm); }
+.icon-btn[data-size="sm"] { width: var(--touch-target); height: var(--touch-target); border-radius: var(--radius-sm); }
 
 select.shell-control { appearance: none; padding-inline: var(--space-3) var(--space-5); }
