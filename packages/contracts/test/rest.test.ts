@@ -76,6 +76,7 @@ const responses: RestResponseByKind = {
     },
     thresholds: { stallMinutes: 10, contextWarnPct: 80 },
     panels: [panel],
+    overviewPanelCount: 4,
     resourceSampling: false,
     alertSound: false,
     suppressedAlertRules: [],

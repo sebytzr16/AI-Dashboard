@@ -579,6 +579,8 @@ export class Projection {
       panels: [
         { id: 'panel:1', slot: 1, target: null }, { id: 'panel:2', slot: 2, target: null },
         { id: 'panel:3', slot: 3, target: null }, { id: 'panel:4', slot: 4, target: null },
+        { id: 'panel:5', slot: 5, target: null }, { id: 'panel:6', slot: 6, target: null },
+        { id: 'panel:7', slot: 7, target: null }, { id: 'panel:8', slot: 8, target: null },
       ],
       tasks,
       worktrees,

@@ -4,7 +4,7 @@ import type {
   ToolIntegration, UpdateSettingsRequest, WorkSession,
 } from '@aidash/contracts';
 import QRCode from 'qrcode';
-import { AGENT_ROLE_VALUES } from '@aidash/contracts';
+import { AGENT_ROLE_VALUES, DEFAULT_OVERVIEW_PANEL_COUNT } from '@aidash/contracts';
 import type { AttentionPermission } from '../../lib/attention';
 import { ApiRequestError, TOKEN_ROTATION_INTERVAL_MS, readDeviceToken } from '../../net/api';
 import { useDashboard } from '../../store';
@@ -62,6 +62,7 @@ export interface SettingsChangeResult<T extends DashboardSettings> {
 /** Pushes a confirmed settings document into the live store outside this screen. */
 export function applySavedSettingsToStore(next: DashboardSettings): void {
   const state = useDashboard.getState();
+  state.applyOverviewPanelCount(next.overviewPanelCount ?? DEFAULT_OVERVIEW_PANEL_COUNT);
   state.applyAgentRoles(next.agentRoles ?? null);
   state.applyAttentionNotifications(next.notifications.attentionRequests === true);
 }

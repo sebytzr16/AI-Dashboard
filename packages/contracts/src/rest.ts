@@ -1,6 +1,6 @@
 import type { ConversationPage } from './adapter.js';
 import type { Id, SCHEMA_VERSION, Timestamp } from './common.js';
-import type { Connection, DashboardPanel, Project, ToolIntegration, WorkSession } from './entities.js';
+import type { Connection, DashboardPanel, OverviewPanelCount, Project, ToolIntegration, WorkSession } from './entities.js';
 import type { AdapterHealthPayload, NormalizedEvent } from './events.js';
 import type { StreamCursor, StreamGap, StreamWindow } from './protocol.js';
 import type { DashboardSnapshot, MetricRollup, MetricSample, MetricScope } from './snapshot.js';
@@ -159,6 +159,8 @@ export interface DashboardSettings {
   notifications: NotificationSettings;
   thresholds: ThresholdSettings;
   panels: readonly DashboardPanel[];
+  /** How many live overview cards to show: 4, 6 or 8. Defaults to 4. */
+  overviewPanelCount: OverviewPanelCount;
   resourceSampling: boolean;
   alertSound: boolean;
   suppressedAlertRules: readonly Id[];

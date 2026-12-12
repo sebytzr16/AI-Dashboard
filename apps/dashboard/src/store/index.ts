@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import type {
-  AgentRole, Alert, DashboardPanel, DashboardSnapshot, MetricSample, NormalizedEvent, ProjectedStatePatch, StreamCursor,
+  AgentRole, Alert, DashboardPanel, DashboardSnapshot, MetricSample, NormalizedEvent, OverviewPanelCount, ProjectedStatePatch,
+  StreamCursor,
 } from '@aidash/contracts';
+import { DEFAULT_OVERVIEW_PANEL_COUNT } from '@aidash/contracts';
 import {
   appendPoints, buildSeries, metricKey,
 } from './metrics';
@@ -19,6 +21,8 @@ export interface DashboardStore {
   series: Readonly<Record<string, readonly MetricPoint[]>>;
   /** Panels from settings when available; `null` means use the snapshot panels. */
   configuredPanels: readonly DashboardPanel[] | null;
+  /** How many live overview cards to render: 4, 6 or 8 from settings. */
+  overviewPanelCount: OverviewPanelCount;
   /** Agent roles from settings; `null` until GET /settings resolves (or after a failed load, defaults are stored). */
   agentRoles: Readonly<Record<string, AgentRole>> | null;
   /** Previous automatic Overview selection; hysteresis keeps it until a challenger wins. */
@@ -44,6 +48,7 @@ export interface DashboardStore {
   setPrivacyMode(privacyMode: boolean): void;
   applySnapshot(snapshot: DashboardSnapshot): void;
   applySettingsPanels(panels: readonly DashboardPanel[] | null): void;
+  applyOverviewPanelCount(count: OverviewPanelCount): void;
   applyAgentRoles(agentRoles: Readonly<Record<string, AgentRole>> | null): void;
   applyAttentionNotifications(enabled: boolean): void;
   setPanelSelection(selection: PanelSelectionState | null): void;
@@ -89,6 +94,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   samples: [],
   series: {},
   configuredPanels: null,
+  overviewPanelCount: DEFAULT_OVERVIEW_PANEL_COUNT,
   agentRoles: null,
   panelSelection: null,
   cursor: EMPTY_CURSOR,
@@ -114,6 +120,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   selectProject: (projectId) => set({ projectId }),
   setPrivacyMode: (privacyMode) => set({ privacyMode }),
   applySettingsPanels: (configuredPanels) => set({ configuredPanels }),
+  applyOverviewPanelCount: (overviewPanelCount) => set({ overviewPanelCount }),
   applyAgentRoles: (agentRoles) => set({ agentRoles }),
   applyAttentionNotifications: (attentionNotifications) => set({ attentionNotifications }),
   setPanelSelection: (panelSelection) => set({ panelSelection }),

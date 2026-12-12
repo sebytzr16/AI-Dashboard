@@ -166,6 +166,39 @@
 
 .settings-compact-btn { padding-inline: var(--space-3); }
 
+/* ---------- segmented choice ---------- */
+
+.settings-choice {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-pill);
+  background: var(--panel-muted);
+}
+
+.settings-choice-btn {
+  min-width: 2.5rem;
+  min-height: var(--touch-target);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.settings-choice-btn[aria-pressed="true"] {
+  background: var(--iris-soft);
+  color: var(--text);
+}
+
+.settings-choice-btn:disabled { opacity: .6; cursor: not-allowed; }
+.settings-choice-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+
 /* ---------- listener truth ---------- */
 
 .settings-listener { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }

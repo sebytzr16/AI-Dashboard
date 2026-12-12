@@ -38,6 +38,7 @@ describe('SettingsService', () => {
       notifications: { agentErrors: true, sound: false },
       thresholds: { stallMinutes: 5, contextWarnPct: 85 },
       panels: [],
+      overviewPanelCount: 4,
     });
   });
 
@@ -79,18 +80,30 @@ describe('SettingsService', () => {
     expect(service.read()).toEqual(expect.objectContaining({ port: 4317 }));
   });
 
-  it('validates panels strictly and bounds them to four', async () => {
-    const panel = (slot: 1 | 2 | 3 | 4) => ({ id: `p${slot}`, slot, target: null });
-    await expect(service.update({ panels: [panel(1), panel(2), panel(3), panel(4)] }))
-      .resolves.toMatchObject({ panels: [panel(1), panel(2), panel(3), panel(4)] });
-    await expect(service.update({ panels: [panel(1), panel(2), panel(3), panel(4), panel(4)] }))
-      .rejects.toMatchObject({ field: 'panels' });
-    await expect(service.update({ panels: [{ id: 'p1', slot: 5, target: null }] } as never))
+  it('validates panels strictly and bounds them to eight', async () => {
+    const panel = (slot: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) => ({ id: `p${slot}`, slot, target: null });
+    await expect(service.update({ panels: [
+      panel(1), panel(2), panel(3), panel(4), panel(5), panel(6), panel(7), panel(8),
+    ] })).resolves.toMatchObject({ panels: [
+      panel(1), panel(2), panel(3), panel(4), panel(5), panel(6), panel(7), panel(8),
+    ] });
+    await expect(service.update({ panels: [
+      panel(1), panel(2), panel(3), panel(4), panel(5), panel(6), panel(7), panel(8), panel(8),
+    ] })).rejects.toMatchObject({ field: 'panels' });
+    await expect(service.update({ panels: [{ id: 'p1', slot: 9, target: null }] } as never))
       .rejects.toMatchObject({ field: 'panels[0].slot' });
     await expect(service.update({ panels: [{ id: 'p1', slot: 1, target: { kind: 'bogus', id: 'x' } }] } as never))
       .rejects.toMatchObject({ field: 'panels[0].target.kind' });
     await expect(service.update({ panels: [{ id: 'p1', slot: 1, target: { kind: 'agent', id: 'a1' }, extra: 1 }] } as never))
       .rejects.toMatchObject({ field: 'panels[0]' });
+  });
+
+  it('accepts only 4, 6 or 8 overview cards', async () => {
+    await expect(service.update({ overviewPanelCount: 6 })).resolves.toMatchObject({ overviewPanelCount: 6 });
+    await expect(service.update({ overviewPanelCount: 8 })).resolves.toMatchObject({ overviewPanelCount: 8 });
+    await expect(service.update({ overviewPanelCount: 5 } as never))
+      .rejects.toMatchObject({ field: 'overviewPanelCount' });
+    await expect(service.update({ overviewPanelCount: 4 })).resolves.toMatchObject({ overviewPanelCount: 4 });
   });
 
   it('keeps legacy contract fields in sync with notifications.sound', async () => {

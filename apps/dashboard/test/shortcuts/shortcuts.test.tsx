@@ -94,6 +94,7 @@ function storeState(): Record<string, unknown> {
     selectProject: () => undefined,
     setPrivacyMode: () => undefined,
     applySettingsPanels: () => undefined,
+    applyOverviewPanelCount: () => undefined,
     applyAgentRoles: () => undefined,
     applyAttentionNotifications: () => undefined,
   };

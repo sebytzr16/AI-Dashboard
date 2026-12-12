@@ -1,8 +1,10 @@
 import type {
   AgentGroup, AgentInstance, AgentRole, AgentStatus, DashboardPanel, DashboardSnapshot, Id, LatencyStats, MetricRollup,
-  MetricSample, MetricScope, PanelTarget, Project, Quality,
+  MetricSample, MetricScope, OverviewPanelCount, PanelSlot, PanelTarget, Project, Quality,
 } from '@aidash/contracts';
-import { DEFAULT_AGENT_ROLES, catalogIntegrationId } from '@aidash/contracts';
+import {
+  DEFAULT_AGENT_ROLES, DEFAULT_OVERVIEW_PANEL_COUNT, PANEL_SLOT_VALUES, catalogIntegrationId,
+} from '@aidash/contracts';
 import { readLatencyStats } from './latency';
 import type { ConnectionState, DashboardStore } from './index';
 import type { MetricPoint } from './metrics';
@@ -16,8 +18,10 @@ const BUSY_STATUSES: ReadonlySet<AgentStatus> = new Set(['active', 'awaiting_too
 const LIVE_STATUSES: ReadonlySet<AgentStatus> = new Set([
   'connecting', 'active', 'awaiting_tool', 'awaiting_other_agent', 'blocked',
 ]);
-const PANEL_SLOTS = [1, 2, 3, 4] as const;
+const FINISHED_STATUSES: ReadonlySet<AgentStatus> = new Set(['completed', 'failed', 'cancelled', 'stale']);
 const HYSTERESIS_MS = 4_000;
+/** A finished panel target keeps its pinned slot this long so the user sees it complete. */
+const FINISHED_PANEL_GRACE_MS = 30_000;
 
 const QUALITY_RANK: Readonly<Record<Quality, number>> = {
   exact: 0, derived: 1, estimated: 2, stale: 3, unavailable: 4,
@@ -100,7 +104,7 @@ export function projectDisplayName(
 const costSampleCache = new WeakMap<readonly MetricSample[], Map<string, MetricSample | null>>();
 
 export interface ResolvedPanel {
-  slot: 1 | 2 | 3 | 4;
+  slot: PanelSlot;
   panelId: Id;
   target: PanelTarget | null;
   /** True when the target comes from a saved pin rather than auto-assignment. */
@@ -732,9 +736,9 @@ function coverageActivity(ids: readonly Id[], agentsById: ReadonlyMap<Id, AgentI
 
 /**
  * Automatic panel candidates in shown order. A team scores its live members and a
- * live agent scores one, so they compete in a single list; historical agents score
- * zero and only fill what live work leaves uncovered. A team with no live member
- * is never a candidate.
+ * live agent scores one, so they compete in a single list. Only live work is a
+ * candidate: finished, failed, cancelled and stale agents never take an overview
+ * slot, and a team with no live member is never a candidate either.
  */
 export function autoPanelCandidates(
   snapshot: DashboardSnapshot,
@@ -770,19 +774,18 @@ export function autoPanelCandidates(
   }
 
   for (const agent of snapshot.agents) {
-    const live = isLiveStatus(agent.effectiveStatus ?? agent.status);
+    // Finished work lives in the timeline and the Recently finished list, never
+    // in an overview panel, so it is not a candidate at all.
+    if (!isLiveStatus(agent.effectiveStatus ?? agent.status)) continue;
     const rank = autoRank(agent, snapshot, roles, nowMs);
-    // Only a live orchestrator may be reserved; a historical one scores zero so it
-    // cannot outrank live work and fills slots only after them.
-    const reserved = rank === 0 && live;
-    const score = live ? 1 : 0;
     candidates.push({
       target: { kind: 'agent', id: agent.id },
       kind: 'agent',
-      score,
-      live,
-      reserved,
-      effectiveScore: score,
+      score: 1,
+      live: true,
+      // A live orchestrator owns the first slot; everyone else joins the shared sort.
+      reserved: rank === 0,
+      effectiveScore: 1,
       activityMs: observedAtMs(agent),
       tieRate: rank === 1 ? freshRate(agent, rollups, nowMs) : 0,
       coveredIds: [agent.id],
@@ -867,7 +870,7 @@ export function applyPanelHysteresis(
   candidates: readonly AutoCandidate[],
   previousSelection: PanelSelectionState | null | undefined,
   nowMs: number,
-  maxSlots: number = PANEL_SLOTS.length,
+  maxSlots: number = DEFAULT_OVERVIEW_PANEL_COUNT,
 ): PanelSelectionState {
   const ideal = idealTargets(candidates, maxSlots);
   const byKey = new Map(candidates.map((candidate) => [targetKey(candidate.target), candidate]));
@@ -956,6 +959,58 @@ function targetKey(target: PanelTarget): string {
   return `${target.kind}:${target.id}`;
 }
 
+/** True when the target is still doing work; a group counts when any member is live. */
+function targetIsLive(snapshot: DashboardSnapshot, target: PanelTarget): boolean {
+  switch (target.kind) {
+    case 'agent': {
+      const agent = snapshot.agents.find((candidate) => candidate.id === target.id);
+      return agent ? isLiveStatus(agent.effectiveStatus ?? agent.status) : false;
+    }
+    case 'group': {
+      const group = snapshot.groups.find((candidate) => candidate.id === target.id);
+      if (!group) return false;
+      return group.agentIds.some((id) => {
+        const agent = snapshot.agents.find((candidate) => candidate.id === id);
+        return agent ? isLiveStatus(agent.effectiveStatus ?? agent.status) : false;
+      });
+    }
+    default:
+      return true;
+  }
+}
+
+/** Latest evidence that a target finished; -Infinity when it never reported a time. */
+function targetFinishedMs(snapshot: DashboardSnapshot, target: PanelTarget): number {
+  switch (target.kind) {
+    case 'agent': {
+      const agent = snapshot.agents.find((candidate) => candidate.id === target.id);
+      return agent ? agentActivityMs(agent) : Number.NEGATIVE_INFINITY;
+    }
+    case 'group': {
+      const group = snapshot.groups.find((candidate) => candidate.id === target.id);
+      if (!group) return Number.NEGATIVE_INFINITY;
+      let newest = Number.NEGATIVE_INFINITY;
+      for (const id of group.agentIds) {
+        const agent = snapshot.agents.find((candidate) => candidate.id === id);
+        if (agent) newest = Math.max(newest, agentActivityMs(agent));
+      }
+      return newest;
+    }
+    default:
+      return Number.NEGATIVE_INFINITY;
+  }
+}
+
+/**
+ * A pinned target stays while it is live or during the short finished grace, so the
+ * user still sees the completion; after that the slot refills from live work.
+ */
+function pinnedTargetUsable(snapshot: DashboardSnapshot, target: PanelTarget, nowMs: number): boolean {
+  if (targetIsLive(snapshot, target)) return true;
+  const finishedMs = targetFinishedMs(snapshot, target);
+  return Number.isFinite(finishedMs) && nowMs - finishedMs < FINISHED_PANEL_GRACE_MS;
+}
+
 export interface ResolvedPanels {
   panels: ResolvedPanel[];
   selection: PanelSelectionState;
@@ -963,9 +1018,9 @@ export interface ResolvedPanels {
 
 /**
  * Panels in slot order plus the automatic selection state to carry into the next
- * frame. A configured target whose agent/group is still in the snapshot is pinned
- * to its slot; the other slots auto-fill from live teams and agents (historical
- * agents only make up the difference) and hysteresis keeps the canvas steady.
+ * frame. A configured live target is pinned to its slot; a finished one is released
+ * after a short grace. The other slots auto-fill from live teams and agents only,
+ * and hysteresis keeps the canvas steady.
  */
 export function resolvePanelsState(
   snapshot: DashboardSnapshot | null,
@@ -973,13 +1028,16 @@ export function resolvePanelsState(
   agentRoles?: Readonly<Record<string, AgentRole>> | null,
   previousSelection?: PanelSelectionState | null,
   nowMs?: number,
+  slotCount: OverviewPanelCount = DEFAULT_OVERVIEW_PANEL_COUNT,
 ): ResolvedPanels {
+  const now = nowMs ?? Date.now();
   const source = configured ?? snapshot?.panels ?? [];
   const pinned = new Map<number, DashboardPanel & { target: PanelTarget }>();
   for (const panel of source) {
     const target = panel.target;
-    if (!target || pinned.has(panel.slot)) continue;
+    if (!target || panel.slot > slotCount || pinned.has(panel.slot)) continue;
     if (snapshot && !targetInSnapshot(snapshot, target)) continue;
+    if (snapshot && !pinnedTargetUsable(snapshot, target, now)) continue;
     pinned.set(panel.slot, { ...panel, target });
   }
   const used = new Set<string>();
@@ -997,15 +1055,11 @@ export function resolvePanelsState(
   const candidates = (snapshot ? autoPanelCandidates(snapshot, agentRoles) : []).filter((candidate) =>
     !used.has(targetKey(candidate.target)) &&
     !candidate.coveredIds.some((id) => usedAgents.has(id)));
-  const maxSlots = PANEL_SLOTS.length - pinned.size;
-  const selection = applyPanelHysteresis(
-    candidates,
-    previousSelection ?? null,
-    nowMs ?? Date.now(),
-    maxSlots,
-  );
+  const maxSlots = Math.max(0, slotCount - pinned.size);
+  const selection = applyPanelHysteresis(candidates, previousSelection ?? null, now, maxSlots);
   let cursor = 0;
-  const panels = PANEL_SLOTS.map<ResolvedPanel>((slot) => {
+  const slots = Array.from({ length: slotCount }, (_, index) => (index + 1) as PanelSlot);
+  const panels = slots.map<ResolvedPanel>((slot) => {
     const panel = pinned.get(slot);
     if (panel) return { slot, panelId: panel.id, target: panel.target, pinned: true };
     return { slot, panelId: `auto-${slot}`, target: selection.targets[cursor++] ?? null, pinned: false };
@@ -1019,8 +1073,9 @@ export function resolvePanels(
   agentRoles?: Readonly<Record<string, AgentRole>> | null,
   previousSelection?: PanelSelectionState | null,
   nowMs?: number,
+  slotCount: OverviewPanelCount = DEFAULT_OVERVIEW_PANEL_COUNT,
 ): ResolvedPanel[] {
-  return resolvePanelsState(snapshot, configured, agentRoles, previousSelection, nowMs).panels;
+  return resolvePanelsState(snapshot, configured, agentRoles, previousSelection, nowMs, slotCount).panels;
 }
 
 export interface LiveOverflow {
@@ -1052,14 +1107,49 @@ export function selectLiveOverflow(
   return { count: agents.length, agents };
 }
 
+export const RECENTLY_FINISHED_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const RECENTLY_FINISHED_LIMIT = 10;
+
+export interface RecentlyFinishedAgent {
+  agent: AgentInstance;
+  integrationId: string | null;
+  /** When the last evidence of this agent was observed. */
+  finishedMs: number;
+}
+
+/**
+ * Completed, failed, cancelled and stale agents whose last evidence is within the
+ * last 24 hours, newest first, capped at ten. These no longer take overview panels;
+ * they are listed in the compact Recently finished section instead.
+ */
+export function selectRecentlyFinished(
+  snapshot: DashboardSnapshot | null,
+  nowMs: number = Date.now(),
+): RecentlyFinishedAgent[] {
+  if (!snapshot) return [];
+  const finished: RecentlyFinishedAgent[] = [];
+  for (const agent of snapshot.agents) {
+    const status = agent.effectiveStatus ?? agent.status;
+    if (!FINISHED_STATUSES.has(status)) continue;
+    const finishedMs = agentActivityMs(agent);
+    if (!Number.isFinite(finishedMs)) continue;
+    const age = nowMs - finishedMs;
+    // A timestamp ahead of the host clock is not a recent finish.
+    if (age < 0 || age > RECENTLY_FINISHED_WINDOW_MS) continue;
+    finished.push({ agent, integrationId: agentIntegrationId(snapshot, agent), finishedMs });
+  }
+  finished.sort((left, right) => right.finishedMs - left.finishedMs);
+  return finished.slice(0, RECENTLY_FINISHED_LIMIT);
+}
+
 /**
  * The configured panel list after pinning `target` into `slot` (or unpinning the
  * slot when `target` is null). The same target is unpinned from any other slot,
- * so each entity shows once; ids stay unique and at most four panels remain.
+ * so each entity shows once; ids stay unique and at most eight panels remain.
  */
 export function pinPanelTarget(
   current: readonly DashboardPanel[] | null,
-  slot: 1 | 2 | 3 | 4,
+  slot: PanelSlot,
   target: PanelTarget | null,
 ): DashboardPanel[] {
   const key = target ? targetKey(target) : null;
@@ -1073,9 +1163,16 @@ export function pinPanelTarget(
     for (let n = 2; ids.has(id); n += 1) id = `pin-${slot}-${n}`;
     kept.push({ id, slot, target });
   }
-  return kept.sort((a, b) => a.slot - b.slot).slice(0, PANEL_SLOTS.length);
+  return kept.sort((a, b) => a.slot - b.slot).slice(0, PANEL_SLOT_VALUES.length);
 }
 
 export function selectPanels(state: DashboardStore): ResolvedPanel[] {
-  return resolvePanels(state.snapshot, state.configuredPanels, state.agentRoles, state.panelSelection);
+  return resolvePanels(
+    state.snapshot,
+    state.configuredPanels,
+    state.agentRoles,
+    state.panelSelection,
+    undefined,
+    state.overviewPanelCount,
+  );
 }

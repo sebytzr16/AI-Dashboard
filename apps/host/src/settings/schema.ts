@@ -2,9 +2,10 @@ import type {
   AgentRole, DashboardPanel, DashboardSettings, Id, NotificationSettings, PanelTarget, ThresholdSettings,
 } from '@aidash/contracts';
 import {
-  AGENT_ROLE_VALUES, DEFAULT_AGENT_ROLES, PANEL_TARGET_KINDS, REDUCED_MOTION_VALUES, catalogIntegrationId,
+  AGENT_ROLE_VALUES, DEFAULT_AGENT_ROLES, DEFAULT_OVERVIEW_PANEL_COUNT, OVERVIEW_PANEL_COUNTS, PANEL_SLOT_VALUES,
+  PANEL_TARGET_KINDS, REDUCED_MOTION_VALUES, catalogIntegrationId,
 } from '@aidash/contracts';
-import type { ReducedMotionPreference } from '@aidash/contracts';
+import type { OverviewPanelCount, ReducedMotionPreference } from '@aidash/contracts';
 import { isIP } from 'node:net';
 import { isLanAddress } from './LanInterfaces.js';
 
@@ -45,6 +46,7 @@ export function defaultSettings(): HostSettings {
     },
     thresholds: { stallMinutes: 5, contextWarnPct: 85 },
     panels: [],
+    overviewPanelCount: DEFAULT_OVERVIEW_PANEL_COUNT,
     resourceSampling: false,
     alertSound: false,
     suppressedAlertRules: [],
@@ -100,6 +102,15 @@ function readLabel(value: unknown, field: string, maxLength: number): string {
 
 const PANEL_KEYS = new Set(['id', 'slot', 'title', 'target']);
 const PANEL_TARGET_KIND_SET = new Set<string>(PANEL_TARGET_KINDS);
+const MAX_PANELS = PANEL_SLOT_VALUES.length;
+const OVERVIEW_PANEL_COUNT_SET = new Set<number>(OVERVIEW_PANEL_COUNTS);
+
+function readOverviewPanelCount(value: unknown): OverviewPanelCount {
+  if (typeof value !== 'number' || !OVERVIEW_PANEL_COUNT_SET.has(value)) {
+    fail('overviewPanelCount', `overviewPanelCount must be one of ${OVERVIEW_PANEL_COUNTS.join(', ')}`);
+  }
+  return value as OverviewPanelCount;
+}
 
 function readPanelTarget(value: unknown, field: string): PanelTarget | null {
   if (value === null) return null;
@@ -116,7 +127,7 @@ function readPanelTarget(value: unknown, field: string): PanelTarget | null {
 
 function readPanels(value: unknown): DashboardPanel[] {
   if (!Array.isArray(value)) fail('panels', 'panels must be an array');
-  if (value.length > 4) fail('panels', 'panels may contain at most 4 entries');
+  if (value.length > MAX_PANELS) fail('panels', `panels may contain at most ${MAX_PANELS} entries`);
   const seenIds = new Set<string>();
   const seenSlots = new Set<number>();
   return value.map((entry, index) => {
@@ -128,7 +139,7 @@ function readPanels(value: unknown): DashboardPanel[] {
     const id = readLabel(entry.id, `${field}.id`, 64);
     if (seenIds.has(id)) fail(field, `${field}.id is duplicated`);
     seenIds.add(id);
-    const slot = readInteger(entry.slot, `${field}.slot`, 1, 4);
+    const slot = readInteger(entry.slot, `${field}.slot`, 1, MAX_PANELS);
     if (seenSlots.has(slot)) fail(field, `${field}.slot is duplicated`);
     seenSlots.add(slot);
     const panel: DashboardPanel = { id, slot: slot as DashboardPanel['slot'], target: readPanelTarget(entry.target, `${field}.target`) };
@@ -253,6 +264,7 @@ export function validateSettingsPatch(value: unknown): Partial<HostSettings> {
       case 'notifications': patch.notifications = readNotifications(fieldValue); break;
       case 'thresholds': patch.thresholds = readThresholds(fieldValue); break;
       case 'panels': patch.panels = readPanels(fieldValue); break;
+      case 'overviewPanelCount': patch.overviewPanelCount = readOverviewPanelCount(fieldValue); break;
       case 'resourceSampling': patch.resourceSampling = readBoolean(fieldValue, key); break;
       case 'alertSound': patch.alertSound = readBoolean(fieldValue, key); break;
       case 'suppressedAlertRules': {

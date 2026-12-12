@@ -73,9 +73,18 @@ export interface AgentGroup {
 export const PANEL_TARGET_KINDS = ['runtimeSession', 'agent', 'group', 'connection', 'project'] as const;
 export type PanelTarget = { kind: (typeof PANEL_TARGET_KINDS)[number]; id: Id };
 
+/** Overview panel slots; the dashboard shows a subset chosen by `overviewPanelCount`. */
+export const PANEL_SLOT_VALUES = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+export type PanelSlot = (typeof PANEL_SLOT_VALUES)[number];
+
+/** Allowed overview card counts; a device may show fewer cards than slots exist. */
+export const OVERVIEW_PANEL_COUNTS = [4, 6, 8] as const;
+export type OverviewPanelCount = (typeof OVERVIEW_PANEL_COUNTS)[number];
+export const DEFAULT_OVERVIEW_PANEL_COUNT: OverviewPanelCount = 4;
+
 export interface DashboardPanel {
   id: Id;
-  slot: 1 | 2 | 3 | 4;
+  slot: PanelSlot;
   title?: string;
   target: PanelTarget | null;
 }

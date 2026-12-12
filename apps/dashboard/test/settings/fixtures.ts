@@ -63,6 +63,7 @@ export const settingsFixture: SettingsResponse = {
   },
   thresholds: { stallMinutes: 5, contextWarnPct: 85 },
   panels: [],
+  overviewPanelCount: 4,
   resourceSampling: false,
   alertSound: false,
   suppressedAlertRules: [],
