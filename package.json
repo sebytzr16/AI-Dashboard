@@ -22,6 +22,7 @@
     "dev:dashboard": "npm run build -w @aidash/contracts && npm run dev -w @aidash/dashboard",
     "build": "npm run build -w @aidash/contracts && npm run build -w @aidash/dashboard && npm run build -w @aidash/host",
     "start": "npm run build && npm run start -w @aidash/host",
+    "package": "node scripts/package.mjs",
     "test": "npm test --workspaces",
     "load": "node --import tsx scripts/load/runner.ts",
     "typecheck": "npm run typecheck --workspaces && npm run typecheck:load",
