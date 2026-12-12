@@ -25,6 +25,7 @@
     "package": "node scripts/package.mjs",
     "test": "npm test --workspaces",
     "load": "node --import tsx scripts/load/runner.ts",
+    "soak": "node --import tsx scripts/soak/run.mjs",
     "typecheck": "npm run typecheck --workspaces && npm run typecheck:load",
     "typecheck:load": "tsc -p scripts/load/tsconfig.json"
   },
