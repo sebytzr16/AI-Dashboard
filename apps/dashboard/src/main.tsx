@@ -7,6 +7,7 @@ import { bootPairingPath, startStream, shouldOpenStreamForCurrentPage } from './
 import { readDeviceToken, rotateOwnTokenIfDue } from './net/api';
 import { hasPendingTabletHandoff, hasTabletRecoveryState, tabletRecovery } from './net/tabletLink';
 import { isTabletOrigin } from './net/tabletDiscovery';
+import { registerServiceWorker } from './net/serviceWorker';
 import { readPath, shouldStartStream } from './app/router';
 import 'uplot/dist/uPlot.min.css';
 import './styles/tokens.css';
@@ -33,6 +34,8 @@ async function boot(): Promise<void> {
   if (import.meta.env.PROD && isTabletOrigin(window.location.origin) && 'serviceWorker' in navigator) {
     void navigator.serviceWorker.register('/tablet-sw.js').catch(() => undefined);
   }
+  // Register the offline app-shell worker so a cached shell survives a host outage.
+  registerServiceWorker();
   // Rotate this tablet's own credential before a stream can open with a stale one.
   if (!restoring) await rotateOwnTokenIfDue().catch(() => 'failed');
   const stopStream = restoring || shouldOpenStreamForCurrentPage(readPath()) ? startStream(tabletRecovery()) : () => {};

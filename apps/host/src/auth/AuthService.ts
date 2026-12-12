@@ -578,13 +578,19 @@ export class AuthService {
   /**
    * Host/Origin validation without requiring a credential. Used by the pairing
    * completion endpoint, which is intentionally reachable before pairing.
+   *
+   * `allowForeignOrigin` is only for the public liveness probe: the Host header is
+   * still validated, but any syntactically valid Origin may read the answer so a
+   * tablet can find a host whose LAN address changed.
    */
-  checkRequestOrigin(request: FastifyRequest): boolean {
+  checkRequestOrigin(request: FastifyRequest, options: { allowForeignOrigin?: boolean } = {}): boolean {
     const local = isLoopbackAddress(request.socket.remoteAddress);
     const host = parseHostHeader(request.headers.host, request.protocol === 'https');
     if (host === null || !this.hostAllowed(host, local)) return false;
     const origin = request.headers.origin;
-    return origin === undefined || originMatchesHost(origin, host);
+    if (origin === undefined) return true;
+    if (options.allowForeignOrigin === true) return normalizeOrigin(origin) !== null;
+    return originMatchesHost(origin, host);
   }
 
   /** HTTP admission. Returns null for denied requests; use `admit` when the status matters. */

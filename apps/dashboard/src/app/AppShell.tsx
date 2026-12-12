@@ -10,6 +10,7 @@ import { Agent } from '../screens/agent';
 import { Doctor } from '../screens/doctor';
 import { Glance } from '../screens/glance';
 import { useAutoGlance } from '../screens/glance/useIdleGlance';
+import { OfflineStart } from '../screens/offline';
 import { Overview } from '../screens/overview';
 import { Pair } from '../screens/pair';
 import { Performance } from '../screens/performance';
@@ -21,6 +22,7 @@ import { connectionPill, projectDisplayName } from '../store/selectors';
 import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson, rotateOwnTokenIfDue } from '../net/api';
 import { requestReconnect } from '../net/stream';
+import { rememberHost } from '../net/hostProbe';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
 import { AttentionAlerts } from '../components/AttentionAlerts';
 import { ConfirmDialog, EmptyState, ErrorBoundary, IconButton, formatRelativeAge } from '../components/ui';
@@ -31,6 +33,7 @@ import { collectAlerts, unacknowledgedAlertCount, useAcknowledgedAlerts } from '
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
 } from './router';
+import { useOfflineStart } from './useOfflineStart';
 
 export { navigate } from './router';
 
@@ -191,6 +194,14 @@ export function AppShell() {
   // Tick while reconnecting so the banner's last-seen age stays truthful.
   const now = useNow(connection === 'reconnecting' ? 1_000 : null);
   const lastSeen = snapshot ? formatRelativeAge(snapshot.asOf, now) : null;
+
+  // A cached shell with no live socket shows the offline start page after a grace
+  // period, even mid-session when the host dies with a snapshot still in memory.
+  const offlineStart = useOfflineStart(connection);
+
+  useEffect(() => {
+    if (connection === 'connected') rememberHost(window.location.origin);
+  }, [connection]);
 
   // Layout comes from settings when the host exposes it; failure keeps the snapshot panels.
   useEffect(() => {
@@ -363,14 +374,14 @@ export function AppShell() {
             </p>
           ) : null}
           {snapshot && snapshot.projects.length === 0 ? <NoProjectsNote /> : null}
-          {connection === 'reconnecting' ? (
+          {connection === 'reconnecting' && !offlineStart ? (
             <p className="banner" data-tone="warning" role="status">
               Disconnected from the host — reconnecting.
               {lastSeen ? ` Last seen ${lastSeen} ago.` : ' No data received yet.'}
               {' '}Live values may be out of date.
             </p>
           ) : null}
-          {connection === 'disconnected' && !snapshot ? (
+          {connection === 'disconnected' && !offlineStart ? (
             <p className="banner" data-tone="danger" role="status">
               Not connected to the host. Start the AI Dashboard host service to see live data.
             </p>
@@ -391,7 +402,7 @@ export function AppShell() {
             </p>
           ) : null}
         </div>
-        {screen(path)}
+        {offlineStart ? <OfflineStart /> : screen(path)}
       </main>
 
       <nav className="shell-nav" aria-label="Dashboard">

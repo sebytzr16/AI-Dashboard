@@ -419,9 +419,11 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     // Keep authentication on unknown API URLs that fall through to static or 404 handling.
     const isApi = path?.startsWith('/api/') || request.url.startsWith('/api/');
     if (isApi) reply.header('Cache-Control', 'no-store');
-    if (path !== undefined && SELF_VALIDATING_API_PATHS.has(path)) return;
-    if (!isApi) {
-      if (!auth.checkRequestOrigin(request)) {
+    if (!isApi || (path !== undefined && SELF_VALIDATING_API_PATHS.has(path))) {
+      // The liveness answer is readable from another LAN origin so the tablet can
+      // find a host whose address changed; Host validation still applies.
+      const allowForeignOrigin = path === HEALTH_PATH && request.method === 'GET';
+      if (!auth.checkRequestOrigin(request, { allowForeignOrigin })) {
         return reply.code(403).send({ code: 'forbidden', message: 'Request not authorized' });
       }
       return;
