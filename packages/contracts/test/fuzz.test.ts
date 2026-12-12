@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 import * as contracts from '../src/index.js';
 import {
   EVENT_TYPES,
+  LATENCY_STAGES,
+  LatencyRecorder,
   QUALITIES,
   catalogIntegrationId,
   isClientMessage,
   isEventType,
   isHostSequence,
   isQuality,
+  isServerMessage,
+  percentileFromSorted,
 } from '../src/index.js';
 
 /**
@@ -153,11 +157,174 @@ const VALID_CLIENT_MESSAGES: readonly unknown[] = [
   { type: 'ack', workSessionId: 'a'.repeat(4096), hostSequence: 1, extra: '🚀' },
 ];
 
+/** One valid frame per ServerMessage variant, shaped from src/protocol.ts. */
+const SERVER_EVENT_SOURCE = {
+  integrationId: 'claude',
+  sourceVersion: null,
+  connectionId: 'conn-1',
+  sourceSessionId: null,
+  method: 'hook',
+};
+
+const VALID_NORMALIZED_EVENT = {
+  type: 'agent.started',
+  schemaVersion: 1,
+  eventId: 'evt-1',
+  workSessionId: 'ws-1',
+  source: SERVER_EVENT_SOURCE,
+  observedTimestamp: '2026-01-01T00:00:00.000Z',
+  severity: 'info',
+  quality: 'exact',
+  containsSensitiveContent: false,
+  hostSequence: 0,
+  payload: {},
+};
+
+const VALID_HEALTH_EVENT = {
+  ...VALID_NORMALIZED_EVENT,
+  type: 'adapter.health',
+  eventId: 'evt-health',
+  payload: { status: 'healthy', lastEventAt: null },
+};
+
+const VALID_SNAPSHOT = {
+  schemaVersion: 1,
+  mode: 'live',
+  asOf: '2026-01-01T00:00:00.000Z',
+  throughHostSequence: 0,
+  workSession: null,
+  integrations: [],
+  connections: [],
+  projects: [],
+  runtimeSessions: [],
+  agents: [],
+  groups: [],
+  panels: [],
+  tasks: [],
+  worktrees: [],
+  alerts: [],
+  notes: [],
+  rollups: [],
+  samples: [],
+  recentEvents: [],
+};
+
+const VALID_METRIC_SAMPLE = {
+  workSessionId: 'ws-1',
+  metric: 'tokens',
+  scope: { kind: 'agent', id: 'agent-1' },
+  source: SERVER_EVENT_SOURCE,
+  measurement: { value: 1, quality: 'exact' },
+  unit: 'tokens',
+  periodStart: '2026-01-01T00:00:00.000Z',
+  periodEnd: '2026-01-01T00:01:00.000Z',
+  mode: 'delta',
+};
+
+const VALID_ALERT = {
+  id: 'alert-1',
+  ruleId: 'rule-1',
+  title: 'High latency',
+  workSessionId: 'ws-1',
+  severity: 'warning',
+  state: 'active',
+  raisedAt: '2026-01-01T00:00:00.000Z',
+  acknowledged: false,
+  suppressed: false,
+};
+
+const VALID_STATE_PATCH = {
+  baseRevision: 0,
+  revision: 1,
+  asOf: '2026-01-01T00:00:00.000Z',
+  groups: [],
+  rollups: [],
+};
+
+const VALID_SERVER_MESSAGES: readonly unknown[] = [
+  { type: 'hello', schemaVersion: 1, heartbeatMs: 15000, workSessionId: null, throughHostSequence: 0 },
+  { type: 'hello', schemaVersion: 1, heartbeatMs: 15000, workSessionId: 'ws-1', throughHostSequence: 42 },
+  { type: 'snapshot', snapshot: VALID_SNAPSHOT },
+  {
+    type: 'event.batch',
+    workSessionId: 'ws-1',
+    throughHostSequence: 3,
+    events: [VALID_NORMALIZED_EVENT],
+    state: VALID_STATE_PATCH,
+  },
+  { type: 'event.batch', workSessionId: null, throughHostSequence: 3, events: [] },
+  { type: 'metric.batch', workSessionId: 'ws-1', throughHostSequence: 4, samples: [VALID_METRIC_SAMPLE] },
+  { type: 'alert', alert: VALID_ALERT, hostSequence: 5 },
+  { type: 'adapter.health', event: VALID_HEALTH_EVENT },
+  { type: 'session.closed', workSessionId: 'ws-1', closedAt: '2026-01-01T00:00:00.000Z' },
+  { type: 'reset', workSessionId: null, reason: 'session_closed' },
+  { type: 'heartbeat', sentAt: '2026-01-01T00:00:00.000Z' },
+  {
+    type: 'gap',
+    workSessionId: 'ws-1',
+    throughHostSequence: 6,
+    requestedHostSequence: null,
+    oldestHostSequence: null,
+    reason: 'retention',
+  },
+  { type: 'error', code: 'bad_request', message: 'Malformed frame' },
+];
+
+const MALFORMED_SERVER_MESSAGES: readonly unknown[] = [
+  {},
+  Object.create({
+    type: 'hello',
+    schemaVersion: 2,
+    heartbeatMs: 15000,
+    workSessionId: null,
+    throughHostSequence: 0,
+  }),
+  { type: 'unknown' },
+  { type: 'hello' },
+  { type: 'hello', schemaVersion: 2, heartbeatMs: 15000, workSessionId: null, throughHostSequence: 0 },
+  { type: 'hello', schemaVersion: 1, heartbeatMs: -1, workSessionId: null, throughHostSequence: 0 },
+  { type: 'hello', schemaVersion: 1, heartbeatMs: 15000, workSessionId: '', throughHostSequence: 0 },
+  { type: 'hello', schemaVersion: 1, heartbeatMs: 15000, workSessionId: null, throughHostSequence: '0' },
+  { type: 'snapshot', snapshot: null },
+  { type: 'snapshot', snapshot: { ...VALID_SNAPSHOT, schemaVersion: 2 } },
+  { type: 'snapshot', snapshot: { ...VALID_SNAPSHOT, integrations: 'none' } },
+  { type: 'event.batch', workSessionId: 'ws-1', throughHostSequence: 0, events: 'none' },
+  { type: 'event.batch', workSessionId: 'ws-1', throughHostSequence: 0, events: [{}] },
+  {
+    type: 'event.batch',
+    workSessionId: 'ws-1',
+    throughHostSequence: 0,
+    events: [VALID_NORMALIZED_EVENT],
+    state: { baseRevision: 0 },
+  },
+  { type: 'metric.batch', workSessionId: 'ws-1', throughHostSequence: 0, samples: [{}] },
+  { type: 'alert', alert: VALID_ALERT },
+  { type: 'alert', alert: { ...VALID_ALERT, acknowledged: 'no' }, hostSequence: 0 },
+  { type: 'adapter.health', event: VALID_NORMALIZED_EVENT },
+  { type: 'session.closed', workSessionId: '', closedAt: '2026-01-01T00:00:00.000Z' },
+  { type: 'reset', workSessionId: null, reason: 'host_restart' },
+  { type: 'heartbeat', sentAt: '' },
+  {
+    type: 'gap',
+    workSessionId: null,
+    throughHostSequence: 0,
+    requestedHostSequence: -1,
+    oldestHostSequence: null,
+    reason: 'retention',
+  },
+  { type: 'error', code: 'bad_request' },
+  { type: '__proto__' },
+  { type: Symbol('hello') },
+  Object.create(null),
+  [['type', 'hello']],
+];
+
 const GUARDS: readonly [string, (value: unknown) => boolean][] = [
   ['isQuality', isQuality],
   ['isEventType', isEventType],
   ['isHostSequence', isHostSequence],
   ['isClientMessage', isClientMessage],
+  ['isServerMessage', isServerMessage],
 ];
 
 /**
@@ -169,6 +336,8 @@ const GUARDS: readonly [string, (value: unknown) => boolean][] = [
 const RUNTIME_EXPORTS: readonly string[] = [
   ...GUARDS.map(([name]) => name),
   'catalogIntegrationId',
+  'LatencyRecorder',
+  'percentileFromSorted',
 ];
 
 /** Positive and negative samples per guard, so each symbol has an explicit matrix. */
@@ -199,6 +368,10 @@ const GUARD_CASES: Readonly<Record<string, { accept: readonly unknown[]; reject:
   isClientMessage: {
     accept: VALID_CLIENT_MESSAGES,
     reject: [...MALFORMED_CLIENT_MESSAGES, ...HOSTILE_NON_STRINGS, ...INHERITED_MEMBERS, ...UNICODE_STRINGS],
+  },
+  isServerMessage: {
+    accept: VALID_SERVER_MESSAGES,
+    reject: [...MALFORMED_SERVER_MESSAGES, ...HOSTILE_NON_STRINGS, ...INHERITED_MEMBERS, ...UNICODE_STRINGS],
   },
 };
 
@@ -493,5 +666,61 @@ describe('contract fuzz: catalogIntegrationId', () => {
   it('still normalizes the known adapter alias', () => {
     expect(catalogIntegrationId('claude-code')).toBe('claude');
     expect(catalogIntegrationId('claude')).toBe('claude');
+  });
+});
+
+describe('contract fuzz: latency helpers', () => {
+  it('percentileFromSorted selects a rank without throwing for arbitrary input', () => {
+    const random = createFuzzRandom(0x1a7e);
+    const percentiles = [
+      0, 1, 50, 95, 99, 100, -1, -0.5, 101, 1e308,
+      Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY,
+    ];
+    for (let iteration = 0; iteration < 1000; iteration += 1) {
+      const sorted = Array.from({ length: randomInt(random, 0, 24) }, () =>
+        pick(random, [0, 0.5, 1, -0, -1, ...HOSTILE_NUMBERS]));
+      for (const percentile of percentiles) {
+        expect(
+          () => percentileFromSorted(sorted, percentile),
+          `percentileFromSorted threw on ${JSON.stringify(sorted)} at ${String(percentile)}`,
+        ).not.toThrow();
+        const result = percentileFromSorted(sorted, percentile);
+        expect(
+          result === null || typeof result === 'number',
+          `percentileFromSorted returned a non-number for ${String(percentile)}`,
+        ).toBe(true);
+      }
+    }
+    expect(percentileFromSorted([], 50)).toBeNull();
+    expect(percentileFromSorted([10, 20, 30], 50)).toBe(20);
+    expect(percentileFromSorted([10, 20, 30], 100)).toBe(30);
+  });
+
+  it('LatencyRecorder records arbitrary values and summarizes without throwing', () => {
+    const random = createFuzzRandom(0x1a7f);
+    for (const capacity of [1, 2, 7, 64, 2000]) {
+      const recorder = new LatencyRecorder(capacity);
+      for (let iteration = 0; iteration < 400; iteration += 1) {
+        const stage = pick(random, LATENCY_STAGES);
+        const valueMs = pick(random, [0, 0.5, 1, -0, -1, ...HOSTILE_NUMBERS]);
+        expect(() => recorder.record(stage, valueMs), 'LatencyRecorder.record threw').not.toThrow();
+      }
+      expect(() => recorder.stats(), 'LatencyRecorder.stats threw').not.toThrow();
+      const stats = recorder.stats();
+      for (const stage of LATENCY_STAGES) {
+        expect(() => recorder.count(stage), 'LatencyRecorder.count threw').not.toThrow();
+        const summary = stats[stage];
+        expect(summary.count).toBe(recorder.count(stage));
+        expect(summary.count).toBeLessThanOrEqual(capacity);
+        for (const percentile of [summary.p50, summary.p95, summary.p99]) {
+          expect(percentile === null || Number.isFinite(percentile)).toBe(true);
+        }
+        expect(typeof summary.estimated).toBe('boolean');
+      }
+      expect(() => recorder.clear(), 'LatencyRecorder.clear threw').not.toThrow();
+      for (const stage of LATENCY_STAGES) {
+        expect(recorder.count(stage)).toBe(0);
+      }
+    }
   });
 });
