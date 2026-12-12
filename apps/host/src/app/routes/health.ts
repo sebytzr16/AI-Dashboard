@@ -21,10 +21,13 @@ export interface HealthRouteOptions {
   secureChat: boolean;
   resourceSampling: boolean | (() => boolean);
   aggregateHistory: boolean;
+  /** Startup configuration problems replaced with safe defaults. */
+  configWarnings?: readonly string[] | (() => readonly string[]);
 }
 
 const DEFAULT_OPTIONS: HealthRouteOptions = {
   mode: 'demo', lan: false, secureChat: false, resourceSampling: false, aggregateHistory: false,
+  configWarnings: [],
 };
 
 function isLinkLocalAddress(address: string): boolean {
@@ -65,8 +68,11 @@ export function registerHealthRoutes(
     app.options(HEALTH_PATH, (request, reply) => tabletPreflight(request, reply, tablet.auth, 'GET'));
   }
   app.get<{ Querystring: { nonce?: string } }>(HEALTH_PATH, (request, reply) => {
-    const base: HealthResponse = diagnostics?.health() ??
+    const health = diagnostics?.health() ??
       { status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION };
+    const warnings = typeof resolved.configWarnings === 'function'
+      ? resolved.configWarnings() : resolved.configWarnings ?? [];
+    const base: HealthResponse = warnings.length > 0 ? { ...health, configWarnings: warnings } : health;
     // A request from the tablet's own Origin takes the discovery path below.
     if (tablet && (tablet.auth.checkRequestOrigin(request) || tabletCors(request, reply, tablet.auth))) {
       const target = tablet.auth.tabletOrigin(request);

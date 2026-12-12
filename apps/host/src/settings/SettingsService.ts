@@ -1,14 +1,12 @@
 import { isIP } from 'node:net';
-import { join } from 'node:path';
-import {
-  SettingsValidationError, defaultSettings, sanitizePersistedSettings, validateSettingsPatch,
-} from './schema.js';
+import { basename, join } from 'node:path';
+import { defaultSettings, sanitizePersistedSettings, validateSettingsPatch } from './schema.js';
 import type { HostSettings } from './schema.js';
 import {
   addressForInterface, interfaceNameForAddress, isLanAddress, listLanInterfaces, primaryLanAddress,
 } from './LanInterfaces.js';
 import type { LanInterface } from './LanInterfaces.js';
-import { readJsonIfExists, recoverAtomicWrite, resolveDataDir, writeJsonAtomic } from './storage.js';
+import { backupUnreadableFile, readJsonIfExists, recoverAtomicWrite, resolveDataDir, writeJsonAtomic } from './storage.js';
 
 export { listLanInterfaces, primaryLanAddress } from './LanInterfaces.js';
 export type { LanInterface } from './LanInterfaces.js';
@@ -74,6 +72,7 @@ function migrateSavedInterface(settings: HostSettings, interfaces: readonly LanI
 export class SettingsService {
   readonly filePath: string;
   private current: HostSettings;
+  private readonly startupWarnings: readonly string[];
   private writeChain: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<SettingsChangeListener>();
   private readonly appliers = new Set<SettingsChangeListener>();
@@ -83,7 +82,9 @@ export class SettingsService {
   constructor(options: SettingsServiceOptions = {}) {
     const dataDir = resolveDataDir(options.dataDir);
     this.filePath = join(dataDir, 'settings.json');
-    this.current = SettingsService.load(this.filePath);
+    const loaded = SettingsService.load(this.filePath);
+    this.current = loaded.settings;
+    this.startupWarnings = loaded.warnings;
   }
 
   read(): HostSettings {
@@ -93,6 +94,11 @@ export class SettingsService {
   /** Wait for any in-flight persisted write to settle; used on shutdown. */
   flush(): Promise<void> {
     return this.writeChain;
+  }
+
+  /** Problems found while loading settings.json at startup, one per replaced value. */
+  configWarnings(): readonly string[] {
+    return [...this.startupWarnings];
   }
 
   /**
@@ -266,16 +272,40 @@ export class SettingsService {
     return structuredClone(next);
   }
 
-  private static load(path: string): HostSettings {
+  /** Move a document we cannot use aside so the next write does not destroy it. */
+  private static preserveUnreadable(path: string, warnings: string[]): void {
     try {
-      recoverAtomicWrite(path);
-      const raw = readJsonIfExists(path);
-      if (raw === undefined) return defaultSettings();
-      return sanitizePersistedSettings(raw);
-    } catch (error) {
-      if (error instanceof SettingsValidationError) return defaultSettings();
-      console.warn('AI Dashboard settings file is unreadable; falling back to defaults');
-      return defaultSettings();
+      warnings.push(`settings.json was moved to ${basename(backupUnreadableFile(path))}`);
+    } catch {
+      warnings.push('settings.json could not be backed up; using defaults');
     }
+  }
+
+  private static load(path: string): { settings: HostSettings; warnings: string[] } {
+    const warnings: string[] = [];
+    // Promote a complete temp left by an interrupted write before reading.
+    recoverAtomicWrite(path);
+    let raw: unknown;
+    try {
+      raw = readJsonIfExists(path);
+    } catch (error) {
+      // A parse failure means the document is damaged and is preserved for
+      // inspection. An I/O failure (permissions, busy device) may be temporary,
+      // so a possibly valid file is left in place and only reported.
+      if (error instanceof SyntaxError) {
+        warnings.push('settings.json is not valid JSON; using defaults');
+        SettingsService.preserveUnreadable(path, warnings);
+      } else {
+        warnings.push('settings.json could not be read; using defaults');
+      }
+      return { settings: defaultSettings(), warnings };
+    }
+    if (raw === undefined) return { settings: defaultSettings(), warnings };
+    let unusableDocument = false;
+    const settings = sanitizePersistedSettings(raw, warnings, {
+      onUnusableDocument: () => { unusableDocument = true; },
+    });
+    if (unusableDocument) SettingsService.preserveUnreadable(path, warnings);
+    return { settings, warnings };
   }
 }

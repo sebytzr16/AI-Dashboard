@@ -266,16 +266,34 @@ export function validateSettingsPatch(value: unknown): Partial<HostSettings> {
   return patch;
 }
 
-/** Rebuild a complete settings object from persisted data, defaulting bad fields. */
-export function sanitizePersistedSettings(value: unknown): HostSettings {
+export interface PersistedSettingsOptions {
+  /** Called when the whole document is unusable (valid JSON but not an object). */
+  onUnusableDocument?: () => void;
+}
+
+/**
+ * Rebuild a complete settings object from persisted data, defaulting bad fields.
+ * Every field that cannot be used is reported through `warnings` so startup can
+ * surface it instead of silently discarding a user's configuration.
+ */
+export function sanitizePersistedSettings(
+  value: unknown,
+  warnings?: string[],
+  options: PersistedSettingsOptions = {},
+): HostSettings {
   const settings = defaultSettings();
-  if (!isPlainObject(value)) return settings;
+  if (!isPlainObject(value)) {
+    options.onUnusableDocument?.();
+    warnings?.push('settings.json must contain a JSON object; using defaults');
+    return settings;
+  }
   for (const key of Object.keys(value)) {
     // Server-derived metadata is never accepted from a client PATCH, but it is
     // restored from the persisted document so the last observation survives.
     if (key === 'lanLastAddress') {
       const address = value[key];
       if (typeof address === 'string' && isLanAddress(address)) settings.lanLastAddress = address;
+      else warnings?.push('settings.json: lanLastAddress is not a private LAN address; ignoring it');
       continue;
     }
     try {
@@ -286,8 +304,10 @@ export function sanitizePersistedSettings(value: unknown): HostSettings {
         patch.agentRoles = { ...DEFAULT_AGENT_ROLES, ...patch.agentRoles };
       }
       Object.assign(settings, patch);
-    } catch {
+    } catch (error) {
       // A corrupted field falls back to its default; other fields remain usable.
+      const detail = error instanceof SettingsValidationError ? error.message : `"${key}" is invalid`;
+      warnings?.push(`settings.json: ${detail}; using the default`);
     }
   }
   return settings;

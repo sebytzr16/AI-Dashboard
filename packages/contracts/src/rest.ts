@@ -8,9 +8,13 @@ import type { DashboardSnapshot, MetricRollup, MetricSample, MetricScope } from 
 export interface ApiError { code: string; message: string }
 export interface DiscoveryPin { installId: string; discoveryKey: string }
 export interface HealthResponse {
-  status: 'ok' | 'degraded'; version: string; schemaVersion: typeof SCHEMA_VERSION;
+  status: 'ok' | 'degraded';
+  version: string;
+  schemaVersion: typeof SCHEMA_VERSION;
   installId?: string;
   discoverySignature?: string;
+  /** Startup configuration problems replaced with safe defaults; absent when the config is valid. */
+  configWarnings?: readonly string[];
 }
 export interface CapabilitiesResponse {
   mode: 'demo' | 'live';
