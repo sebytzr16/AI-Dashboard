@@ -270,9 +270,18 @@ describe('Timeline event rows and details', () => {
   });
 
   it('waits for a host snapshot instead of inventing activity', () => {
+    holder.state = { snapshot: null, events: [], privacyMode: false, connection: 'disconnected' };
     const html = renderToStaticMarkup(<Timeline />);
-    expect(html).toContain('Waiting for the host');
+    expect(html).toContain('The host is unreachable');
+    expect(html).toContain('No data received yet');
     expect(html).not.toContain('All events');
+  });
+
+  it('shows a connecting indicator before the first host response', () => {
+    holder.state = { snapshot: null, events: [], privacyMode: false, connection: 'connecting' };
+    const html = renderToStaticMarkup(<Timeline />);
+    expect(html).toContain('Connecting to the host');
+    expect(html).not.toContain('The host is unreachable');
   });
 
   it('pages at the bounded buffer size and labels the session token rollup honestly', () => {

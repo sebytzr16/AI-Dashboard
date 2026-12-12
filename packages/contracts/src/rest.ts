@@ -29,6 +29,12 @@ export interface IntegrationsResponse {
   detected: readonly IntegrationDetectionView[];
   health: Readonly<Record<Id, AdapterHealthPayload>>;
   discovery: IntegrationDiscoveryState;
+  /**
+   * Read-only, machine-independent source hints per integration, with the host's
+   * home directory collapsed to `~`. Absolute paths stay on the host; a tool the
+   * host cannot resolve to an approved relative root is simply absent.
+   */
+  sourceRoots?: Readonly<Record<Id, string>>;
 }
 export interface ConnectIntegrationRequest {
   integrationId: Id;

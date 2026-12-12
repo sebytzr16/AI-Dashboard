@@ -17,7 +17,9 @@ import { connectionPill, projectDisplayName } from '../store/selectors';
 import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson } from '../net/api';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
-import { ConfirmDialog, EmptyState, IconButton } from '../components/ui';
+import { ConfirmDialog, EmptyState, IconButton, formatRelativeAge } from '../components/ui';
+import { NoProjectsNote } from '../components/states/EmptyStates';
+import { useNow } from '../screens/settings/useNow';
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
 } from './router';
@@ -125,6 +127,9 @@ export function AppShell() {
 
   const workSessionId = snapshot?.workSession?.id ?? null;
   const pill = connectionPill(connection, snapshot?.mode);
+  // Tick while reconnecting so the banner's last-seen age stays truthful.
+  const now = useNow(connection === 'reconnecting' ? 1_000 : null);
+  const lastSeen = snapshot ? formatRelativeAge(snapshot.asOf, now) : null;
 
   // Layout comes from settings when the host exposes it; failure keeps the snapshot panels.
   useEffect(() => {
@@ -225,6 +230,9 @@ export function AppShell() {
             onChange={(event) => selectProject(event.target.value || null)}
           >
             <option value="">Project: All projects</option>
+            {snapshot && snapshot.projects.length === 0 ? (
+              <option value="__no_projects__" disabled>No projects reported yet</option>
+            ) : null}
             {(snapshot?.projects ?? []).map((project) => (
               <option key={project.id} value={project.id}>
                 {`Project: ${projectDisplayName(project.id, snapshot?.projects ?? [], privacyMode)}`}
@@ -281,9 +289,12 @@ export function AppShell() {
               Demo mode — synthetic observations from the built-in mock source.
             </p>
           ) : null}
+          {snapshot && snapshot.projects.length === 0 ? <NoProjectsNote /> : null}
           {connection === 'reconnecting' ? (
             <p className="banner" data-tone="warning" role="status">
-              Disconnected from the host — attempting to reconnect. Live values may be out of date.
+              Disconnected from the host — reconnecting.
+              {lastSeen ? ` Last seen ${lastSeen} ago.` : ' No data received yet.'}
+              {' '}Live values may be out of date.
             </p>
           ) : null}
           {connection === 'disconnected' && !snapshot ? (

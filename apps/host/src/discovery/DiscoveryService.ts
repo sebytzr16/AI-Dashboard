@@ -45,6 +45,20 @@ function normalizePlatform(platform: NodeJS.Platform): CatalogPlatform {
   return 'linux';
 }
 
+/**
+ * Collapse the host home directory to `~` so a catalog root can be described
+ * without ever exposing an absolute path. Returns null when the root is outside
+ * home, in which case the dashboard must treat the location as unknown.
+ */
+function homeRelative(path: string, home: string): string | null {
+  const normalized = path.replace(/\\/gu, '/');
+  const normalizedHome = home.replace(/\\/gu, '/').replace(/\/+$/u, '');
+  if (normalizedHome.length === 0) return null;
+  if (normalized === normalizedHome) return '~';
+  const prefix = `${normalizedHome}/`;
+  return normalized.startsWith(prefix) ? `~/${normalized.slice(prefix.length)}` : null;
+}
+
 function defaultProbe(path: string, kind: DiscoveryEntry['kind']): DiscoveryProbeResult {
   try {
     const stats = lstatSync(path);
@@ -117,6 +131,21 @@ export class DiscoveryService {
       });
     }
     return [...entries.values()];
+  }
+
+  /**
+   * Machine-independent read hints for the catalog: the first approved root per
+   * integration with the home directory collapsed to `~`. Absolute paths stay on
+   * the host; unresolved roots are omitted rather than guessed.
+   */
+  sourceRoots(): Readonly<Record<Id, string>> {
+    const hints: Record<Id, string> = {};
+    for (const location of this.knownLocations()) {
+      if (hints[location.integrationId] !== undefined) continue;
+      const relative = homeRelative(location.path, this.home);
+      if (relative !== null) hints[location.integrationId] = relative;
+    }
+    return hints;
   }
 
   /** Expands the catalog with the injected host facts; no other path is ever probed. */

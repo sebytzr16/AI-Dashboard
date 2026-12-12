@@ -1,4 +1,3 @@
-import { Sparkles } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { RefCallback } from 'react';
 import { useDashboard } from '../../store';
@@ -6,9 +5,8 @@ import { maskAgentName } from '../../store/privacy';
 import { resolvePanelsState, selectLiveOverflow } from '../../store/selectors';
 import { navigate } from '../../app/router';
 import { requestReconnect } from '../../net/stream';
-import {
-  EmptyState, SkeletonPanel,
-} from '../../components/ui';
+import { SkeletonPanel } from '../../components/ui';
+import { HostUnreachableState, NoAgentsState } from '../../components/states/EmptyStates';
 import { AgentPanel } from './AgentPanel';
 import { GroupPanel } from './GroupPanel';
 import { StatRow } from './StatRow';
@@ -85,32 +83,30 @@ export function Overview() {
   // this stays a plain text line instead of a link.
   const overflow = selectLiveOverflow(snapshot, panels);
 
+  if (connection === 'disconnected' || connection === 'reconnecting') {
+    return (
+      <div className="page overview-fit overview-fit-message" ref={rootRef}>
+        <HostUnreachableState
+          connection={connection}
+          asOf={snapshot?.asOf ?? null}
+          onRetry={requestReconnect}
+        />
+      </div>
+    );
+  }
+
   if (!snapshot) {
-    if (connection === 'disconnected' || connection === 'reconnecting') {
-      return (
-        <div className="page overview-fit overview-fit-message" ref={rootRef}>
-          <EmptyState
-            title="Waiting for the host"
-            description="The dashboard has no snapshot yet. Keep the host service running on this computer and reconnect."
-            action={<button type="button" className="btn btn-primary" onClick={requestReconnect}>Retry now</button>}
-          />
-        </div>
-      );
-    }
     return <OverviewSkeleton rootRef={rootRef} />;
   }
 
   if (!hasData) {
     return (
       <div className="page overview-fit overview-fit-message" ref={rootRef}>
-        <EmptyState
-          title="No agents detected yet"
-          description="Connect a coding tool or start the demo source, then keep a WorkSession open while you work. Panels appear automatically once activity arrives."
-          icon={<Sparkles size={20} />}
-          action={<a className="btn btn-primary" href="/settings" onClick={(event) => {
-            event.preventDefault();
-            navigate('/settings');
-          }}>Open settings</a>}
+        <NoAgentsState
+          snapshotConnections={snapshot.connections}
+          snapshotIntegrations={snapshot.integrations}
+          projects={snapshot.projects}
+          onOpenSettings={() => navigate('/settings')}
         />
       </div>
     );
