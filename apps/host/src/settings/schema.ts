@@ -29,6 +29,7 @@ export function defaultSettings(): HostSettings {
     maskCode: true,
     captureContent: false,
     retainAnonymousAggregates: false,
+    aggregateRetentionDays: 14,
     autoDeleteHours: null,
     maxContentMB: 64,
     theme: 'dark',
@@ -227,6 +228,9 @@ export function validateSettingsPatch(value: unknown): Partial<HostSettings> {
       case 'maskCode': patch.maskCode = readBoolean(fieldValue, key); break;
       case 'captureContent': patch.captureContent = readBoolean(fieldValue, key); break;
       case 'retainAnonymousAggregates': patch.retainAnonymousAggregates = readBoolean(fieldValue, key); break;
+      case 'aggregateRetentionDays':
+        patch.aggregateRetentionDays = readInteger(fieldValue, key, 1, 365);
+        break;
       case 'autoDeleteHours':
         patch.autoDeleteHours = fieldValue === null ? null : readInteger(fieldValue, key, 1, 8760);
         break;

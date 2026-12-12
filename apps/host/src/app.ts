@@ -30,6 +30,7 @@ import { ContentStore } from './privacy/ContentStore.js';
 import { MetricAggregator } from './metrics/MetricAggregator.js';
 import { AlertEngine } from './alerts/AlertEngine.js';
 import { AggregateHistory } from './db/AggregateHistory.js';
+import type { AggregateStoreStats } from './db/AggregateHistory.js';
 import { DiagnosticsService } from './diagnostics/DiagnosticsService.js';
 import { RealtimeHub } from './realtime/RealtimeHub.js';
 import { MockSource } from './mock/MockSource.js';
@@ -46,6 +47,8 @@ import { registerStreamRoutes } from './app/routes/stream.js';
 
 const ALERT_SWEEP_MS = 15_000;
 const GIT_SYNC_MS = 5_000;
+/** No ingested event for this long means nothing is being monitored, so compaction may run. */
+const HOST_ACTIVITY_IDLE_MS = 5 * 60_000;
 /** Routes that must work before a device is paired. */
 const PUBLIC_API_PATHS = new Set(['/api/v1/health', '/api/v1/pair/complete']);
 const NO_CAPABILITIES: AdapterCapabilities = Object.freeze(
@@ -119,7 +122,19 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   const acceptsAlert = (alert: Alert) => projection.acceptsAlert(alert);
   const alerts = new AlertEngine(config.stallMs);
   const diagnostics = new DiagnosticsService();
-  const aggregateHistory = new AggregateHistory({ enabled: config.aggregateHistory === true, ...(config.dbPath ? { path: config.dbPath } : {}) });
+  // A WorkSession can stay open for the whole process, so idleness comes from real
+  // ingest activity rather than the mere existence of a session.
+  let lastActivityAt = 0;
+  const isHostActive = (): boolean => Date.now() - lastActivityAt < HOST_ACTIVITY_IDLE_MS;
+  const aggregateHistory = new AggregateHistory({
+    enabled: config.aggregateHistory === true,
+    ...(config.dbPath ? { path: config.dbPath } : {}),
+    retentionDays: () => currentSettings.aggregateRetentionDays,
+    ...(config.aggregateMaintenanceIntervalMs !== undefined
+      ? { maintenanceIntervalMs: config.aggregateMaintenanceIntervalMs } : {}),
+    // Expired-row deletion always runs; only VACUUM waits until no event has arrived recently.
+    isActive: isHostActive,
+  });
   const content = new ContentStore(1_048_576, 256, 16_384,
     (id) => sessions.accepts(id) && (sessions.current()?.captureContent ?? false));
   const mock = new MockSource(config.demoScenario);
@@ -141,6 +156,8 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   });
 
   function ingest(event: AdapterEvent): void {
+    // Any observed or synthetic event means the host is not idle; VACUUM must wait.
+    lastActivityAt = Date.now();
     const overloaded = bus.overloadCount();
     const [outcome] = bus.enqueueBatch([event]);
     if (outcome === 'overloaded' && bus.overloadCount() > overloaded) diagnostics.noteIngestionOverload();
@@ -539,7 +556,17 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       resourceSampling: () => currentSettings.resourceSampling,
       aggregateHistory: aggregateHistory.enabled,
     });
-    app.get('/api/v1/diagnostics', () => ({ ingestion: diagnostics.ingestion(bus) }));
+    app.get('/api/v1/diagnostics', async () => {
+      // Diagnostics is read-only; a store that cannot be read must not turn it into a 500.
+      let storeStats: AggregateStoreStats | null = null;
+      try {
+        storeStats = aggregateHistory.stats();
+      } catch (error: unknown) {
+        console.warn('Aggregate history stats failed:',
+          error instanceof Error ? error.message : 'unknown error');
+      }
+      return { ingestion: diagnostics.ingestion(bus), store: storeStats };
+    });
     registerSnapshotRoutes(app, snapshot);
     registerTelemetryRoutes(app, store, snapshot);
     registerWorkSessionRoutes(app, sessions, startSession, publishBoundary, {
@@ -572,6 +599,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       return reply.code(404).send({ code: 'not_found', message: 'Route not found' });
     });
     await startSession({ captureContent: startupSettings.captureContent });
+    await aggregateHistory.start();
     sweepTimer = setInterval(sweepAlerts, ALERT_SWEEP_MS).unref();
     await app.ready();
     return Object.assign(app, { listenHost: () => listeners.listen(port) }) as unknown as FastifyInstance & { listenHost(): Promise<string> };

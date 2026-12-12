@@ -48,6 +48,7 @@ export const settingsFixture: SettingsResponse = {
   maskCode: true,
   captureContent: false,
   retainAnonymousAggregates: false,
+  aggregateRetentionDays: 14,
   autoDeleteHours: null,
   maxContentMB: 64,
   theme: 'dark',
