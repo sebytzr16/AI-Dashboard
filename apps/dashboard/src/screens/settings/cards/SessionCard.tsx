@@ -6,7 +6,7 @@ import {
 } from '../../../components/ui';
 import { useDashboard } from '../../../store';
 import {
-  isWakeLockAvailable, useKeepAwakePreference, useWakeLockActive, wakeLockStatusText,
+  DIM_AFTER_MS, isWakeLockAvailable, useDimIdlePreference, useKeepAwakePreference, useWakeLockActive, wakeLockStatusText,
 } from '../../../lib/kiosk';
 import type { WakeLockStatus } from '../../../lib/kiosk';
 import { endCurrentWorkSession, loadCurrentWorkSession } from '../api';
@@ -48,8 +48,10 @@ export function SessionCard({ settings, snapshotSession, onSaved }: SessionCardP
   const [endSuccess, setEndSuccess] = useState<string | null>(null);
 
   const keepAwake = useKeepAwakePreference();
+  const dimIdle = useDimIdlePreference();
   const wakeLockActive = useWakeLockActive();
   const wakeLockStatus: WakeLockStatus = { available: isWakeLockAvailable(), active: wakeLockActive };
+  const dimMinutes = Math.round(DIM_AFTER_MS / 60_000);
 
   useEffect(() => {
     let cancelled = false;
@@ -197,13 +199,19 @@ export function SessionCard({ settings, snapshotSession, onSaved }: SessionCardP
           <span className="settings-row-title">Wall tablet</span>
           <SettingToggle
             title="Keep screen on"
-            help="Holds a screen wake lock while this page is visible so the dashboard tablet does not sleep. On by default."
+            help="Holds a screen wake lock while this page is visible so the dashboard tablet does not sleep. On by default when the dashboard runs installed or full screen."
             checked={keepAwake.enabled}
             onChange={keepAwake.setEnabled}
           />
           <p className={`settings-row-help${wakeLockStatus.available ? '' : ' settings-reason'}`} role="status">
             {wakeLockStatusText(wakeLockStatus, keepAwake.enabled)}
           </p>
+          <SettingToggle
+            title="Dim when idle"
+            help={`Fades the dashboard after ${dimMinutes} minutes without new events to reduce burn-in. An active alert keeps the dashboard bright; tap to wake.`}
+            checked={dimIdle.enabled}
+            onChange={dimIdle.setEnabled}
+          />
           <div className="settings-row">
             <span className="settings-row-text">
               <span className="settings-row-title">Full screen</span>

@@ -289,6 +289,38 @@ describe('dashboard state', () => {
     expect(useDashboard.getState().reconnectCount).toBe(base + 2);
   });
 
+  it('advances a monotonic activity tick for newly received events, even without a cursor change', () => {
+    const store = useDashboard.getState();
+    store.applySnapshot(makeSnapshot());
+    const baseline = useDashboard.getState().activityTick;
+
+    // A reconnect replay can carry recent events while throughHostSequence stays put.
+    store.applySnapshot(makeSnapshot({ recentEvents: [agentEvent(9)] }));
+    expect(useDashboard.getState().cursor.lastHostSequence).toBe(10);
+    expect(useDashboard.getState().activityTick).toBe(baseline + 1);
+
+    const afterReplay = useDashboard.getState().activityTick;
+    store.applyEventBatch([agentEvent(11)], { workSessionId: 'ws1', lastHostSequence: 11 });
+    expect(useDashboard.getState().activityTick).toBe(afterReplay + 1);
+
+    // A duplicate batch delivered again is not new activity.
+    const afterFresh = useDashboard.getState().activityTick;
+    store.applyEventBatch([agentEvent(11)], { workSessionId: 'ws1', lastHostSequence: 11 });
+    expect(useDashboard.getState().activityTick).toBe(afterFresh);
+  });
+
+  it('does not treat a snapshot replay that adds no events as activity', () => {
+    const store = useDashboard.getState();
+    store.applySnapshot(makeSnapshot({ recentEvents: [agentEvent(9)] }));
+    const baseline = useDashboard.getState().activityTick;
+
+    // mergeEvents allocates a new array even when every event is already known; the
+    // tick must follow the newly added events, not the array identity, or a steady
+    // snapshot stream restarts the idle timer forever and dimming never fires.
+    store.applySnapshot(makeSnapshot({ recentEvents: [agentEvent(9)] }));
+    expect(useDashboard.getState().activityTick).toBe(baseline);
+  });
+
   it('deduplicates event batches by host sequence and event id', () => {
     const store = useDashboard.getState();
     store.applySnapshot(makeSnapshot());

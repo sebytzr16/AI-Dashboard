@@ -89,6 +89,36 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 
 .shell-tabs { display: none; }
 
+/* ---------- kiosk ---------- */
+
+.shell-wakelock {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-pill);
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid rgba(245, 184, 92, .35);
+}
+
+.idle-dim {
+  position: fixed;
+  inset: 0;
+  /* Below the header and bottom nav so the alert bell, transport state and the done action
+     stay readable while the sheet dims; those undimmed layers are never covered. */
+  z-index: calc(var(--z-header) - 1);
+  /* Never intercept input: the first tap both wakes the overlay and reaches the control beneath. */
+  pointer-events: none;
+  background: var(--canvas-sunken);
+  opacity: .82;
+  transition: opacity var(--motion-slow) ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .idle-dim { transition: none; }
+}
+
 .shell-brand {
   display: inline-flex;
   align-items: center;

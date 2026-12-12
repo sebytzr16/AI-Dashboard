@@ -1,6 +1,6 @@
 import {
   Activity, Bell, Circle, Clock3, Eye, EyeOff, GitFork, LayoutGrid, Loader2, Maximize2, Minimize2, Settings, Stethoscope,
-  Wifi, WifiOff,
+  SunDim, Wifi, WifiOff,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
@@ -23,7 +23,9 @@ import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson, rotateOwnTokenIfDue } from '../net/api';
 import { requestReconnect } from '../net/stream';
 import { rememberHost } from '../net/hostProbe';
-import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
+import {
+  isWakeLockAvailable, useDimIdlePreference, useFullscreen, useIdleDim, useKeepAwakePreference, useWakeLock, useWakeLockActive,
+} from '../lib/kiosk';
 import { AttentionAlerts } from '../components/AttentionAlerts';
 import { ConfirmDialog, EmptyState, ErrorBoundary, IconButton, ShortcutHelp, formatRelativeAge } from '../components/ui';
 import { NoProjectsNote } from '../components/states/EmptyStates';
@@ -92,6 +94,25 @@ export function FullscreenButton() {
     >
       {active ? <Minimize2 size={19} aria-hidden="true" /> : <Maximize2 size={19} aria-hidden="true" />}
     </IconButton>
+  );
+}
+
+/**
+ * Small kiosk indicator. It stays out of the way while the wake lock works and appears only when
+ * the owner asked to keep the screen on but the browser cannot hold, or has dropped, the lock.
+ */
+export function WakeLockIndicator() {
+  const keepAwake = useKeepAwakePreference();
+  const active = useWakeLockActive();
+  if (!keepAwake.enabled) return null;
+  const available = isWakeLockAvailable();
+  if (available && active) return null;
+  const label = available ? 'Screen wake lock paused' : 'Screen wake lock unavailable';
+  return (
+    <span className="shell-wakelock" data-wakelock={available ? 'lost' : 'unsupported'} role="status" title={label}>
+      <SunDim size={15} aria-hidden="true" />
+      <span className="sr-only">{label}</span>
+    </span>
   );
 }
 
@@ -192,6 +213,14 @@ export function AppShell() {
       window.clearInterval(timer);
     };
   }, []);
+
+  // Burn-in dimming only runs when the page is visible; the monotonic tick changes for every
+  // newly received event, so a replay that leaves the cursor sequence untouched still restarts
+  // the idle window. An active alert suppresses the overlay and restarts the idle window, so
+  // alert cards and text are never dimmed; the sheet stays readable until the alert is cleared.
+  const dimIdle = useDimIdlePreference();
+  const activityTick = useDashboard((state) => state.activityTick);
+  const dimmed = useIdleDim(dimIdle.enabled, activityTick, undefined, alertCount > 0);
 
   const workSessionId = snapshot?.workSession?.id ?? null;
   const pill = connectionPill(connection, snapshot?.mode);
@@ -340,6 +369,7 @@ export function AppShell() {
             {pill.label}
           </span>
           <FullscreenButton />
+          <WakeLockIndicator />
           <IconButton
             label={privacyMode ? 'Privacy mode on' : 'Privacy mode off'}
             pressed={privacyMode}
@@ -454,6 +484,8 @@ export function AppShell() {
       >
         {CONFIRMATION_TEXT}
       </ConfirmDialog>
+
+      {dimmed ? <div className="idle-dim" aria-hidden="true" /> : null}
     </div>
   );
 }

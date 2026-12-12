@@ -299,10 +299,44 @@ export function useWakeLock(enabled: boolean): WakeLockStatus {
 
 // ---------- keep-awake preference ----------
 
+/** Installed app window (standalone or fullscreen), as opposed to a normal browser tab. */
+export function isInstalledApp(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  try {
+    return window.matchMedia('(display-mode: standalone)').matches
+      || window.matchMedia('(display-mode: fullscreen)').matches;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Launch-time display mode, snapshotted once per session. The top-bar FullscreenButton flips
+ * `(display-mode: fullscreen)` on a normal tab, so re-evaluating it on every read would silently
+ * change the default without writing storage or notifying subscribers. Only the mode the app
+ * launched in seeds the default; an explicit toggle always wins through storage.
+ */
+let launchedInstalledApp: boolean | null = null;
+
+function launchKeepAwakeDefault(): boolean {
+  if (launchedInstalledApp === null) launchedInstalledApp = isInstalledApp();
+  return launchedInstalledApp;
+}
+
+/** Test hook: forgets the launch-time snapshot so the next read re-samples the current mode. */
+export function resetKeepAwakeLaunchModeForTests(): void {
+  launchedInstalledApp = null;
+}
+
+/** Keeping the tablet awake only makes sense by default in the installed app window. */
+export function defaultKeepAwake(): boolean {
+  return launchKeepAwakeDefault();
+}
+
 const keepAwakeListeners = new Set<() => void>();
 
 export function readKeepAwakePreference(): boolean {
-  return readStoredFlag(KEEP_AWAKE_STORAGE_KEY, true);
+  return readStoredFlag(KEEP_AWAKE_STORAGE_KEY, defaultKeepAwake());
 }
 
 export function writeKeepAwakePreference(enabled: boolean): void {
@@ -317,8 +351,87 @@ export function subscribeKeepAwakePreference(listener: () => void): () => void {
   };
 }
 
-/** Shared toggle state (default on) so the shell and the settings card stay in sync. */
+/** Shared keep-awake state, so the shell and the settings card stay in sync. */
 export function useKeepAwakePreference(): { enabled: boolean; setEnabled: (next: boolean) => void } {
   const enabled = useSyncExternalStore(subscribeKeepAwakePreference, readKeepAwakePreference, readKeepAwakePreference);
   return { enabled, setEnabled: writeKeepAwakePreference };
+}
+
+// ---------- idle dim ----------
+
+/** Idle time without new events before the burn-in overlay fades in. */
+export const DIM_AFTER_MS = 5 * 60 * 1000;
+
+export const DIM_IDLE_STORAGE_KEY = 'aidash.dimWhenIdle';
+
+const dimIdleListeners = new Set<() => void>();
+
+export function readDimIdlePreference(): boolean {
+  return readStoredFlag(DIM_IDLE_STORAGE_KEY, false);
+}
+
+export function writeDimIdlePreference(enabled: boolean): void {
+  writeStoredFlag(DIM_IDLE_STORAGE_KEY, enabled);
+  for (const listener of dimIdleListeners) listener();
+}
+
+export function subscribeDimIdlePreference(listener: () => void): () => void {
+  dimIdleListeners.add(listener);
+  return () => {
+    dimIdleListeners.delete(listener);
+  };
+}
+
+/** Opt-in burn-in reduction; off unless the owner turns it on for the wall tablet. */
+export function useDimIdlePreference(): { enabled: boolean; setEnabled: (next: boolean) => void } {
+  const enabled = useSyncExternalStore(subscribeDimIdlePreference, readDimIdlePreference, readDimIdlePreference);
+  return { enabled, setEnabled: writeDimIdlePreference };
+}
+
+/**
+ * Dims the dashboard after `idleMs` without a new `activityKey` (a new event). The timeout only
+ * runs while the page is visible; any tap or key press wakes it and restarts the idle window.
+ * While `suppressed` is set (an active alert) the sheet stays bright and the idle window restarts,
+ * so the overlay never hides alert content.
+ */
+export function useIdleDim(
+  enabled: boolean,
+  activityKey: number,
+  idleMs = DIM_AFTER_MS,
+  suppressed = false,
+): boolean {
+  const [dimmed, setDimmed] = useState(false);
+  const [reset, setReset] = useState(0);
+
+  useEffect(() => {
+    function onVisibilityChange(): void {
+      // The cleanup clears the timeout while hidden; becoming visible starts a fresh window.
+      setReset((tick) => tick + 1);
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+
+  useEffect(() => {
+    setDimmed(false);
+    if (!enabled || suppressed || document.visibilityState === 'hidden') return;
+    const timer = setTimeout(() => setDimmed(true), idleMs);
+    return () => clearTimeout(timer);
+  }, [enabled, suppressed, activityKey, idleMs, reset]);
+
+  useEffect(() => {
+    if (!dimmed) return;
+    const wake = (): void => {
+      setDimmed(false);
+      setReset((tick) => tick + 1);
+    };
+    window.addEventListener('pointerdown', wake, true);
+    window.addEventListener('keydown', wake, true);
+    return () => {
+      window.removeEventListener('pointerdown', wake, true);
+      window.removeEventListener('keydown', wake, true);
+    };
+  }, [dimmed]);
+
+  return dimmed;
 }
