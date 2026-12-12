@@ -32,6 +32,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 import { buildApp } from '../../src/app.js';
+import { AuthService } from '../../src/auth/AuthService.js';
 import { SettingsService } from '../../src/settings/SettingsService.js';
 
 const directories: string[] = [];
@@ -273,6 +274,32 @@ describe('host shutdown', () => {
       await terminateSocket(socket);
       vi.restoreAllMocks();
       // A failed run can leave the host closing; the assertion above reports it.
+      void host.close().catch(() => undefined);
+      cleanup(directory);
+    }
+  });
+
+  it('keeps closing the remaining resources when a cleanup step rejects', async () => {
+    const directory = dataDir();
+    const settings = new SettingsService({ dataDir: directory });
+    const realFlush = settings.flush.bind(settings);
+    let flushes = 0;
+    vi.spyOn(settings, 'flush').mockImplementation(async () => {
+      flushes += 1;
+      await realFlush();
+    });
+    vi.spyOn(AuthService.prototype, 'flush').mockRejectedValue(new Error('device store write failed'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const host = await buildApp({ mode: 'demo', dataDir: directory, port: 0, bindAddress: null, settings });
+    const flushesBeforeClose = flushes;
+    try {
+      await expect(host.close()).rejects.toThrow(AggregateError);
+      // The pre-close and post-close flushes both ran after the rejected auth flush.
+      expect(flushes - flushesBeforeClose).toBe(2);
+      expect(warn).toHaveBeenCalledWith('A host resource could not be closed on shutdown:',
+        'device store write failed');
+    } finally {
+      vi.restoreAllMocks();
       void host.close().catch(() => undefined);
       cleanup(directory);
     }

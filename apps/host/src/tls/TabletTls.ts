@@ -26,7 +26,7 @@ export class TabletTls {
   private readonly filePath: string;
   private authority: Authority | null = null;
   private initialization: Promise<string> | undefined;
-  private leaf: { address: string; expires: number; material: TabletTlsMaterial } | null = null;
+  private leaf: { address: string; validFrom: number; expires: number; material: TabletTlsMaterial } | null = null;
 
   constructor(dataDir?: string, private readonly now: () => number = Date.now) {
     this.filePath = join(resolveDataDir(dataDir), 'tls', 'ca.json');
@@ -42,7 +42,9 @@ export class TabletTls {
     if (!authority) return null;
     const now = this.now();
     const caExpires = +authority.certificate.validToDate;
-    if (this.leaf?.address === address && this.leaf.expires > now &&
+    // A cached leaf is only reusable while the current clock is inside its
+    // validity window; after a backward clock change its start date is ahead.
+    if (this.leaf?.address === address && this.leaf.validFrom <= now && this.leaf.expires > now &&
         (this.leaf.expires === caExpires || this.leaf.expires - now > RENEW_BEFORE_MS)) {
       return this.leaf.material;
     }
@@ -57,7 +59,7 @@ export class TabletTls {
       issuerKey: authority.key, issuerPublicKey: authority.certificate.publicKey,
     });
     const material = { key: keys.privateKey.export({ format: 'pem', type: 'pkcs8' }), cert };
-    this.leaf = { address, expires, material };
+    this.leaf = { address, validFrom: +validFrom, expires, material };
     return material;
   }
 

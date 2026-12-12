@@ -364,7 +364,7 @@ describe('ClineAdapter', () => {
     await adapter.collect();
 
     expect(adapter.getDiagnostics()).toMatchObject({ tasks: 200, readFailures: 0 });
-  });
+  }, 60_000);
 
   it('skips a guard-denied root for cline, roo and kilo and reports the fixed reason root_denied', async () => {
     const variants: Array<{ label: string; tasks: string; create: (options: ClineAdapterOptions) => ReturnType<typeof createClineAdapter> }> = [

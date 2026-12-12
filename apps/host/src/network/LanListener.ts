@@ -412,17 +412,28 @@ export class LanListener {
     }
     // Persist until the newest observation is the one already saved; a transient
     // write failure is retried on the next tick instead of being marked handled.
-    if (address !== null && address !== this.persistedAddress && address !== this.pendingAddress) {
+    if (address !== null && address !== this.persistedAddress) {
       this.notifyObserved(name, address);
     }
   }
 
   private notifyObserved(name: string | null, address: string): void {
     if (name === null) return;
+    // One write at a time. A newer observation is picked up once the in-flight
+    // write settles, so two overlapping writes cannot leave storage on a stale one.
+    if (this.pendingAddress !== null) return;
     this.pendingAddress = address;
     const settle = (saved: boolean): void => {
       if (this.pendingAddress === address) this.pendingAddress = null;
-      if (saved && address === this.observedAddress) this.persistedAddress = address;
+      if (!saved) return;
+      // Record what storage now holds even if the observation moved on while the
+      // write was in flight; otherwise the next tick compares against a stale value
+      // and never corrects a saved address that the write overwrote.
+      this.persistedAddress = address;
+      const observed = this.observedAddress;
+      if (observed !== null && observed !== this.persistedAddress) {
+        this.notifyObserved(this.watchInterface, observed);
+      }
     };
     const report = (error: unknown): void => {
       settle(false);

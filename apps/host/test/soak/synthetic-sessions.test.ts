@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AdapterEvent } from '@aidash/contracts';
 import {
@@ -56,6 +56,19 @@ describe('soak synthetic sessions', () => {
     expect(ticks.some((line) => line?.usage !== null && line?.usage !== undefined)).toBe(true);
     expect(ticks.some((line) => line?.role === 'user')).toBe(true);
     expect(ticks.some((line) => line?.blocks.some((block) => block.type === 'tool_result'))).toBe(true);
+  });
+
+  it('counts only the appends that succeed when one session write fails', async () => {
+    const home = tempHome();
+    const sessions = new SyntheticSessions({
+      homeDir: home, codexSessionId: CODEX_SESSION, claudeSessionId: CLAUDE_SESSION, model: MODEL,
+    });
+    await sessions.init(timestamp);
+    // Remove the Claude project directory so its append fails after Codex's succeeds.
+    rmSync(dirname(sessions.paths.claudeFile), { recursive: true, force: true });
+
+    await expect(sessions.appendOne(timestamp)).rejects.toThrow();
+    expect(sessions.appended).toBe(1);
   });
 
   it('writes sessions the real Codex adapter ingests without a source write', async () => {

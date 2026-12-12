@@ -143,6 +143,36 @@ describe('load harness', () => {
     }
   });
 
+  it('does not feed or count records once a session stream is destroyed', async () => {
+    vi.useFakeTimers();
+    const root = await makeRoot('load-dead-stream-');
+    let writeCalls = 0;
+    try {
+      const generator = new LoadGenerator({
+        codexHome: join(root, 'codex'),
+        claudeHome: join(root, 'claude'),
+        agents: 1,
+        ratePerAgent: 5,
+        flushIntervalMs: 20,
+        createStream: () => destroyedStream(() => { writeCalls += 1; }),
+      });
+      await generator.init();
+      generator.start();
+      await vi.advanceTimersByTimeAsync(1_000);
+      const stats = generator.stats();
+      await generator.stop();
+
+      // A dead stream must never receive a chunk, and its records are dropped,
+      // never reported as written.
+      expect(writeCalls).toBe(0);
+      expect(stats.eventsWritten).toBe(0);
+      expect(stats.dropped).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not drop records while the queued bytes stay below a large cap', async () => {
     vi.useFakeTimers();
     const root = await makeRoot('load-backpressure-large-');
@@ -390,6 +420,25 @@ function contractEvent(sequence: number): NormalizedEvent {
     workSessionId: 'ws-load',
     payload: { messageId: `msg-${sequence}` },
     hostSequence: sequence,
+  };
+}
+
+/** Already destroyed, like a stream whose underlying fd failed; counts write attempts. */
+function destroyedStream(onWrite: () => void): LoadWriteStream {
+  return {
+    writableLength: 0,
+    writableEnded: false,
+    destroyed: true,
+    on(): unknown {
+      return undefined;
+    },
+    write(): boolean {
+      onWrite();
+      return false;
+    },
+    end(callback?: () => void): void {
+      callback?.();
+    },
   };
 }
 

@@ -237,6 +237,10 @@ export class LoadGenerator {
       const writeCount = Math.min(pending, MAX_RECORDS_PER_PUMP);
       if (pending > writeCount) this.droppedCount += pending - writeCount;
       agent.scheduled = due;
+      if (agent.stream.destroyed || agent.stream.writableEnded) {
+        this.droppedCount += writeCount;
+        continue;
+      }
       if (agent.stream.writableLength >= this.options.maxQueuedBytesPerAgent) {
         this.droppedCount += writeCount;
         continue;
@@ -247,9 +251,11 @@ export class LoadGenerator {
         lines.push(...this.nextRecords(agent, timestamp));
       }
       const chunk = lines.join('');
+      // Only count records once the stream has accepted the chunk; a failed
+      // stream is detected above and its records are reported as dropped.
+      agent.stream.write(chunk);
       this.eventCount += lines.length;
       this.byteCount += Buffer.byteLength(chunk);
-      agent.stream.write(chunk);
     }
   }
 

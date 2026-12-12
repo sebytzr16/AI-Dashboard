@@ -124,9 +124,12 @@ export function NoAgentsState({
   const useFetch = integrationsData === undefined;
   const data = useFetch ? fetched.data : integrationsData;
   const loading = useFetch && fetched.loading;
+  // Once discovery has failed the snapshot connections are not authoritative, so keep
+  // enablement unknown instead of presenting them as a confirmed adapter list.
+  const discoveryUnavailable = data === null && !loading;
   const adapters = enabledAdapters(
-    data?.connections ?? snapshotConnections,
-    data?.integrations ?? snapshotIntegrations,
+    discoveryUnavailable ? [] : data?.connections ?? snapshotConnections,
+    discoveryUnavailable ? [] : data?.integrations ?? snapshotIntegrations,
     data?.sourceRoots,
   );
   const projectNote = noProjectsNote(projects.length);

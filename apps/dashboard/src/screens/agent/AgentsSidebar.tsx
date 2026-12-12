@@ -159,6 +159,7 @@ export interface AgentListCache {
   agentRoles: Readonly<Record<string, AgentRole>> | null;
   agents: readonly AgentInstance[];
   groups: readonly AgentGroup[];
+  projects: readonly Project[];
   rollups: readonly MetricRollup[];
   connections: readonly Connection[];
   entries: SidebarEntry[];
@@ -209,6 +210,7 @@ export function selectAgentListEntries(
   const snapshot = state.snapshot;
   const agents = snapshot?.agents ?? EMPTY_AGENTS;
   const groups = snapshot?.groups ?? EMPTY_GROUPS;
+  const projects = snapshot?.projects ?? EMPTY_PROJECTS;
   const rollups = snapshot?.rollups ?? EMPTY_ROLLUPS;
   const connections = snapshot?.connections ?? EMPTY_CONNECTIONS;
   if (cache &&
@@ -216,6 +218,7 @@ export function selectAgentListEntries(
       cache.agentRoles === state.agentRoles &&
       cache.agents === agents &&
       cache.groups === groups &&
+      cache.projects === projects &&
       cache.rollups === rollups &&
       sameConnectionIntegrations(cache.connections, connections)) {
     // Only the snapshot wrapper (sequence, recent events) changed.
@@ -235,6 +238,7 @@ export function selectAgentListEntries(
       agentRoles: state.agentRoles,
       agents,
       groups,
+      projects,
       rollups,
       connections,
       entries,

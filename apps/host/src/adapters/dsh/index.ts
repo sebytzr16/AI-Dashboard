@@ -737,6 +737,12 @@ export class DshAdapter implements Adapter {
   }
 
   private applyLine(job: string, line: DshLine, events: AdapterEvent[]): void {
+    if (line.job !== null && line.job !== job) {
+      // A record that names another job is not this tailer's data; never
+      // attribute its usage or tools to the file's job.
+      this.invalidLines++;
+      return;
+    }
     if (!this.withinBoundary(line.timestamp)) {
       this.outOfBoundaryLines++;
       return;

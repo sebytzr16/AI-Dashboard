@@ -751,7 +751,12 @@ export class Projection {
 
   /** Commit a single revision for all freshness changes observed at this tick. */
   tick(nowMs = Date.now()): boolean {
-    if (this.agents.size === this.terminalAgents.size) return false;
+    // Terminal agents keep their rollups, so those metrics can still age out.
+    if (this.agents.size === this.terminalAgents.size) {
+      if (!this.rollupFreshnessChanged(nowMs)) return false;
+      this.advance(nowMs);
+      return true;
+    }
     const stallMs = this.stallMs();
     let changed = false;
     for (const id of this.liveLogAgents) {

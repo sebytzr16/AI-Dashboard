@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { Profiler } from 'react';
 import type {
-  AgentGroup, AgentInstance, DashboardSnapshot, MetricRollup, NormalizedEvent,
+  AgentGroup, AgentInstance, DashboardSnapshot, MetricRollup, NormalizedEvent, Project,
   ToolIntegration,
 } from '@aidash/contracts';
 import {
@@ -294,6 +294,26 @@ describe('agent list render cost', () => {
 
     expect(second.entries).not.toBe(first.entries);
     expect(second.entries[0]?.contextPercent).toBe(80);
+  });
+
+  it('rebuilds rows when only the projects slice changes', () => {
+    const project: Project = {
+      id: 'project:1',
+      name: 'Alpha',
+      provenance: { quality: 'exact', method: 'reported' },
+    };
+    const agents = [{ ...agent('agent-1', 'active'), projectId: project.id }];
+    const base = makeSnapshot({ agents, projects: [project] });
+    const first = selectAgentListEntries(null, storeState(base));
+    expect(first.entries[0]?.project).toBe('Alpha');
+
+    // Row project labels come from snapshot.projects, so a rename with an unchanged
+    // agents slice must still rebuild the rows.
+    const next = { ...base, projects: [{ ...project, name: 'Beta' }] };
+    const second = selectAgentListEntries(first.cache, storeState(next));
+
+    expect(second.entries).not.toBe(first.entries);
+    expect(second.entries[0]?.project).toBe('Beta');
   });
 
   it('reuses rows when only slices the rows never read change', () => {

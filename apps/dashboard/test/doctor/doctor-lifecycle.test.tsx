@@ -133,6 +133,42 @@ describe('Doctor lifecycle', () => {
     expect(view.textContent).toContain(health.version);
   });
 
+  it('drops a superseded slow batch instead of overwriting fresher data', async () => {
+    vi.useFakeTimers();
+    const staleHealth: HealthResponse = { ...health, version: '0.0.1' };
+    const pending: Array<() => void> = [];
+    let call = 0;
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      call += 1;
+      const key = String(input);
+      if (call <= 5) {
+        // First batch never settles on its own and ignores the abort signal.
+        const data = key === '/api/v1/health' ? staleHealth : RESPONSES[key];
+        return new Promise<Response>((resolve) => {
+          pending.push(() => resolve({ ok: true, status: 200, json: async () => data } as unknown as Response));
+        });
+      }
+      return respond(RESPONSES[key]);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const view = await mount(<Doctor />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+
+    // The 4 s deadline aborts the wedged batch, and the next 5 s tick starts a fresh one.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(view.textContent).toContain(health.version);
+
+    // The stale batch settles last; its old response must not replace the fresh data.
+    await act(async () => { for (const resolve of pending) resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(view.textContent).toContain(health.version);
+    expect(view.textContent).not.toContain(staleHealth.version);
+  });
+
   it('labels reconnects as observed since this tab opened', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => respond(RESPONSES[String(input)])));

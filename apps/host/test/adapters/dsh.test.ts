@@ -380,6 +380,21 @@ describe('DshAdapter', () => {
     expect(stopped[0]?.payload).toMatchObject({ status: 'failed', name: 'crash-job' });
   }, 30_000);
 
+  it('ignores a run line that names a different job than its file', async () => {
+    const { home, root } = await makeRoot('dsh-job-mismatch');
+    const adapter = createDshAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(makeConnection({ startedAt: BOUNDARY }).options);
+
+    const usage = { inputTokens: 9, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    await appendRun(root, 'alpha', line('beta', 'turn_start', '2026-11-28T10:00:00.000Z', { turnNumber: 1, usage }));
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'agent.started')).toHaveLength(0);
+    expect(eventsOfType(events, 'metric.usage')).toHaveLength(0);
+    expect(await adapter.listSessions()).toHaveLength(0);
+    expect(adapter.getDiagnostics().invalidLines).toBe(1);
+  }, 30_000);
+
   it('skips an oversized sidecar once instead of retrying it every poll', async () => {
     const { home, root } = await makeRoot('dsh-oversized');
     await writeJobFile(root, 'big-job', 'start', 'x'.repeat(70 * 1024));

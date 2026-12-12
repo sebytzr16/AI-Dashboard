@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -218,6 +218,35 @@ describe('pairing invitations', () => {
   });
 });
 
+describe('USB handoff confirmation', () => {
+  it('reserves the USB invitation while the confirmation write is pending', async () => {
+    const auth = makeAuth({ maxInvitations: 1 });
+    const invitation = auth.beginUsb();
+    const usbOrigin = `http://${FAKE_LAN}:4317`;
+    const pending = await auth.complete({
+      code: invitation.secret, confirmationCode: invitation.code, deviceName: 'Tablet',
+    }, '198.51.100.40', undefined, undefined, usbOrigin);
+    expect(pending).toMatchObject({ confirmationRequired: true });
+
+    let resolveWrite!: () => void;
+    let signalWrite!: () => void;
+    const writeStarted = new Promise<void>((resolve) => { signalWrite = resolve; });
+    const pendingWrite = new Promise<void>((resolve) => { resolveWrite = resolve; });
+    const deviceStore = auth as unknown as { writeDevices(): Promise<void> };
+    vi.spyOn(deviceStore, 'writeDevices').mockImplementationOnce(() => {
+      signalWrite();
+      return pendingWrite;
+    });
+    const confirming = auth.confirmHandoff(pending.deviceToken, usbOrigin, '198.51.100.41');
+    await writeStarted;
+    // The in-flight confirmation owns the slot, so it cannot be evicted mid-write.
+    await expect(auth.begin()).rejects.toMatchObject({ code: 'invitation_limit' });
+    resolveWrite();
+    await confirming;
+    expect(auth.listDevices()).toHaveLength(1);
+  });
+});
+
 describe('device tokens', () => {
   it('stores only the SHA-256 digest of the token and device metadata', async () => {
     const auth = makeAuth();
@@ -323,6 +352,54 @@ describe('device tokens', () => {
     expect(rotated).toMatchObject({ deviceId, deviceToken: expect.any(String) });
     expect(auth.verifyToken(deviceToken)).toBeNull();
     expect(auth.verifyToken(rotated.deviceToken)).toMatchObject({ deviceId });
+  });
+
+  it('keeps activity recorded during a rename write', async () => {
+    let now = 1_000;
+    const auth = makeAuth({ now: () => now });
+    const { deviceId, deviceToken } = await pair(auth);
+    let resolveWrite!: () => void;
+    let signalWrite!: () => void;
+    const writeStarted = new Promise<void>((resolve) => { signalWrite = resolve; });
+    const pendingWrite = new Promise<void>((resolve) => { resolveWrite = resolve; });
+    const deviceStore = auth as unknown as { writeDevices(): Promise<void> };
+    vi.spyOn(deviceStore, 'writeDevices').mockImplementationOnce(() => {
+      signalWrite();
+      return pendingWrite;
+    });
+    const renaming = auth.rename(deviceId, 'Renamed');
+    await writeStarted;
+    now = 2_000;
+    expect(auth.verifyToken(deviceToken, '192.168.1.99')).toMatchObject({ deviceId });
+    resolveWrite();
+    const response = await renaming;
+    const seen = new Date(2_000).toISOString();
+    expect(response.device).toMatchObject({ deviceId, name: 'Renamed', lastSeen: seen });
+    expect(auth.listDevices()[0]).toMatchObject({ name: 'Renamed', lastSeen: seen, lastAddress: '192.168.1.99' });
+  });
+});
+
+describe('device loading', () => {
+  it('keeps a device whose legacy name was only bidi controls', () => {
+    const dataDir = tempDir();
+    const token = 'a'.repeat(43);
+    writeFileSync(join(dataDir, 'devices.json'), JSON.stringify({
+      version: 1,
+      devices: [{
+        deviceId: 'dev_legacy',
+        name: ' \u200e\u200f ',
+        tokenDigest: createHash('sha256').update(token).digest('hex'),
+        createdAt: new Date(0).toISOString(),
+        tokenIssuedAt: new Date(0).toISOString(),
+        lastSeen: null,
+        model: null,
+        lastAddress: null,
+      }],
+    }));
+    const auth = new AuthService([], { dataDir, lanAddress: () => FAKE_LAN });
+    services.push(auth);
+    expect(auth.listDevices()).toEqual([expect.objectContaining({ deviceId: 'dev_legacy', name: 'Paired device' })]);
+    expect(auth.verifyToken(token)?.deviceId).toBe('dev_legacy');
   });
 });
 

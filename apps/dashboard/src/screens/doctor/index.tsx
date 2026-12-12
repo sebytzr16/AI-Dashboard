@@ -52,6 +52,7 @@ export function Doctor() {
     let timer: number | undefined;
     let inFlight = false;
     let current: AbortController | null = null;
+    let generation = 0;
 
     function stopTimer(): void {
       if (timer !== undefined) {
@@ -69,6 +70,7 @@ export function Doctor() {
       // Serialize polling: a slow batch must finish before the next tick starts.
       if (disposed || inFlight) return;
       inFlight = true;
+      const batch = (generation += 1);
       const controller = new AbortController();
       current = controller;
       const deadline = window.setTimeout(() => {
@@ -90,7 +92,8 @@ export function Doctor() {
         ]);
         // An aborted batch can still carry fulfilled responses; keep those and let the
         // aborted ones fall through as unknown instead of discarding the whole batch.
-        if (disposed) return;
+        // A batch superseded by a newer poll must not overwrite the newer results.
+        if (disposed || batch !== generation) return;
         const errors = [
           failureMessage('Health', health),
           failureMessage('Capabilities', capabilities),

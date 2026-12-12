@@ -146,13 +146,14 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
     }
 
     if (parsed.preview === true) {
-      let existing = { revision: 1, previousRevisions: 0 };
-      let conflict = false;
+      let existing: { revision: number; previousRevisions: number };
+      let conflict: boolean;
       try {
         existing = await deps.store.inspect(outcome.draft.id);
         conflict = await hasDerivedIdConflict(deps.store, outcome.draft);
       } catch (error) {
         request.log.error({ err: error }, 'plan preview could not read plan history');
+        return reply.code(500).send({ code: 'plan_store_failed', message: 'Plan history could not be read' });
       }
       const draft: PlanDraft = conflict
         ? {

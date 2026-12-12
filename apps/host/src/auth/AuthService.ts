@@ -416,10 +416,18 @@ export class AuthService {
         const device = invitation.pending!.device;
         this.checkHandoffProof(address, 'confirm', device);
         if (this.devices.size >= this.maxDevices) throw new AuthError('device_limit', 409, 'The maximum number of paired devices is reached');
-        const next = new Map(this.devices);
-        next.set(device.deviceId, device);
-        await this.writeDevices(next);
-        this.devices = next;
+        // Reserve before the write so a concurrent invitation cannot be evicted or
+        // deleted (which would invalidate it) while this confirmation is committing.
+        invitation.reservedAtMs = this.now();
+        try {
+          const next = new Map(this.devices);
+          next.set(device.deviceId, device);
+          await this.writeDevices(next);
+          this.devices = next;
+        } catch (error) {
+          invitation.reservedAtMs = null;
+          throw error;
+        }
         this.recordPairedInvitation(invitationDigest, device.deviceId, this.now());
         this.pairingLockout.reset(normalizeRemoteAddress(address));
         return;
@@ -569,6 +577,13 @@ export class AuthService {
       const next = new Map(this.devices);
       next.set(deviceId, updated);
       await this.writeDevices(next);
+      // Authentication may have refreshed the live record during the write; carry
+      // that activity into the copy so renaming does not discard it.
+      const latest = this.devices.get(deviceId);
+      if (latest !== undefined) {
+        updated.lastSeen = latest.lastSeen;
+        updated.lastAddress = latest.lastAddress;
+      }
       this.devices = next;
       return { device: summarizeDevice(updated) };
     });
@@ -769,8 +784,15 @@ export class AuthService {
         if (loaded.size >= this.maxDevices) break;
         if (!isRecord(entry)) continue;
         const { deviceId, name: storedName, tokenDigest, createdAt, tokenIssuedAt, lastSeen, model, lastAddress } = entry;
-        // Names stored before bidi controls were rejected are cleaned, not dropped, so the device stays paired.
-        const name = typeof storedName === 'string' ? storedName.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '') : storedName;
+        // Names stored before bidi controls were rejected are cleaned, not dropped, so the
+        // device stays paired; a legacy name made only of controls falls back to a neutral label.
+        const cleaned = typeof storedName === 'string'
+          ? storedName.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+          : storedName;
+        const name = typeof cleaned === 'string' && cleaned.trim().length === 0 &&
+          typeof storedName === 'string' && storedName.trim().length > 0
+          ? 'Paired device'
+          : cleaned;
         if (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId)) continue;
         if (!validText(name, 64)) continue;
         if (typeof tokenDigest !== 'string' || !DIGEST_HEX_PATTERN.test(tokenDigest)) continue;

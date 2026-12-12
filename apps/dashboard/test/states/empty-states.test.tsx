@@ -198,6 +198,20 @@ describe('no agents state', () => {
     expect(html).not.toContain('No coding tools are enabled yet');
   });
 
+  it('does not present snapshot connections as confirmed when discovery failed', () => {
+    const html = renderToStaticMarkup(
+      <NoAgentsState
+        snapshotConnections={[connection('claude', 'Claude Code')]}
+        snapshotIntegrations={[tool('claude', 'Claude Code')]}
+        projects={[]}
+        integrationsData={null}
+      />,
+    );
+    expect(html).toContain('Enabled coding tools could not be confirmed');
+    expect(html).not.toContain('These adapters are enabled');
+    expect(html).not.toContain('aria-label="Enabled coding tools"');
+  });
+
   it('notes when no projects have been reported yet', () => {
     const none = renderToStaticMarkup(
       <NoAgentsState snapshotConnections={[]} snapshotIntegrations={[]} projects={[]} />,

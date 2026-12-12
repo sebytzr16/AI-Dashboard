@@ -46,6 +46,29 @@ describe('parent/child aggregation', () => {
     expect(groupRollup?.outputTokens.value).toBe(800);
     expect(snapshot.groups.find((group) => group.id === 'group:parent-1')?.agentIds).toHaveLength(8);
   });
+
+  it('advances the revision when a terminal agent rollup ages out of freshness', () => {
+    resetIds();
+    const stalenessMs = 60_000;
+    const projection = new Projection(stalenessMs);
+    projection.reset(WS);
+    const observedTimestamp = new Date().toISOString();
+    let sequence = 0;
+    projection.apply(normalizedEvent('agent.started', {
+      name: 'solo', status: 'active', statusProvenance: statusProvenance(),
+    }, { agentId: 'solo', hostSequence: ++sequence, observedTimestamp }));
+    projection.apply(normalizedEvent('metric.usage', usagePayload('cumulative', {
+      usageKey: 'turn:solo', counterEpoch: 'e1', outputTokens: 100,
+    }), { agentId: 'solo', hostSequence: ++sequence, observedTimestamp }));
+    projection.apply(normalizedEvent('agent.stopped', {
+      status: 'completed', statusProvenance: statusProvenance(),
+    }, { agentId: 'solo', hostSequence: ++sequence, observedTimestamp }));
+
+    expect(projection.tick(Date.now() + stalenessMs * 2)).toBe(true);
+    const rollup = projection.snapshot(null, []).rollups
+      .find((candidate) => candidate.scope.kind === 'agent' && candidate.scope.id === 'solo');
+    expect(rollup?.outputTokens.quality).toBe('stale');
+  });
 });
 
 describe('unknown member totals', () => {

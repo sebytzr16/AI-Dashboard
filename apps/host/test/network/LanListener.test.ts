@@ -186,6 +186,50 @@ describe('LanListener', () => {
     }
   });
 
+  it('re-persists the current address when an earlier write settles late', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'));
+    let address = '192.168.1.10';
+    vi.mocked(networkInterfaces).mockImplementation(() => ({ 'Wi-Fi': [ipv4(address)] }));
+    const observed: string[] = [];
+    const deferred: Array<() => void> = [];
+    let deferWrites = false;
+    const listener = new LanListener({
+      dispatchRequest: noop,
+      dispatchUpgrade: noop,
+      createListener: fakeServers().create,
+      onAddressObserved: (_name, value) => {
+        observed.push(value);
+        if (!deferWrites) return undefined;
+        // Hold the write open so the address can move again before it settles.
+        return new Promise<void>((resolve) => deferred.push(resolve));
+      },
+    });
+    try {
+      await listener.start(4317, target);
+      expect(observed).toEqual(['192.168.1.10']);
+
+      // A DHCP move to .20 starts a slow write that is still pending on the next tick.
+      deferWrites = true;
+      address = '192.168.1.20';
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(observed).toEqual(['192.168.1.10', '192.168.1.20']);
+
+      // The address returns to .10 while the .20 write is in flight, so the tick
+      // itself sees .10 already saved and would otherwise skip it.
+      address = '192.168.1.10';
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      // The late write persists .20, so .10 must be written again to match reality.
+      deferred.splice(0).forEach((resolve) => resolve());
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(observed).toEqual(['192.168.1.10', '192.168.1.20', '192.168.1.10']);
+    } finally {
+      await listener.stop();
+    }
+  });
+
   it('retries a failed bind on the next tick while the address stays eligible', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
     vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'));

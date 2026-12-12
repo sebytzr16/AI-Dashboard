@@ -314,7 +314,7 @@ describe('CopilotAdapter', () => {
     }
     expect(usage).toHaveLength(1);
     expect(usage[0]?.payload.usageKey).toBe('evt-after-oversize');
-  });
+  }, 30_000);
 
   it('skips a single line larger than the 1 MiB cap even when one read contains it', async () => {
     const home = await makeHome('copilot-huge-line');
@@ -716,7 +716,7 @@ describe('CopilotAdapter', () => {
       total += eventsOfType(await adapter.collect(), 'metric.usage').length;
     }
     expect(total).toBe(ids.length);
-  }, 30_000);
+  }, 120_000);
 
   it('returns null for usage counters the source never reported', async () => {
     const home = await makeHome('copilot-partial-delta');

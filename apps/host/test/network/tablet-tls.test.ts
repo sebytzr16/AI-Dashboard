@@ -75,6 +75,24 @@ it('issues P-256 LAN certificates from a persistent CA and renews on address or 
     { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(other.signDiscovery(nonce, origin)!, 'base64url'))).toBe(true);
 });
 
+it('reissues a leaf whose start date is ahead of a backward-adjusted clock', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidash-tls-'));
+  directories.push(dir);
+  const issuedAt = Date.now();
+  let now = issuedAt;
+  const tls = new TabletTls(dir, () => now);
+  await tls.enable();
+  now = issuedAt + 3_600_000;
+  const first = tls.materialFor('192.168.0.12')!;
+  const firstLeaf = new X509Certificate(first.cert);
+  // Move the clock back past the cached leaf's start but still after the CA's start.
+  now = issuedAt + 600_000;
+  expect(+firstLeaf.validFromDate).toBeGreaterThan(now);
+  const second = tls.materialFor('192.168.0.12')!;
+  expect(second).not.toBe(first);
+  expect(+new X509Certificate(second.cert).validFromDate).toBeLessThanOrEqual(now);
+});
+
 it('recovers from a stale initialization marker and publishes one CA for concurrent initializers', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'aidash-tls-'));
   directories.push(dir);

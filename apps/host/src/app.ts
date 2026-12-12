@@ -77,7 +77,11 @@ function pathInside(directory: string, target: string): boolean {
  * grace expires), so a socket destroy follows a delivered 1001 instead of racing it.
  */
 function waitForWebSocketClose(app: FastifyInstance, timeoutMs: number): Promise<void> {
-  const clients = [...app.websocketServer.clients];
+  // A startup failure can close the app before the WebSocket plugin installed
+  // its server, so there is nothing to wait for in that case.
+  const server = app.websocketServer;
+  if (!server) return Promise.resolve();
+  const clients = [...server.clients];
   if (clients.length === 0) return Promise.resolve();
   return new Promise((resolve) => {
     let remaining = clients.length;
@@ -563,13 +567,28 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
   });
   app.addHook('onClose', async () => {
     runtime.stop();
-    await mock.disconnect();
-    await auth.flush();
-    await aggregateHistory.close();
-    await planStore.close();
+    // A failing step must not skip the remaining cleanup: the listener has
+    // already drained, so the plan store and final flush still have to run.
+    const failures: unknown[] = [];
+    const settle = async (close: () => Promise<void>): Promise<void> => {
+      try {
+        await close();
+      } catch (error: unknown) {
+        failures.push(error);
+      }
+    };
+    await settle(() => mock.disconnect());
+    await settle(() => auth.flush());
+    await settle(() => aggregateHistory.close());
+    await settle(() => planStore.close());
     // The listener has drained; await any write an in-flight request enqueued
     // after the pre-close flush resolved.
     await flushPendingWrites();
+    for (const failure of failures) {
+      console.warn('A host resource could not be closed on shutdown:',
+        failure instanceof Error ? failure.message : 'unknown error');
+    }
+    if (failures.length > 0) throw new AggregateError(failures, 'Host shutdown cleanup failed');
   });
 
   const demoTools = new Set(DEMO_INTEGRATIONS.values());

@@ -257,8 +257,9 @@ export class SyntheticSessions {
       sessionId: this.claudeSessionId, model: this.model, timestamp, seq: this.claudeSeq++,
     });
     await appendFile(this.codexFile, line(codex), 'utf8');
+    this.appendedLines += 1;
     await appendFile(this.claudeFile, line(claude), 'utf8');
-    this.appendedLines += 2;
+    this.appendedLines += 1;
   }
 
   /** Starts appending at a steady rate. The timer never keeps the process alive by itself. */

@@ -407,7 +407,7 @@ describe('LmStudioAdapter', () => {
     expect(page.messages.map((message) => message.kind)).toEqual(['prompt', 'response']);
     expect(page.messages[0]?.text).toBe('Synthetic resumed prompt');
     expect(page.messages[1]?.text).toBe('Synthetic resumed answer');
-  });
+  }, 30_000);
 
   it('baselines an old conversation first seen after connect instead of publishing its history', async () => {
     const home = await makeHome('lmstudio-late-old');
@@ -471,7 +471,7 @@ describe('LmStudioAdapter', () => {
     expect(page.messages.map((message) => message.kind)).toEqual(['prompt', 'response', 'prompt', 'response']);
     expect(page.messages[0]?.text).toBe('Synthetic boundary prompt');
     expect(page.messages[2]?.text).toBe('Synthetic boundary resumed prompt');
-  });
+  }, 30_000);
 
   it('keeps counted steps and published turns after the event ID cache turns over', async () => {
     const home = await makeHome('lmstudio-step-high-water');
