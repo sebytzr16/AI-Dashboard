@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { renameSync } from 'node:fs';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -313,6 +314,117 @@ describe('CopilotAdapter', () => {
     }
     expect(usage).toHaveLength(1);
     expect(usage[0]?.payload.usageKey).toBe('evt-after-oversize');
+  });
+
+  it('skips a single line larger than the 1 MiB cap even when one read contains it', async () => {
+    const home = await makeHome('copilot-huge-line');
+    const file = await emptySessionFile(home, SESSION_ID);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCopilotAdapter({
+      homeDir: home, discoveryIntervalMs: 0, chunkBytes: 2 * 1024 * 1024,
+    });
+    await adapter.connect(options);
+
+    // One valid usage line whose serialized size exceeds the partial-line cap but
+    // still fits inside a single configured read chunk.
+    const huge = `${JSON.stringify({
+      type: 'assistant.usage',
+      data: { model: 'model-huge', inputTokens: 999, outputTokens: 1, padding: 'x'.repeat(1024 * 1024 + 16) },
+      id: 'evt-huge',
+      timestamp: '2026-11-28T10:00:00.000Z',
+      parentId: null,
+    })}\n`;
+    expect(huge.length).toBeGreaterThan(1024 * 1024);
+    await appendFile(file, `${huge}${jsonLine(usageLine('evt-small', 3, 2, '2026-11-28T10:00:01.000Z'))}`, 'utf8');
+
+    const usage = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(usage.map((event) => event.payload.usageKey)).toEqual(['evt-small']);
+  });
+
+  it('buffers a truncated last line, skips a malformed middle line, and survives an empty file', async () => {
+    const home = await makeHome('copilot-truncated-edge');
+    const file = await emptySessionFile(home, SESSION_ID);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCopilotAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    // Empty file: nothing to emit and no failure.
+    await expect(adapter.collect()).resolves.toHaveLength(0);
+
+    const first = jsonLine(usageLine('evt-first', 4, 2, '2026-11-28T10:00:00.000Z'));
+    const last = jsonLine(usageLine('evt-last', 6, 3, '2026-11-28T10:00:02.000Z')).trimEnd();
+    await appendFile(file, `${first}{ this is not json\n${last.slice(0, 10)}`, 'utf8');
+
+    const beforeTail = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(beforeTail.map((event) => event.payload.usageKey)).toEqual(['evt-first']);
+
+    await appendFile(file, `${last.slice(10)}\n`, 'utf8');
+    const afterTail = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(afterTail.map((event) => event.payload.usageKey)).toEqual(['evt-last']);
+  });
+
+  it('resumes from zero when the events file is replaced', async () => {
+    const home = await makeHome('copilot-replaced');
+    const file = await emptySessionFile(home, SESSION_ID);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCopilotAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, jsonLine(usageLine('evt-original-session-line', 1, 1, '2026-11-28T10:00:00.000Z')), 'utf8');
+    expect(eventsOfType(await adapter.collect(), 'metric.usage')).toHaveLength(1);
+
+    // A rewritten file with a smaller size is treated as a fresh generation.
+    await writeFile(file, jsonLine(usageLine('evt-replaced', 2, 2, '2026-11-28T10:00:01.000Z')), 'utf8');
+    const replaced = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(replaced.map((event) => event.payload.usageKey)).toEqual(['evt-replaced']);
+  });
+
+  it('tails a larger replacement from byte zero when the events file is atomically rotated', async () => {
+    const home = await makeHome('copilot-rotated');
+    const file = await emptySessionFile(home, SESSION_ID);
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCopilotAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, jsonLine(usageLine('evt-before-rotate', 1, 1, '2026-11-28T10:00:00.000Z')), 'utf8');
+    expect(eventsOfType(await adapter.collect(), 'metric.usage').map((event) => event.payload.usageKey))
+      .toEqual(['evt-before-rotate']);
+
+    // Rotation replaces the inode with a larger file: the size heuristic cannot see it,
+    // so only identity detection can restart the tail at offset 0.
+    const staging = join(home, '.copilot', 'session-state', SESSION_ID, 'events.new.jsonl');
+    await writeFile(
+      staging,
+      jsonLine(usageLine('evt-rotated-a', 2, 2, '2026-11-28T10:00:01.000Z'))
+      + jsonLine(usageLine('evt-rotated-b', 3, 3, '2026-11-28T10:00:02.000Z')),
+      'utf8',
+    );
+    renameSync(staging, file);
+
+    const rotated = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(rotated.map((event) => event.payload.usageKey)).toEqual(['evt-rotated-a', 'evt-rotated-b']);
+  });
+
+  it('keeps unicode model and session labels intact', async () => {
+    const home = await makeHome('copilot-unicode');
+    const file = await emptySessionFile(home, 'sessión-日本語-🚀');
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createCopilotAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(options);
+
+    await appendFile(file, jsonLine({
+      type: 'assistant.usage',
+      data: { model: 'modèle-日本語-🚀', inputTokens: 5, outputTokens: 2 },
+      id: 'evt-unicode',
+      timestamp: '2026-11-28T10:00:00.000Z',
+      parentId: null,
+    }), 'utf8');
+
+    const usage = eventsOfType(await adapter.collect(), 'metric.usage');
+    expect(usage[0]?.payload.model).toBe('modèle-日本語-🚀');
+    expect(await adapter.getUsage(`copilot:conn-test:${opaque('sessión-日本語-🚀')}`)).toMatchObject({
+      inputTokens: 5, model: 'modèle-日本語-🚀',
+    });
   });
 
   it('maps session errors to fixed reason codes and never publishes error text', async () => {

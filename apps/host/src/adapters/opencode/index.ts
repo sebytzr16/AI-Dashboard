@@ -79,11 +79,18 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V, cap = MAX_TRACKED_IDS)
   map.set(key, value);
 }
 
+/** Truncates by code point so a UTF-16 surrogate pair is never split. */
+function truncateText(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const chars = Array.from(value);
+  return chars.length <= max ? value : chars.slice(0, max).join('');
+}
+
 function boundedText(value: string | null, max: number): string | undefined {
   if (!value) return undefined;
   const trimmed = value.replace(/\s+/g, ' ').trim();
   if (!trimmed) return undefined;
-  return trimmed.length > max ? trimmed.slice(0, max) : trimmed;
+  return truncateText(trimmed, max);
 }
 
 function parseModel(raw: string | null): ModelIdentity {
@@ -576,7 +583,7 @@ export class OpenCodeAdapter implements Adapter {
     const directory = row.directory ?? project?.worktree ?? null;
     const sessionTitle = boundedText(connection.captureContent ? row.title : null, 200);
     const displayName = sessionTitle ? `OpenCode · ${sessionTitle}` : `OpenCode ${row.id}`;
-    const name = displayName.length > 60 ? `${displayName.slice(0, 59)}…` : displayName;
+    const name = displayName.length > 60 ? `${truncateText(displayName, 59)}…` : displayName;
     const title = sessionTitle ?? name;
     const role = boundedText(row.agent, 64);
 

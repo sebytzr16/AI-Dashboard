@@ -875,6 +875,118 @@ describe('ClineAdapter', () => {
     }
   });
 
+  it('survives an empty or truncated ui_messages.json and re-reads a replaced file', async () => {
+    const home = await makeHome('cline-empty-truncated');
+    const taskDir = join(home, CLINE_TASKS, TASK_ID);
+    await mkdir(taskDir, { recursive: true });
+    const file = join(taskDir, 'ui_messages.json');
+    await writeFile(file, '', 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createClineAdapter(optionsFor(home));
+    await adapter.connect(options);
+
+    await expect(adapter.collect()).resolves.toHaveLength(0);
+    expect(adapter.getDiagnostics().invalidFiles).toBeGreaterThan(0);
+
+    // A truncated JSON document (as if the last write was interrupted) is skipped.
+    const complete = await readFile(join(FIXTURES, 'cline/task-alpha/ui_messages.json'), 'utf8');
+    await writeFile(file, complete.slice(0, complete.length - 8), 'utf8');
+    await expect(adapter.collect()).resolves.toHaveLength(0);
+
+    // Replacing the file with a complete document is picked up on the next poll.
+    await writeFile(file, complete, 'utf8');
+    expect(eventsOfType(await adapter.collect(), 'metric.usage')).toHaveLength(2);
+  });
+
+  it('re-reads a smaller replacement generation of ui_messages.json', async () => {
+    const home = await makeHome('cline-shrink-replace');
+    const tasksRoot = join(home, CLINE_TASKS);
+    await mkdir(join(tasksRoot, TASK_ID), { recursive: true });
+    const file = join(tasksRoot, TASK_ID, 'ui_messages.json');
+    const original = await fixtureRows();
+    await writeFile(file, JSON.stringify(original), 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createClineAdapter(optionsFor(home));
+    await adapter.connect(options);
+    expect(eventsOfType(await adapter.collect(), 'metric.usage')).toHaveLength(2);
+
+    // A smaller generation must reset the size/mtime identity and re-read from scratch.
+    const replacement = [
+      { ts: 1795860100000, type: 'say', say: 'api_req_started', text: JSON.stringify({ tokensIn: 7, tokensOut: 3 }) },
+    ];
+    await writeFile(file, JSON.stringify(replacement), 'utf8');
+    const events = await adapter.collect();
+    expect(eventsOfType(events, 'metric.usage').map((event) => event.payload.usageKey))
+      .toEqual([`${TASK_HASH}:1795860100000`]);
+  });
+
+  it('skips non-object rows in the middle of the message array', async () => {
+    const home = await makeHome('cline-invalid-middle');
+    const tasksRoot = join(home, CLINE_TASKS);
+    await mkdir(join(tasksRoot, TASK_ID), { recursive: true });
+    const rows = await fixtureRows();
+    await writeFile(
+      join(tasksRoot, TASK_ID, 'ui_messages.json'),
+      JSON.stringify([rows[0], null, 42, 'garbage', { bad: true }, ...rows.slice(1)]),
+      'utf8',
+    );
+
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createClineAdapter(optionsFor(home));
+    await adapter.connect(options);
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'metric.usage')).toHaveLength(2);
+    expect(adapter.getDiagnostics().invalidFiles).toBe(0);
+  });
+
+  it('keeps unicode task directories and model labels intact without publishing the directory name', async () => {
+    const home = await makeHome('cline-unicode');
+    const taskName = 'tâche-日本語-🚀';
+    const file = await installTaskNamed(home, CLINE_TASKS, taskName);
+    await writeFile(
+      join(home, CLINE_TASKS, taskName, 'task_metadata.json'),
+      JSON.stringify({ modelId: 'modèle-日本語-🚀' }),
+      'utf8',
+    );
+
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createClineAdapter(optionsFor(home));
+    await adapter.connect(options);
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'agent.started')[0]?.payload).toMatchObject({ model: 'modèle-日本語-🚀' });
+    expect(eventsOfType(events, 'metric.usage')).toHaveLength(2);
+    const serialized = JSON.stringify(events) + JSON.stringify(await adapter.listSessions());
+    expect(serialized).not.toContain(taskName);
+    expect(file).toContain(taskName);
+  });
+
+  it('reads a single-line ui_messages.json larger than 1 MiB without crashing and keeps prompt text out', async () => {
+    const home = await makeHome('cline-huge-line');
+    const tasksRoot = join(home, CLINE_TASKS);
+    await mkdir(join(tasksRoot, TASK_ID), { recursive: true });
+    const marker = 'SYNTHETIC HUGE PROMPT alpha';
+    const rows = [
+      { ts: 1795860000000, type: 'say', say: 'task', text: `${marker}${'x'.repeat(1024 * 1024 + 32)}` },
+      { ts: 1795860001000, type: 'say', say: 'api_req_started', text: JSON.stringify({ tokensIn: 5, tokensOut: 2 }) },
+    ];
+    // JSON.stringify writes the whole array as one physical line.
+    await writeFile(join(tasksRoot, TASK_ID, 'ui_messages.json'), JSON.stringify(rows), 'utf8');
+
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createClineAdapter(optionsFor(home));
+    await adapter.connect(options);
+    const events = await adapter.collect();
+
+    expect(eventsOfType(events, 'metric.usage')).toHaveLength(1);
+    expect(eventsOfType(events, 'prompt.created')).toHaveLength(1);
+    expect(adapter.getDiagnostics().invalidFiles).toBe(0);
+    expect(JSON.stringify(events)).not.toContain(marker);
+  });
+
   it('rechecks each queued event when the subscriber disables its label', async () => {
     const home = await makeHome('cline-disable-in-subscriber');
     await installTask(home);

@@ -1,7 +1,7 @@
 import { appendFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { IncrementalJsonlTailer } from '../../src/adapters/shared/incrementalJsonl.js';
+import { IncrementalJsonlTailer, MAX_LINE_BYTES } from '../../src/adapters/shared/incrementalJsonl.js';
 import { PathGuard } from '../../src/adapters/shared/pathGuard.js';
 import { cleanupTempDirs, makeHome } from './support.js';
 
@@ -126,5 +126,36 @@ describe('IncrementalJsonlTailer', () => {
     expect(result.records.map((record) => record.value)).toEqual([{ ok: 1 }, { ok: 2 }]);
     expect(result.malformedLines).toBe(1);
     expect(result.blankLines).toBe(1);
+  });
+
+  it('emits a complete line just under the line cap even when the partial budget is tiny', async () => {
+    const root = await makeHome('jsonl-line-cap');
+    const file = join(root, 'log.jsonl');
+    const line = JSON.stringify({ blob: 'x'.repeat(MAX_LINE_BYTES - 4096) });
+    expect(line.length).toBeLessThan(MAX_LINE_BYTES);
+    await writeFile(file, `${line}\n`, 'utf8');
+
+    // The partial budget is only for an unterminated tail; it must not cap a
+    // complete valid record. A single large chunk delivers the whole line.
+    const tailer = new IncrementalJsonlTailer(file, new PathGuard({ roots: [root] }), 2 * MAX_LINE_BYTES, 1024);
+    await tailer.seed(false);
+    const result = await tailer.poll();
+    expect(result.records).toHaveLength(1);
+    expect(result.malformedLines).toBe(0);
+    expect(result.oversizeLines).toBe(0);
+  });
+
+  it('skips a complete line over the line cap and counts it as oversize', async () => {
+    const root = await makeHome('jsonl-oversize-line');
+    const file = join(root, 'log.jsonl');
+    const line = JSON.stringify({ blob: 'x'.repeat(MAX_LINE_BYTES + 1) });
+    await writeFile(file, `${line}\n`, 'utf8');
+
+    const tailer = new IncrementalJsonlTailer(file, new PathGuard({ roots: [root] }), 2 * MAX_LINE_BYTES);
+    await tailer.seed(false);
+    const result = await tailer.poll();
+    expect(result.records).toHaveLength(0);
+    expect(result.oversizeLines).toBe(1);
+    expect(result.malformedLines).toBe(0);
   });
 });
