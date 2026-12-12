@@ -1,14 +1,21 @@
+import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import type { PairBeginRequest, PairCompleteRequest, PairDevicesResponse } from '@aidash/contracts';
+import type { DiscoveryPin, PairBeginRequest, PairCompleteRequest, PairDevicesResponse } from '@aidash/contracts';
 import { requireAuth } from '../../auth/AuthService.js';
 import type { AuthService } from '../../auth/AuthService.js';
 import { AuthError } from '../../auth/errors.js';
-import { normalizeRemoteAddress } from '../../auth/request.js';
+import { normalizeRemoteAddress, readBearerToken, serializeOrigin } from '../../auth/request.js';
+import { tabletCors, tabletPreflight } from './tabletCors.js';
 
 export interface PairingRouteOptions {
   /** Shared with W1 so tokens issued here are accepted by the global gate. */
   auth: AuthService;
+  discoveryPin?: () => DiscoveryPin | null;
 }
+
+export const HANDOFF_PATH = '/api/v1/pair/handoff';
+export const REDEEM_HANDOFF_PATH = `${HANDOFF_PATH}/redeem`;
+export const CONFIRM_HANDOFF_PATH = `${HANDOFF_PATH}/confirm`;
 
 const BEGIN_KEYS = ['label'] as const;
 const COMPLETE_KEYS = ['code', 'secret', 'confirmationCode', 'deviceName'] as const;
@@ -43,7 +50,22 @@ function fail(reply: FastifyReply, error: unknown): FastifyReply {
   return reply.code(500).send({ code: 'pairing_failed', message: 'Pairing operation failed' });
 }
 
-export function registerPairingRoutes(app: FastifyInstance, { auth }: PairingRouteOptions): void {
+function handoffDocument(reply: FastifyReply, pending: { deviceToken: string; discovery: DiscoveryPin; source: string }) {
+  const nonce = randomBytes(16).toString('base64');
+  const data = JSON.stringify(pending).replace(/</g, '\\u003c');
+  return reply.type('text/html; charset=utf-8')
+    .header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'`)
+    .header('Referrer-Policy', 'no-referrer')
+    .send(`<!doctype html><meta charset="utf-8"><title>Tablet link</title>
+<p>Continue from the previous dashboard address if this page stays open.</p>
+<script nonce="${nonce}">
+const pending = ${data};
+localStorage.setItem('aidash.tabletHandoff', JSON.stringify(pending));
+location.replace('/');
+</script>`);
+}
+
+export function registerPairingRoutes(app: FastifyInstance, { auth, discoveryPin }: PairingRouteOptions): void {
   const localOnly = requireAuth(auth, true);
 
   app.post('/api/v1/pair/begin', { onRequest: localOnly, bodyLimit: 2_048 }, async (request, reply) => {
@@ -89,8 +111,67 @@ export function registerPairingRoutes(app: FastifyInstance, { auth }: PairingRou
       return fail(reply, error);
     }
     try {
-      const result = await auth.complete(completeRequest, address);
-      return reply.send(result);
+      const tablet = auth.tabletOrigin(request);
+      const result = await auth.complete(completeRequest, address, request.headers['user-agent'],
+        typeof request.headers['sec-ch-ua-model'] === 'string' ? request.headers['sec-ch-ua-model'] : undefined,
+        tablet && request.headers.origin === serializeOrigin(tablet) ? serializeOrigin(tablet) : undefined);
+      const discovery = tablet ? discoveryPin?.() : null;
+      return reply.send(discovery ? { ...result, discovery } : result);
+    } catch (error) {
+      return fail(reply, error);
+    }
+  });
+
+  app.options(HANDOFF_PATH, (request, reply) => tabletPreflight(request, reply, auth, 'POST'));
+  app.post(HANDOFF_PATH, { bodyLimit: 512 }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const origins = tabletCors(request, reply, auth);
+    if (!origins || origins.source === origins.destination) return reply.code(403).send();
+    const address = normalizeRemoteAddress(request.socket.remoteAddress);
+    try {
+      rejectUnknownKeys(bodyObject(request.body), []);
+      const credential = readBearerToken(request.headers.authorization);
+      return reply.send(await auth.offerHandoff(
+        credential.present ? credential.token : null, origins.destination, origins.source, address));
+    } catch (error) {
+      return fail(reply, error);
+    }
+  });
+
+  void app.register(async (handoff) => {
+    handoff.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' },
+      (_request, body, done) => done(null, body));
+    handoff.post(REDEEM_HANDOFF_PATH, { bodyLimit: 512 }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const origins = tabletCors(request, reply, auth);
+      // The bootstrap is a document response, so cross-origin scripts cannot read it.
+      reply.removeHeader('Access-Control-Allow-Origin');
+      if (!origins || origins.source === origins.destination) return reply.code(403).send();
+      const body = typeof request.body === 'string' ? /^code=([A-Za-z0-9_-]{43})$/.exec(request.body) : null;
+      const discovery = discoveryPin?.();
+      if (!body?.[1] || !discovery) return reply.code(400).send();
+      try {
+        const address = normalizeRemoteAddress(request.socket.remoteAddress);
+        const { deviceToken, source } = await auth.redeemHandoff(body[1], origins.destination, origins.source, address);
+        return handoffDocument(reply, { deviceToken, source, discovery });
+      } catch (error) {
+        return fail(reply, error);
+      }
+    });
+  });
+
+  app.post(CONFIRM_HANDOFF_PATH, { bodyLimit: 512 }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const target = auth.tabletOrigin(request);
+    const destination = target && serializeOrigin(target);
+    if (!destination || request.headers.origin !== destination) return reply.code(403).send();
+    const address = normalizeRemoteAddress(request.socket.remoteAddress);
+    try {
+      const body = bodyObject(request.body);
+      rejectUnknownKeys(body, ['deviceToken']);
+      if (typeof body.deviceToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(body.deviceToken)) throw new BadRequest();
+      await auth.confirmHandoff(body.deviceToken, destination, address);
+      return reply.code(204).send();
     } catch (error) {
       return fail(reply, error);
     }

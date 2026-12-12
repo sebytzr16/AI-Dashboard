@@ -38,8 +38,9 @@ export function PairedDeviceRow({ device, onRevoke }: PairedDeviceRowProps) {
     <li className="pairing-device">
       <span className="pairing-device-text">
         <span className="bold truncate">{device.name || 'Paired device'}</span>
+        {device.model ? <span className="xs muted">{device.model}</span> : null}
         <span className="xs muted">
-          {`Paired ${formatTimestamp(device.createdAt)} · Last seen ${device.lastSeen ? `${formatRelativeAge(device.lastSeen)} ago` : 'never'}`}
+          {`Paired ${formatTimestamp(device.createdAt)} · Last seen ${device.lastSeen ? `${formatRelativeAge(device.lastSeen)} ago` : 'unknown'} · Last address ${device.lastAddress ?? 'unknown'}`}
         </span>
       </span>
       <button type="button" className="btn btn-quiet" onClick={() => onRevoke(device)}>
@@ -425,7 +426,11 @@ export function WifiCard({ settings, hostname, onSaved, onRefreshed }: WifiCardP
           </div>
         ) : null}
 
-        <p className="settings-info xs muted">{CONNECTION_NOTICE}</p>
+        <p className="settings-info xs muted">
+          {lanListener?.protocol === 'https'
+            ? 'Local network only · No internet required · LAN traffic uses HTTPS'
+            : CONNECTION_NOTICE}
+        </p>
       </div>
 
       <ConfirmDialog

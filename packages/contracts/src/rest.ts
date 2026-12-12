@@ -6,7 +6,12 @@ import type { StreamCursor, StreamGap, StreamWindow } from './protocol.js';
 import type { DashboardSnapshot, MetricRollup, MetricSample, MetricScope } from './snapshot.js';
 
 export interface ApiError { code: string; message: string }
-export interface HealthResponse { status: 'ok' | 'degraded'; version: string; schemaVersion: typeof SCHEMA_VERSION }
+export interface DiscoveryPin { installId: string; discoveryKey: string }
+export interface HealthResponse {
+  status: 'ok' | 'degraded'; version: string; schemaVersion: typeof SCHEMA_VERSION;
+  installId?: string;
+  discoverySignature?: string;
+}
 export interface CapabilitiesResponse {
   mode: 'demo' | 'live';
   /** Whether this host startup configured a LAN listener. */
@@ -139,7 +144,7 @@ export interface ListenerStatus {
   kind: 'loopback' | 'lan';
   address: string | null;
   port: number | null;
-  protocol: 'http';
+  protocol: 'http' | 'https';
   state: LanListenerState;
   /** Socket error code such as EADDRNOTAVAIL, EADDRINUSE or EACCES when failed. */
   error: string | null;
@@ -179,7 +184,12 @@ export interface PairBeginRequest { label?: string }
 export interface PairBeginResponse { code: string; pairingUrl: string; expiresAt: Timestamp }
 /** The URL fragment credential and the six-digit code displayed on the host. */
 export interface PairCompleteRequest { code: string; confirmationCode: string; deviceName: string }
-export interface PairCompleteResponse { deviceId: Id; deviceToken: string }
+export interface PairCompleteResponse {
+  deviceId: Id;
+  deviceToken: string;
+  discovery?: DiscoveryPin;
+  confirmationRequired?: true;
+}
 export interface PairRevokeRequest { deviceId: Id }
 export interface PairRevokeResponse { deviceId: Id; revoked: true }
 export interface PairedDeviceSummary {
@@ -187,6 +197,8 @@ export interface PairedDeviceSummary {
   name: string;
   createdAt: Timestamp;
   lastSeen: Timestamp | null;
+  model?: string | null;
+  lastAddress?: string | null;
 }
 export interface PairDevicesResponse { devices: readonly PairedDeviceSummary[] }
 export interface RotateDeviceResponse { deviceId: Id; deviceToken: string }

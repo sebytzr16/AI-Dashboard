@@ -1,5 +1,6 @@
 import type { PairCompleteRequest, PairCompleteResponse } from '@aidash/contracts';
 import { ApiRequestError, TOKEN_STORAGE_KEY, completePairing } from '../../net/api';
+import { confirmUsbPairing, hasPendingTabletHandoff, rememberTabletHost } from '../../net/tabletLink';
 
 export const PAIR_INVALID_MESSAGE =
   'Check the 6-digit confirmation code, or create a fresh invitation on the host PC if this link expired or was already used.';
@@ -141,9 +142,21 @@ export function watchPairingLinks(
     if (secret) onInvitation(secret);
   }
   browser.addEventListener('hashchange', readFragment);
+  function readUsbInvitation(event: MessageEvent): void {
+    if (event.source !== browser || event.origin !== browser.location.origin ||
+        event.data?.type !== 'aidash.usbInvitation' || typeof event.data.secret !== 'string' ||
+        !isValidInvitationSecret(event.data.secret) || !event.ports[0]) return;
+    onInvitation(event.data.secret);
+    event.ports[0].postMessage(true);
+    event.ports[0].close();
+  }
+  browser.addEventListener('message', readUsbInvitation);
   const bootSecret = consumeBootPairingFragment(browser);
   if (bootSecret) onInvitation(bootSecret);
-  return () => browser.removeEventListener('hashchange', readFragment);
+  return () => {
+    browser.removeEventListener('hashchange', readFragment);
+    browser.removeEventListener('message', readUsbInvitation);
+  };
 }
 
 /** Maps host pairing failures to the short, non-technical tablet copy. */
@@ -233,8 +246,14 @@ export async function submitPairing(
     throw new Error(message);
   });
   try {
-    saveDeviceToken(result.deviceToken);
+    if (result.confirmationRequired) {
+      await confirmUsbPairing(result.deviceToken, result.discovery);
+    } else {
+      rememberTabletHost(result.discovery);
+      saveDeviceToken(result.deviceToken);
+    }
   } catch {
+    if (result.confirmationRequired && hasPendingTabletHandoff()) window.location.replace('/');
     throw new PairingRestartError(TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE);
   }
   return result;

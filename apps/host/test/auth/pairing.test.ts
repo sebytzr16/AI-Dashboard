@@ -17,13 +17,19 @@ afterEach(async () => {
   while (cleanup.length > 0) await cleanup.pop()?.();
 });
 
-async function makeApp(): Promise<{ app: FastifyInstance; auth: AuthService; dataDir: string }> {
+async function makeApp(now?: () => number): Promise<{ app: FastifyInstance; auth: AuthService; dataDir: string }> {
   const dataDir = mkdtempSync(join(tmpdir(), 'aidash-pair-'));
   const auth = new AuthService([], {
     dataDir, port: 4317, lanAddress: () => FAKE_LAN,
+    ...(now ? { now } : {}),
   });
   const app = fastify({ logger: false });
-  registerPairingRoutes(app, { auth });
+  app.addHook('onRequest', (request, _reply, done) => {
+    // inject uses a mock socket even when its URL specifies HTTPS.
+    if (request.headers['x-test-tls']) Object.assign(request.socket, { encrypted: true });
+    done();
+  });
+  registerPairingRoutes(app, { auth, discoveryPin: () => ({ installId: 'a'.repeat(43), discoveryKey: 'b'.repeat(122) }) });
   app.get('/probe', { preHandler: requireAuth(auth) }, async () => ({ ok: true }));
   await app.ready();
   cleanup.push(async () => {
@@ -225,4 +231,109 @@ describe('pairing routes', () => {
     expect(devices.statusCode).toBe(403);
     expect(devices.json()).toMatchObject({ code: 'loopback_only' });
   });
+});
+
+it('resumes issuance and only retires the source credential after confirmation', async () => {
+  const { app, auth } = await makeApp();
+  const destination = `https://${LAN_HOST}`;
+  const oldOrigin = 'https://192.168.1.11:4317';
+  const address = '192.168.1.52';
+  const invite = await auth.begin();
+  const paired = await auth.complete({
+    code: secretFrom(invite.pairingUrl), confirmationCode: invite.code, deviceName: 'Tablet',
+  }, address, 'Mozilla/5.0 (Linux; Android 15; SM-T720 Build/AP3A) Chrome/130');
+  const offer = (token: string, origin = oldOrigin, remoteAddress = address) => app.inject({
+    method: 'POST', url: `${destination}/api/v1/pair/handoff`, remoteAddress,
+    headers: { origin, authorization: `Bearer ${token}`, 'x-test-tls': '1' },
+  });
+  expect((await offer(paired.deviceToken, 'https://192.168.2.11:4317')).statusCode).toBe(403);
+  const accepted = await offer(paired.deviceToken);
+  expect(accepted.statusCode).toBe(200);
+  expect(accepted.headers['access-control-allow-origin']).toBe(oldOrigin);
+  const { code } = accepted.json<{ code: string }>();
+  expect((await offer(paired.deviceToken)).json()).toEqual({ code });
+  const redeem = () => app.inject({
+    method: 'POST', url: `${destination}/api/v1/pair/handoff/redeem`, remoteAddress: address,
+    headers: { origin: oldOrigin, 'x-test-tls': '1', 'content-type': 'application/x-www-form-urlencoded' },
+    payload: `code=${code}`,
+  });
+  const renewed = await redeem();
+  expect(renewed.statusCode).toBe(200);
+  const staged = (body: string) => JSON.parse(/const pending = (.*);/.exec(body)?.[1] ?? 'null');
+  const { deviceToken } = staged(renewed.body);
+  expect(auth.verifyToken(paired.deviceToken)?.deviceId).toBe(paired.deviceId);
+  expect(auth.verifyToken(deviceToken)).toBeNull();
+  expect(staged((await redeem()).body)).toEqual(staged(renewed.body));
+  const confirm = () => app.inject({
+    method: 'POST', url: `${destination}/api/v1/pair/handoff/confirm`, remoteAddress: address,
+    headers: { origin: destination, 'x-test-tls': '1' }, payload: { deviceToken },
+  });
+  expect((await confirm()).statusCode).toBe(204);
+  expect((await confirm()).statusCode).toBe(204);
+  expect(auth.verifyToken(paired.deviceToken)).toBeNull();
+  expect(auth.verifyToken(deviceToken)?.deviceId).toBe(paired.deviceId);
+  expect((await redeem()).statusCode).toBe(401);
+  expect(auth.listDevices()).toEqual([expect.objectContaining({ model: 'SM-T720', lastAddress: address })]);
+  expect((await offer(paired.deviceToken)).statusCode).toBe(401);
+  await auth.revoke(paired.deviceId);
+  expect((await offer(deviceToken, oldOrigin, '192.168.1.53')).statusCode).toBe(401);
+  for (let i = 0; i < 5; i++) {
+    expect((await offer('unknown', oldOrigin, '192.168.1.54')).statusCode).toBe(401);
+  }
+  expect((await offer('unknown', oldOrigin, '192.168.1.54')).statusCode).toBe(429);
+});
+
+it('isolates valid handoffs from exhausted unauthenticated offer and redemption budgets', async () => {
+  const { app, auth } = await makeApp();
+  const destination = `https://${LAN_HOST}`;
+  const origin = 'https://192.168.1.11:4317';
+  const address = '192.168.1.52';
+  const invite = await auth.begin();
+  const paired = await auth.complete({
+    code: secretFrom(invite.pairingUrl), confirmationCode: invite.code, deviceName: 'Tablet',
+  }, address);
+  const offer = (token: string, remoteAddress = address) => app.inject({
+    method: 'POST', url: `${destination}/api/v1/pair/handoff`, remoteAddress,
+    headers: { origin, authorization: `Bearer ${token}`, 'x-test-tls': '1' },
+  });
+  const redeem = (code: string, remoteAddress = address) => app.inject({
+    method: 'POST', url: `${destination}/api/v1/pair/handoff/redeem`, remoteAddress,
+    headers: { origin, 'x-test-tls': '1', 'content-type': 'application/x-www-form-urlencoded' }, payload: `code=${code}`,
+  });
+  // Exhaust both per-address budgets from one address: 401 until the limiter trips, then 429.
+  for (let i = 0; i < 5; i++) {
+    expect((await offer('unknown')).statusCode).toBe(401);
+    expect((await redeem('x'.repeat(43))).statusCode).toBe(401);
+  }
+  expect((await offer('unknown')).statusCode).toBe(429);
+  expect((await redeem('x'.repeat(43))).statusCode).toBe(429);
+  // A device proving possession spends its own budget, so it still succeeds from that address.
+  const accepted = await offer(paired.deviceToken);
+  expect(accepted.statusCode).toBe(200);
+  const { code } = accepted.json();
+  const staged = await redeem(code);
+  expect(staged.statusCode).toBe(200);
+  const { deviceToken } = JSON.parse(/const pending = (.*);/.exec(staged.body)?.[1] ?? 'null');
+  await auth.revoke(paired.deviceId);
+  expect((await redeem(code, '192.168.1.53')).statusCode).toBe(401);
+  expect(auth.verifyToken(paired.deviceToken)).toBeNull();
+  await expect(auth.confirmHandoff(deviceToken, destination, address)).rejects.toMatchObject({ statusCode: 401 });
+});
+
+it('expires a staged handoff without invalidating the source credential', async () => {
+  let now = Date.now();
+  const { auth } = await makeApp(() => now);
+  const origin = `https://${LAN_HOST}`;
+  const previous = 'https://192.168.1.11:4317';
+  const address = '192.168.1.52';
+  const invite = await auth.begin();
+  const paired = await auth.complete({
+    code: secretFrom(invite.pairingUrl), confirmationCode: invite.code, deviceName: 'Tablet',
+  }, address);
+  const { code } = await auth.offerHandoff(paired.deviceToken, origin, previous, address);
+  const { deviceToken } = await auth.redeemHandoff(code, origin, previous, address);
+  now += 45_000;
+  await expect(auth.confirmHandoff(deviceToken, origin, address)).rejects.toMatchObject({ statusCode: 401 });
+  expect(auth.verifyToken(paired.deviceToken)?.deviceId).toBe(paired.deviceId);
+  expect((await auth.offerHandoff(paired.deviceToken, origin, previous, address)).code).not.toBe(code);
 });

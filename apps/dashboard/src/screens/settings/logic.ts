@@ -223,7 +223,7 @@ export function listenerChip(listener: ListenerStatus | undefined): { status: Ag
 export function listenerAddress(listener: ListenerStatus | undefined): string | null {
   if (!listener || listener.state !== 'listening' || listener.address === null || listener.port === null) return null;
   const host = listener.address.includes(':') ? `[${listener.address}]` : listener.address;
-  return `http://${host}:${listener.port}`;
+  return `${listener.protocol}://${host}:${listener.port}`;
 }
 
 /** Troubleshooting only when a real listener state is known and cannot be reached. */
