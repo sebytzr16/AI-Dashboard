@@ -1,5 +1,5 @@
-import { Bot, Search, Users } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Bot, LayoutGrid, Search, Users } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
 import type { AgentGroup, AgentInstance, AgentStatus, Quality } from '@aidash/contracts';
 import { AGENT_STATUSES } from '@aidash/contracts';
 import { useDashboard } from '../../store';
@@ -9,6 +9,7 @@ import { agentIntegrationId, agentRole, isBusyStatus } from '../../store/selecto
 import type { AgentRoleLabel } from '../../store/selectors';
 import { AgentRoleTag, MeasuredValue, Panel, QualityBadge, StatusChip } from '../../components/ui';
 import { navigate } from '../../app/router';
+import { SwarmGrid } from './SwarmGrid';
 import { contextFor } from './helpers';
 
 interface SidebarEntry {
@@ -80,6 +81,8 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
   const agentRoles = useDashboard((state) => state.agentRoles);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<AgentStatus | 'all'>('all');
+  const [swarmOpen, setSwarmOpen] = useState(false);
+  const closeSwarm = useCallback(() => setSwarmOpen(false), []);
 
   const entries = useMemo<SidebarEntry[]>(() => {
     const agents = snapshot?.agents ?? EMPTY_AGENTS;
@@ -130,8 +133,25 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
   });
 
   return (
-    <Panel title={`Agents (${entries.length})`} className="dr-sidebar-list">
-      <div className="dr-sidebar-controls">
+    <>
+      <Panel
+        title={`Agents (${entries.length})`}
+        className="dr-sidebar-list"
+        actions={(
+          <button
+            type="button"
+            className="dr-swarm-open"
+            aria-haspopup="dialog"
+            aria-expanded={swarmOpen}
+            title="Open swarm grid"
+            onClick={() => setSwarmOpen(true)}
+          >
+            <LayoutGrid size={15} aria-hidden="true" />
+            <span className="dr-swarm-open-label">Grid</span>
+          </button>
+        )}
+      >
+        <div className="dr-sidebar-controls">
         <div className="dr-search">
           <label className="sr-only" htmlFor="dr-agent-search">Search agents</label>
           <Search size={14} aria-hidden="true" />
@@ -198,7 +218,9 @@ export function AgentsSidebar({ activeId }: { activeId: string }) {
             </li>
           ))}
         </ul>
-      )}
-    </Panel>
+        )}
+      </Panel>
+      <SwarmGrid open={swarmOpen} activeId={activeId} onClose={closeSwarm} />
+    </>
   );
 }
