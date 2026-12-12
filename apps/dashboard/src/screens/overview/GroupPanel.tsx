@@ -180,10 +180,13 @@ export const GroupPanel = memo(function GroupPanel({ groupId, placement }: Group
       title={group.name}
       subtitle="Worker group"
       badge={(
-        <Tag tone="iris">
-          <Users size={12} aria-hidden="true" />
-          {`${activeCount} active subagent${activeCount === 1 ? '' : 's'}`}
-        </Tag>
+        <>
+          {placement?.pinned ? <Tag tone="iris" title="Pinned to this slot">Pinned</Tag> : null}
+          <Tag tone="iris">
+            <Users size={12} aria-hidden="true" />
+            {`${activeCount} active subagent${activeCount === 1 ? '' : 's'}`}
+          </Tag>
+        </>
       )}
       actions={placement ? <PanelPinMenu {...placement} target={{ kind: 'group', id: groupId }} name={group.name} /> : undefined}
     >

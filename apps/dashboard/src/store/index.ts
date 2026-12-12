@@ -7,6 +7,7 @@ import {
 } from './metrics';
 import type { MetricPoint } from './metrics';
 import { applyEventsToSnapshot } from './projection';
+import type { PanelSelectionState } from './selectors';
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
@@ -20,6 +21,8 @@ export interface DashboardStore {
   configuredPanels: readonly DashboardPanel[] | null;
   /** Agent roles from settings; `null` until GET /settings resolves (or after a failed load, defaults are stored). */
   agentRoles: Readonly<Record<string, AgentRole>> | null;
+  /** Previous automatic Overview selection; hysteresis keeps it until a challenger wins. */
+  panelSelection: PanelSelectionState | null;
   cursor: StreamCursor;
   connection: ConnectionState;
   hasGap: boolean;
@@ -31,6 +34,7 @@ export interface DashboardStore {
   applySnapshot(snapshot: DashboardSnapshot): void;
   applySettingsPanels(panels: readonly DashboardPanel[] | null): void;
   applyAgentRoles(agentRoles: Readonly<Record<string, AgentRole>> | null): void;
+  setPanelSelection(selection: PanelSelectionState | null): void;
   setGap(hasGap: boolean): void;
   /** Merge a streamed event batch. Events at or below the applied cursor are dropped. */
   applyEventBatch(events: readonly NormalizedEvent[], cursor: StreamCursor): void;
@@ -60,6 +64,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   series: {},
   configuredPanels: null,
   agentRoles: null,
+  panelSelection: null,
   cursor: EMPTY_CURSOR,
   connection: 'connecting',
   hasGap: false,
@@ -71,6 +76,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   setPrivacyMode: (privacyMode) => set({ privacyMode }),
   applySettingsPanels: (configuredPanels) => set({ configuredPanels }),
   applyAgentRoles: (agentRoles) => set({ agentRoles }),
+  setPanelSelection: (panelSelection) => set({ panelSelection }),
   setGap: (hasGap) => set({ hasGap }),
 
   applySnapshot: (snapshot) => set((state) => {
@@ -82,6 +88,8 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
       samples: snapshot.samples.slice(-MAX_SAMPLES),
       series: buildSeries(snapshot.samples.slice(-MAX_SAMPLES), MAX_SERIES_POINTS),
       projectId: snapshot.projects.some(({ id }) => id === state.projectId) ? state.projectId : null,
+      // A new WorkSession starts with a fresh automatic selection.
+      panelSelection: sameSession ? state.panelSelection : null,
       cursor: { workSessionId, lastHostSequence: snapshot.throughHostSequence },
     };
   }),
@@ -138,6 +146,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
     events: [],
     samples: [],
     series: {},
+    panelSelection: null,
     cursor: EMPTY_CURSOR,
     projectId: null,
     hasGap,

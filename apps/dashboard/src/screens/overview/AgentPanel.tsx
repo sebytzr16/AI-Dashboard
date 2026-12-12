@@ -7,7 +7,7 @@ import {
   agentIntegrationId, agentRole, contextFromRollup, findRollup, selectAgent, selectAgentSeries,
 } from '../../store/selectors';
 import {
-  AgentRoleTag, ContextMeter, EmptyState, IconButton, MeasuredValue, Panel, QualityBadge, StatusChip,
+  AgentRoleTag, ContextMeter, EmptyState, IconButton, MeasuredValue, Panel, QualityBadge, StatusChip, Tag,
   formatCompact, formatPercent,
 } from '../../components/ui';
 import { LineChart } from '../../components/charts';
@@ -80,6 +80,7 @@ export const AgentPanel = memo(function AgentPanel({ agentId, placement }: { age
               open();
             }}>{name}</a>
             {roleLabel ? <AgentRoleTag role={roleLabel} title={`${roleLabel} role`} /> : null}
+            {placement?.pinned ? <Tag tone="iris" title="Pinned to this slot">Pinned</Tag> : null}
           </span>
           <span className="agent-role truncate">{role}</span>
         </div>

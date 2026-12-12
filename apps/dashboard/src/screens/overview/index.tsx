@@ -1,8 +1,9 @@
 import { Sparkles } from 'lucide-react';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { RefCallback } from 'react';
 import { useDashboard } from '../../store';
-import { resolvePanels } from '../../store/selectors';
+import { maskAgentName } from '../../store/privacy';
+import { resolvePanelsState, selectLiveOverflow } from '../../store/selectors';
 import { navigate } from '../../app/router';
 import { requestReconnect } from '../../net/stream';
 import {
@@ -37,6 +38,9 @@ export function Overview() {
   const connection = useDashboard((state) => state.connection);
   const configuredPanels = useDashboard((state) => state.configuredPanels);
   const agentRoles = useDashboard((state) => state.agentRoles);
+  const panelSelection = useDashboard((state) => state.panelSelection);
+  const privacyMode = useDashboard((state) => state.privacyMode);
+  const [selectionTick, setSelectionTick] = useState(0);
   const { rootRef, landscape } = useOverviewFit<HTMLDivElement>();
   const hasData = Boolean(snapshot && (
     snapshot.agents.length > 0 ||
@@ -45,12 +49,26 @@ export function Overview() {
     snapshot.rollups.length > 0
   ));
 
-  const panels = useMemo(
+  // Hysteresis needs the clock to advance, but a pending challenger is the only
+  // reason to repaint between snapshots; the 1 Hz tick matches the chart cadence.
+  const pendingChallenges = panelSelection ? Object.keys(panelSelection.challenges).length > 0 : false;
+  useEffect(() => {
+    if (!pendingChallenges) return;
+    const timer = window.setInterval(() => setSelectionTick((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [pendingChallenges]);
+  const resolved = useMemo(
     // Before settings load, `agentRoles` is null; an empty map gives neutral ordering
     // instead of applying the built-in defaults and reordering once saved roles arrive.
-    () => resolvePanels(snapshot, configuredPanels, agentRoles ?? {}),
-    [snapshot, configuredPanels, agentRoles],
+    () => resolvePanelsState(snapshot, configuredPanels, agentRoles ?? {}, panelSelection, Date.now()),
+    [snapshot, configuredPanels, agentRoles, panelSelection, selectionTick],
   );
+  const panels = resolved.panels;
+  useEffect(() => {
+    if (resolved.selection !== panelSelection) {
+      useDashboard.getState().setPanelSelection(resolved.selection);
+    }
+  }, [resolved.selection, panelSelection]);
   // Empty slots collapse into one add-panel placeholder so filled panels can span.
   // Only kinds this screen renders count as filled: a configured project/connection/
   // runtimeSession panel falls through to AddPanelTile, so it must not claim a slot
@@ -62,6 +80,10 @@ export function Overview() {
   const freeSlot = panels.find(
     (panel) => panel.target?.kind !== 'agent' && panel.target?.kind !== 'group',
   )?.slot ?? null;
+
+  // Live agents that no panel represents; the drawer route does not exist yet, so
+  // this stays a plain text line instead of a link.
+  const overflow = selectLiveOverflow(snapshot, panels);
 
   if (!snapshot) {
     if (connection === 'disconnected' || connection === 'reconnecting') {
@@ -110,6 +132,18 @@ export function Overview() {
         })}
         {freeSlot ? <AddPanelTile key="add-panel" slot={freeSlot} /> : null}
       </div>
+      {overflow.count > 0 ? (
+        <p className="overview-overflow xs muted" role="note">
+          {`${overflow.count} more active agent${overflow.count === 1 ? '' : 's'}`}
+          {overflow.agents.length > 0
+            ? `: ${overflow.agents.slice(0, 6).map((agent) => maskAgentName(
+                agent.name,
+                Math.max(snapshot.agents.findIndex((candidate) => candidate.id === agent.id), 0),
+                privacyMode,
+              )).join(', ')}`
+            : ''}
+        </p>
+      ) : null}
       <TimelineStrip maxRows={landscape ? 6 : 4} />
     </div>
   );
