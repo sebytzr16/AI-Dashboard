@@ -29,6 +29,14 @@ export interface ClaudePlanUpdate {
   start: number | null;
 }
 
+/** Facts reported by a Task/Agent tool_use block in the parent transcript. */
+export interface ClaudeSpawnInfo {
+  /** True when the call reported a background spawn, whose tool_result is not completion. */
+  background: boolean;
+  /** Stable label reported by the spawn call (description, else subagent type). */
+  label: string | null;
+}
+
 export interface ClaudeContentBlock {
   type: string;
   id: string | null;
@@ -37,6 +45,7 @@ export interface ClaudeContentBlock {
   isError: boolean;
   text: string | null;
   plan?: ClaudePlanUpdate;
+  spawn: ClaudeSpawnInfo | null;
 }
 
 export interface ClaudeUsageSummary {
@@ -45,6 +54,17 @@ export interface ClaudeUsageSummary {
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
   reasoningTokens: number | null;
+}
+
+/** Optional sibling metadata in `subagents/`; the transcript alone still works. */
+export interface ClaudeSubagentMeta {
+  /** Parent Task/Agent tool_use id when the transcript reports one. */
+  toolUseId: string | null;
+  /** Human label assigned to the child, when present. */
+  description: string | null;
+  agentType: string | null;
+  /** True only when the record explicitly reports completion. */
+  finished: boolean;
 }
 
 export interface ClaudeLine {
@@ -111,9 +131,20 @@ function parseUsage(value: unknown): ClaudeUsageSummary | null {
   return usage;
 }
 
+function parseSpawn(name: string | null, input: unknown): ClaudeSpawnInfo | null {
+  if (!isRecord(input) || (name !== 'Task' && name !== 'Agent')) return null;
+  return {
+    background: input['run_in_background'] === true,
+    label: taskText(input['description']) ?? stringOrNull(input['subagent_type']),
+  };
+}
+
 function parseBlocks(value: unknown, assistant: boolean): ClaudeContentBlock[] {
   if (typeof value === 'string') {
-    return [{ type: 'text', id: null, name: null, toolUseId: null, isError: false, text: value.slice(0, MAX_BLOCK_TEXT) }];
+    return [{
+      type: 'text', id: null, name: null, toolUseId: null, isError: false,
+      text: value.slice(0, MAX_BLOCK_TEXT), spawn: null,
+    }];
   }
   if (!Array.isArray(value)) return [];
   const blocks: ClaudeContentBlock[] = [];
@@ -124,6 +155,7 @@ function parseBlocks(value: unknown, assistant: boolean): ClaudeContentBlock[] {
     if (!type) continue;
     const name = stringOrNull(item['name']);
     const plan = assistant && type === 'tool_use' ? parsePlan(name, item['input']) : undefined;
+    const spawn = assistant && type === 'tool_use' ? parseSpawn(name, item['input']) : null;
     const text = typeof item['text'] === 'string' ? item['text'].slice(0, MAX_BLOCK_TEXT) : null;
     blocks.push({
       type,
@@ -133,6 +165,7 @@ function parseBlocks(value: unknown, assistant: boolean): ClaudeContentBlock[] {
       isError: item['is_error'] === true,
       text,
       ...(plan ? { plan } : {}),
+      spawn,
     });
   }
   return blocks;
@@ -167,6 +200,23 @@ export function parseClaudeLine(value: unknown): ClaudeLine | null {
     blocks,
     customTitle: type === 'custom-title' ? taskText(value.customTitle) : null,
   };
+}
+
+/** Returns null when the object is not a subagent metadata record. */
+export function parseClaudeSubagentMeta(value: unknown): ClaudeSubagentMeta | null {
+  if (!isRecord(value)) return null;
+  const status = stringOrNull(value['status']);
+  const meta: ClaudeSubagentMeta = {
+    toolUseId: stringOrNull(value['toolUseId']),
+    description: taskText(value['description']),
+    agentType: stringOrNull(value['agentType']),
+    finished: value['finished'] === true
+      || isoTimestampOrNull(value['finishedAt']) !== null
+      || status === 'completed'
+      || status === 'finished',
+  };
+  if (!meta.toolUseId && !meta.description && !meta.agentType && !meta.finished) return null;
+  return meta;
 }
 
 export function textFromBlocks(blocks: readonly ClaudeContentBlock[], type: 'text'): string | null {
