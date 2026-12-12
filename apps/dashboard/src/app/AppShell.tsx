@@ -8,6 +8,8 @@ import type { EndWorkSessionRequest, EndWorkSessionResponse, SettingsResponse } 
 import { DEFAULT_AGENT_ROLES } from '@aidash/contracts';
 import { Agent } from '../screens/agent';
 import { Doctor } from '../screens/doctor';
+import { Glance } from '../screens/glance';
+import { useAutoGlance } from '../screens/glance/useIdleGlance';
 import { Overview } from '../screens/overview';
 import { Pair } from '../screens/pair';
 import { Performance } from '../screens/performance';
@@ -92,6 +94,7 @@ function screenContent(path: string): ReactNode {
     case '/workflow': return <Workflow />;
     case '/timeline': return <Timeline />;
     case '/doctor': return <Doctor />;
+    case '/glance': return <Glance />;
     case '/settings': return <DashboardSettingsScreen />;
     default: {
       const agentId = agentIdFromPath(path);
@@ -118,6 +121,8 @@ function screen(path: string): ReactNode {
 
 export function AppShell() {
   const path = useCurrentPath();
+  // Device-local: idle tablets may switch to the across-the-room glance screen.
+  useAutoGlance(path);
   const snapshot = useDashboard((state) => state.snapshot);
   const connection = useDashboard((state) => state.connection);
   const hasGap = useDashboard((state) => state.hasGap);
