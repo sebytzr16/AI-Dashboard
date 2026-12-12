@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { AdapterEvent, ConnectionOptions } from '@aidash/contracts';
 import { createOpenCodeAdapter } from '../../src/adapters/opencode/index.js';
 import type { OpenCodeAdapterOptions } from '../../src/adapters/opencode/index.js';
+import { OpenCodeReader } from '../../src/adapters/opencode/reader.js';
 import { AlertEngine } from '../../src/alerts/AlertEngine.js';
 import { EventBus } from '../../src/events/EventBus.js';
 import { defaultSettings } from '../../src/settings/schema.js';
@@ -56,6 +57,17 @@ function createV2Database(directory: string): { db: DatabaseSync; path: string }
       time_updated INTEGER NOT NULL,
       data TEXT NOT NULL
     );
+    CREATE TABLE session_part (
+      message_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      ordinal INTEGER NOT NULL,
+      type TEXT NOT NULL,
+      call_id TEXT,
+      time_created INTEGER,
+      time_updated INTEGER,
+      data TEXT NOT NULL,
+      PRIMARY KEY (message_id, session_id, ordinal)
+    );
   `);
   writers.push(db);
   return { db, path };
@@ -90,6 +102,19 @@ function insertAssistantMessage(
   };
   db.prepare('INSERT INTO session_message (id, session_id, type, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)')
     .run(values.id, values.sessionId, 'assistant', values.time - 4000, values.time, JSON.stringify(data));
+}
+
+function insertPart(
+  db: DatabaseSync,
+  values: {
+    messageId: string; sessionId: string; ordinal: number; type: string;
+    callId?: string; time: number; data: Record<string, unknown>;
+  },
+): void {
+  db.prepare(`INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(values.messageId, values.sessionId, values.ordinal, values.type, values.callId ?? null,
+      values.time - 100, values.time, JSON.stringify(values.data));
 }
 
 function options(dbPath: string, overrides: OpenCodeAdapterOptions = {}): OpenCodeAdapterOptions {
@@ -226,6 +251,259 @@ describe('OpenCode readonly adapter', () => {
     expect(serialized).not.toContain('denied by user');
     expect(page.events.every((event) => event.containsSensitiveContent === false)).toBe(true);
     controller.abort();
+  });
+
+  it('reads schema-v2 session_part rows for tools and conversation text', async () => {
+    const directory = fixtureDirectory();
+    const { db, path } = createV2Database(directory);
+    db.prepare('INSERT INTO project (id, worktree, name) VALUES (?, ?, ?)').run('p1', directory, 'project');
+    const now = Date.now();
+    insertSession(db, { id: 'part-session', time: now });
+    // Current schema versions keep message content empty and store parts separately.
+    insertAssistantMessage(db, { id: 'msg-parts', sessionId: 'part-session', time: now, content: [] });
+    insertPart(db, {
+      messageId: 'msg-parts', sessionId: 'part-session', ordinal: 0, type: 'text', time: now,
+      data: { type: 'text', text: 'Part-based answer' },
+    });
+    insertPart(db, {
+      messageId: 'msg-parts', sessionId: 'part-session', ordinal: 1, type: 'tool', callId: 'call-ok', time: now,
+      data: { type: 'tool', id: 'call-ok', name: 'bash', state: { status: 'completed' } },
+    });
+    insertPart(db, {
+      messageId: 'msg-parts', sessionId: 'part-session', ordinal: 2, type: 'tool', callId: 'call-denied', time: now,
+      data: {
+        type: 'tool', id: 'call-denied', name: 'write',
+        state: { status: 'error', error: { type: 'permission.rejected', message: 'User denied the write' } },
+      },
+    });
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+    await adapter.connect(connection(controller.signal, now - 300_000, true));
+    const page = await adapter.backfill(null, 10);
+
+    const completed = page.events.filter((event) => event.type === 'tool.completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.payload).toMatchObject({ tool: 'bash', invocationId: 'call-ok' });
+    const failed = page.events.filter((event) => event.type === 'tool.failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.payload).toMatchObject({ tool: 'write', outcome: 'denied' });
+    expect(JSON.stringify(page.events)).not.toContain('User denied the write');
+
+    const getHistory = adapter.getMessageHistory;
+    if (!getHistory) throw new Error('adapter must expose getMessageHistory');
+    const history = await getHistory.call(adapter, 'opencode:conn1:runtime:part-session', null, 10);
+    expect(history.messages).toMatchObject([
+      { kind: 'response', text: 'Part-based answer', state: 'complete' },
+    ]);
+    controller.abort();
+  });
+
+  it('orders session_part rows numerically across pages and reads identity from columns', async () => {
+    const directory = fixtureDirectory();
+    const { db, path } = createV2Database(directory);
+    db.prepare('INSERT INTO project (id, worktree, name) VALUES (?, ?, ?)').run('p1', directory, 'project');
+    const now = Date.now();
+    insertSession(db, { id: 'ordinal-session', time: now });
+    insertAssistantMessage(db, { id: 'msg-ordinals', sessionId: 'ordinal-session', time: now, content: [] });
+    for (let ordinal = 0; ordinal < 12; ordinal++) {
+      insertPart(db, {
+        messageId: 'msg-ordinals', sessionId: 'ordinal-session', ordinal, type: 'tool',
+        callId: `call-${ordinal}`, time: now,
+        data: { type: 'tool', state: { status: 'completed' } },
+      });
+    }
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path, { scanLimit: 5 }));
+    adapters.push(adapter);
+    const events: AdapterEvent[] = [];
+    await adapter.connect(connection(controller.signal, now - 300_000));
+    await adapter.subscribe((event) => events.push(event));
+    await waitFor(() => events.filter((event) => event.type === 'tool.completed').length === 12);
+
+    const completed = events.filter((event) => event.type === 'tool.completed');
+    expect(completed.map((event) => (event.payload as { invocationId?: string }).invocationId))
+      .toEqual(Array.from({ length: 12 }, (_, ordinal) => `call-${ordinal}`));
+    expect(completed.every((event) => (event.payload as { tool?: string }).tool === 'tool')).toBe(true);
+    expect(new Set(completed.map((event) => event.eventId)).size).toBe(12);
+    controller.abort();
+  });
+
+  it('backfills a same-timestamp part bucket larger than the page size', async () => {
+    const directory = fixtureDirectory();
+    const { db, path } = createV2Database(directory);
+    db.prepare('INSERT INTO project (id, worktree, name) VALUES (?, ?, ?)').run('p1', directory, 'project');
+    const now = Date.now();
+    insertSession(db, { id: 'backfill-session', time: now });
+    insertAssistantMessage(db, { id: 'msg-backfill', sessionId: 'backfill-session', time: now, content: [] });
+    for (let ordinal = 0; ordinal < 12; ordinal++) {
+      insertPart(db, {
+        messageId: 'msg-backfill', sessionId: 'backfill-session', ordinal, type: 'tool',
+        callId: `bf-${ordinal}`, time: now,
+        data: { type: 'tool', state: { status: 'completed' } },
+      });
+    }
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path, { scanLimit: 5 }));
+    adapters.push(adapter);
+    await adapter.connect(connection(controller.signal, now - 300_000));
+
+    const events: AdapterEvent[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 10; page++) {
+      const result = await adapter.backfill(cursor, 5);
+      events.push(...result.events);
+      cursor = result.nextCursor;
+      if (!result.hasMore) break;
+    }
+
+    const completed = events.filter((event) => event.type === 'tool.completed');
+    expect(completed.map((event) => (event.payload as { invocationId?: string }).invocationId))
+      .toEqual(Array.from({ length: 12 }, (_, ordinal) => `bf-${ordinal}`));
+    controller.abort();
+  });
+
+  it('emits parts without any timestamp instead of dropping them', async () => {
+    const { db, path } = createV2Database(fixtureDirectory());
+    const now = Date.now();
+    insertSession(db, { id: 'unknown-time', time: now });
+    insertAssistantMessage(db, { id: 'msg-unknown', sessionId: 'unknown-time', time: now, content: [] });
+    db.prepare(`INSERT INTO session_part
+      (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run('msg-unknown', 'unknown-time', 0, 'tool', 'call-unknown', null, null,
+        JSON.stringify({ type: 'tool', name: 'bash', state: { status: 'completed' } }));
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+    await adapter.connect(connection(controller.signal, now - 300_000));
+    const page = await adapter.backfill(null, 10);
+
+    const event = page.events.find((candidate) => candidate.eventId.endsWith(':msg-unknown:0'));
+    expect(event).toMatchObject({
+      type: 'tool.completed', quality: 'estimated', payload: { tool: 'bash', invocationId: 'call-unknown' },
+    });
+    expect(event?.sourceTimestamp).toBeUndefined();
+    controller.abort();
+  });
+
+  it('uses the session_part type column when the row data omits it', async () => {
+    const directory = fixtureDirectory();
+    const { db, path } = createV2Database(directory);
+    db.prepare('INSERT INTO project (id, worktree, name) VALUES (?, ?, ?)').run('p1', directory, 'project');
+    const now = Date.now();
+    insertSession(db, { id: 'type-session', time: now });
+    insertAssistantMessage(db, { id: 'msg-type', sessionId: 'type-session', time: now, content: [] });
+    insertPart(db, {
+      messageId: 'msg-type', sessionId: 'type-session', ordinal: 0, type: 'tool', callId: 'call-type', time: now,
+      data: { name: 'bash', state: { status: 'completed' } },
+    });
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+    await adapter.connect(connection(controller.signal, now - 300_000));
+    const page = await adapter.backfill(null, 10);
+
+    const completed = page.events.filter((event) => event.type === 'tool.completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.payload).toMatchObject({ tool: 'bash', invocationId: 'call-type' });
+    controller.abort();
+  });
+
+  it('pairs tool calls from the part payload id when call_id is NULL', async () => {
+    const directory = fixtureDirectory();
+    const { db, path } = createV2Database(directory);
+    db.prepare('INSERT INTO project (id, worktree, name) VALUES (?, ?, ?)').run('p1', directory, 'project');
+    const now = Date.now();
+    insertSession(db, { id: 'inline-call', time: now });
+    insertAssistantMessage(db, { id: 'msg-inline', sessionId: 'inline-call', time: now, content: [] });
+    insertPart(db, {
+      messageId: 'msg-inline', sessionId: 'inline-call', ordinal: 0, type: 'tool', time: now,
+      data: { type: 'tool', id: 'call-inline', name: 'bash', state: { status: 'completed' } },
+    });
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+    await adapter.connect(connection(controller.signal, now - 300_000));
+    const page = await adapter.backfill(null, 10);
+
+    const completed = page.events.filter((event) => event.type === 'tool.completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.payload).toMatchObject({ tool: 'bash', invocationId: 'call-inline' });
+    controller.abort();
+  });
+
+  it('omits a missing call_id column instead of failing every poll', async () => {
+    const directory = fixtureDirectory();
+    const { db, path } = createV2Database(directory);
+    db.prepare('INSERT INTO project (id, worktree, name) VALUES (?, ?, ?)').run('p1', directory, 'project');
+    db.exec('ALTER TABLE session_part RENAME COLUMN call_id TO call_ref');
+    const now = Date.now();
+    insertSession(db, { id: 'renamed-call', time: now });
+    insertAssistantMessage(db, { id: 'msg-renamed', sessionId: 'renamed-call', time: now, content: [] });
+    db.prepare(`INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run('msg-renamed', 'renamed-call', 0, 'tool', now - 100, now,
+        JSON.stringify({ type: 'tool', id: 'call-renamed', name: 'bash', state: { status: 'completed' } }));
+
+    const controller = new AbortController();
+    const adapter = createOpenCodeAdapter(options(path));
+    adapters.push(adapter);
+    await adapter.connect(connection(controller.signal, now - 300_000));
+    const page = await adapter.backfill(null, 10);
+
+    const completed = page.events.filter((event) => event.type === 'tool.completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.payload).toMatchObject({ tool: 'bash', invocationId: 'call-renamed' });
+    controller.abort();
+  });
+
+  it('treats a part table without the cursor columns as unavailable', () => {
+    const { db, path } = createV2Database(fixtureDirectory());
+    db.exec('ALTER TABLE session_part RENAME COLUMN ordinal TO position');
+    const reader = OpenCodeReader.open(path);
+    try {
+      expect(reader.listParts(0, 50)).toEqual([]);
+      expect(reader.partsForSession('any-session', 50)).toEqual([]);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it('falls back to creation time for parts and never guesses epoch zero', () => {
+    const { db, path } = createV2Database(fixtureDirectory());
+    const createdAt = Date.now() - 5_000;
+    const insert = db.prepare(`INSERT INTO session_part
+      (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    insert.run('msg-null-update', 'null-session', 0, 'tool', 'call-created-only', createdAt, null,
+      JSON.stringify({ type: 'tool', state: { status: 'completed' } }));
+    insert.run('msg-null-both', 'null-session', 0, 'tool', 'call-unknown-time', null, null,
+      JSON.stringify({ type: 'tool', state: { status: 'completed' } }));
+
+    const reader = OpenCodeReader.open(path);
+    try {
+      const listed = reader.listParts(0, 50);
+      const createdOnly = listed.find((row) => row.callId === 'call-created-only');
+      expect(createdOnly?.timeUpdated).toBe(createdAt);
+      expect(createdOnly?.id).toBe('msg-null-update:0');
+      const unknownTime = listed.find((row) => row.callId === 'call-unknown-time');
+      expect(unknownTime?.timeUpdated).toBeNull();
+      expect(unknownTime?.timeCreated).toBeNull();
+
+      const all = reader.partsForSession('null-session', 50);
+      const unknown = all.find((row) => row.callId === 'call-unknown-time');
+      expect(unknown?.timeUpdated).toBeNull();
+      expect(unknown?.timeCreated).toBeNull();
+    } finally {
+      reader.close();
+    }
   });
 
   it('reads legacy deltas and ends the task on a legacy idle message', async () => {

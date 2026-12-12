@@ -37,11 +37,17 @@ export interface OpenCodeMessageRow {
 }
 
 export interface OpenCodePartRow {
+  /** Stable row identity: `part.id` in legacy schemas, `message_id:ordinal` in schema v2. */
   id: string;
   messageId: string;
   sessionId: string;
-  timeCreated: number;
-  timeUpdated: number;
+  /** `session_part.type` when the table keeps the kind in a column; legacy rows keep it in `data`. */
+  type: string | null;
+  /** Tool call identity from `session_part.call_id`; legacy rows keep it inside `data`. */
+  callId: string | null;
+  /** Null when the source row carries no usable timestamp; never coerced to 0. */
+  timeCreated: number | null;
+  timeUpdated: number | null;
   data: Record<string, unknown> | null;
 }
 
@@ -120,10 +126,22 @@ function toPartRow(row: Record<string, unknown>): OpenCodePartRow {
     id: text(row.id) ?? '',
     messageId: text(row.messageId) ?? '',
     sessionId: text(row.sessionId) ?? '',
-    timeCreated: integer(row.timeCreated) ?? 0,
-    timeUpdated: integer(row.timeUpdated) ?? 0,
+    type: text(row.type),
+    callId: text(row.callId),
+    timeCreated: integer(row.timeCreated),
+    timeUpdated: integer(row.timeUpdated),
     data: parseData(row.data),
   };
+}
+
+/** Splits the composite `message_id:ordinal` display id back into a numeric cursor tuple. */
+function splitPartCursor(afterId: string): { messageId: string; ordinal: number } {
+  const separator = afterId.lastIndexOf(':');
+  if (separator < 0) return { messageId: '', ordinal: -1 };
+  const ordinal = Number(afterId.slice(separator + 1));
+  return Number.isSafeInteger(ordinal) && ordinal >= 0
+    ? { messageId: afterId.slice(0, separator), ordinal }
+    : { messageId: '', ordinal: -1 };
 }
 
 const SESSION_COLUMNS: Readonly<Record<string, string>> = {
@@ -141,12 +159,37 @@ const SESSION_COLUMNS: Readonly<Record<string, string>> = {
   idleOutcome: 'idle_outcome',
 };
 
-function tableColumns(db: DatabaseSync, table: 'session_v2' | 'session'): Set<string> {
+function tableColumns(db: DatabaseSync, table: string): Set<string> {
   const columns = new Set<string>();
   for (const row of db.prepare(`PRAGMA table_info(${table})`).all() as Record<string, unknown>[]) {
     if (typeof row.name === 'string') columns.add(row.name);
   }
   return columns;
+}
+
+const V2_PART_REQUIRED = ['message_id', 'ordinal', 'session_id', 'data', 'time_created', 'time_updated'] as const;
+const LEGACY_PART_REQUIRED = ['id', 'message_id', 'session_id', 'data', 'time_created', 'time_updated'] as const;
+
+/**
+ * Builds the part projection from the columns the installed schema actually has. Returns null
+ * when the table cannot be read safely (missing cursor/identity columns) so callers expose no
+ * part data instead of throwing `no such column` from the poll loop.
+ */
+function partSelect(schema: OpenCodeSchema, columns: Set<string> | null): string | null {
+  if (!columns) return null;
+  const required = schema === 'v2' ? V2_PART_REQUIRED : LEGACY_PART_REQUIRED;
+  if (!required.every((column) => columns.has(column))) return null;
+  const expressions = schema === 'v2'
+    ? ["message_id || ':' || ordinal AS id", 'message_id AS messageId', 'session_id AS sessionId']
+    : ['id', 'message_id AS messageId', 'session_id AS sessionId'];
+  expressions.push(
+    columns.has('type') ? 'type AS type' : 'NULL AS type',
+    columns.has('call_id') ? 'call_id AS callId' : 'NULL AS callId',
+    'time_created AS timeCreated',
+    'COALESCE(time_updated, time_created) AS timeUpdated',
+    'data',
+  );
+  return expressions.join(', ');
 }
 
 function sessionSelect(columns: Set<string>): string {
@@ -172,6 +215,7 @@ export class OpenCodeReader {
     readonly schema: OpenCodeSchema,
     readonly sourceVersion: string | null,
     private readonly sessionColumns: string,
+    private readonly partSelectSql: string | null,
   ) {}
 
   static open(path: string): OpenCodeReader {
@@ -180,7 +224,7 @@ export class OpenCodeReader {
     try {
       const tables = new Set<string>();
       for (const row of db.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session_v2', 'session_message', 'session', 'message', 'part')",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session_v2', 'session_message', 'session_part', 'session', 'message', 'part')",
       ).all() as Record<string, unknown>[]) {
         const name = text(row.name);
         if (name) tables.add(name);
@@ -197,7 +241,11 @@ export class OpenCodeReader {
         ? db.prepare('SELECT MAX(version) AS version FROM session_v2').get()
         : db.prepare('SELECT MAX(version) AS version FROM session').get()) as Record<string, unknown> | undefined;
       const columns = tableColumns(db, schema === 'v2' ? 'session_v2' : 'session');
-      return new OpenCodeReader(db, schema, text(versionRow?.version), sessionSelect(columns));
+      const partTable = schema === 'v2' ? 'session_part' : 'part';
+      const partColumns = tables.has(partTable) ? tableColumns(db, partTable) : null;
+      return new OpenCodeReader(
+        db, schema, text(versionRow?.version), sessionSelect(columns), partSelect(schema, partColumns),
+      );
     } catch (error) {
       try { db.close(); } catch { /* already closed or unopenable */ }
       throw error instanceof Error ? error : new Error('OpenCode database could not be read');
@@ -255,14 +303,33 @@ export class OpenCodeReader {
     return (this.db.prepare(sql).all(updatedSinceMs, afterId, bounded) as Record<string, unknown>[]).map(toMessageRow);
   }
 
-  /** Legacy schemas keep tool/text parts in a separate table. */
+  /** Legacy schemas keep parts in `part`; schema v2 keeps them in `session_part`. */
   listParts(updatedSinceMs: number, limit: number, afterId = ''): OpenCodePartRow[] {
     this.assertOpen();
-    if (this.schema !== 'legacy') return [];
-    const sql = `SELECT id, message_id AS messageId, session_id AS sessionId,
-      time_created AS timeCreated, time_updated AS timeUpdated, data
-      FROM part WHERE (time_updated, id) > (?, ?) ORDER BY time_updated ASC, id ASC LIMIT ?`;
-    return (this.db.prepare(sql).all(updatedSinceMs, afterId, boundLimit(limit)) as Record<string, unknown>[]).map(toPartRow);
+    const select = this.partSelectSql;
+    if (!select) return [];
+    const bounded = boundLimit(limit);
+    const table = this.schema === 'v2' ? 'session_part' : 'part';
+    // Page on the indexed `time_updated` column (cursor + floor); coalesce only in the
+    // projection. Rows without any timestamp are read separately so they still surface.
+    const untimed = `SELECT ${select} FROM ${table}
+      WHERE time_updated IS NULL AND (time_created IS NULL OR time_created >= ?)
+      ORDER BY ${this.schema === 'v2' ? 'message_id, ordinal' : 'id'} ASC LIMIT ?`;
+    if (this.schema === 'v2') {
+      const cursor = splitPartCursor(afterId);
+      const timed = this.db.prepare(`SELECT ${select} FROM ${table}
+        WHERE (time_updated, message_id, ordinal) > (?, ?, ?)
+        ORDER BY time_updated ASC, message_id ASC, ordinal ASC LIMIT ?`)
+        .all(updatedSinceMs, cursor.messageId, cursor.ordinal, bounded) as Record<string, unknown>[];
+      const unknown = this.db.prepare(untimed).all(updatedSinceMs, bounded) as Record<string, unknown>[];
+      return [...timed, ...unknown].slice(0, bounded).map(toPartRow);
+    }
+    const timed = this.db.prepare(`SELECT ${select} FROM ${table}
+      WHERE (time_updated, id) > (?, ?)
+      ORDER BY time_updated ASC, id ASC LIMIT ?`)
+      .all(updatedSinceMs, afterId, bounded) as Record<string, unknown>[];
+    const unknown = this.db.prepare(untimed).all(updatedSinceMs, bounded) as Record<string, unknown>[];
+    return [...timed, ...unknown].slice(0, bounded).map(toPartRow);
   }
 
   /** Bounded conversation read for one session; the caller enforces capture consent. */
@@ -278,10 +345,11 @@ export class OpenCodeReader {
 
   partsForSession(sessionId: string, limit: number): OpenCodePartRow[] {
     this.assertOpen();
-    if (this.schema !== 'legacy') return [];
-    const sql = `SELECT id, message_id AS messageId, session_id AS sessionId,
-      time_created AS timeCreated, time_updated AS timeUpdated, data
-      FROM part WHERE session_id = ? ORDER BY time_created ASC, id ASC LIMIT ?`;
+    const select = this.partSelectSql;
+    if (!select) return [];
+    const table = this.schema === 'v2' ? 'session_part' : 'part';
+    const order = this.schema === 'v2' ? 'time_created ASC, message_id ASC, ordinal ASC' : 'time_created ASC, id ASC';
+    const sql = `SELECT ${select} FROM ${table} WHERE session_id = ? ORDER BY ${order} LIMIT ?`;
     return (this.db.prepare(sql).all(sessionId, boundLimit(limit)) as Record<string, unknown>[]).map(toPartRow);
   }
 

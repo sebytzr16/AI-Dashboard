@@ -333,19 +333,26 @@ export class OpenCodeAdapter implements Adapter {
     this.refreshProjects(reader);
 
     const messages = reader.listMessages(floor, bounded, cursor?.t === floor ? cursor.id : '');
-    const parts = reader.listParts(floor, bounded)
-      .filter((row) => row.timeUpdated >= this.boundaryMs);
+    // Reuse the live part cursor so a timestamp bucket larger than the page size keeps paging
+    // instead of returning only its first `bounded` rows on every call.
+    const parts = reader.listParts(floor, bounded, this.partCursor.t === floor ? this.partCursor.id : '')
+      .filter((row) => row.timeUpdated === null || row.timeUpdated >= this.boundaryMs);
     const events: AdapterEvent[] = [];
     const collect = (event: AdapterEvent): void => { events.push(event); };
 
     for (const row of messages) this.processMessage(row, reader, connection, collect);
-    this.processLegacyParts(parts, connection, collect);
+    this.processPartRows(parts, reader.schema === 'v2', connection, collect);
+    const timedParts = parts.filter((row) => row.timeUpdated !== null);
+    const lastPart = timedParts.at(-1);
+    if (lastPart && lastPart.timeUpdated !== null) {
+      this.partCursor = { v: 1, t: lastPart.timeUpdated, id: lastPart.id };
+    }
 
     const last = messages.at(-1);
     const nextCursor = last
       ? JSON.stringify({ v: 1, t: last.timeUpdated, id: last.id } satisfies CursorState)
       : sinceCursor;
-    return { events, nextCursor, hasMore: messages.length >= bounded };
+    return { events, nextCursor, hasMore: messages.length >= bounded || timedParts.length >= bounded };
   }
 
   async subscribe(onEvent: (event: AdapterEvent) => void): Promise<() => void> {
@@ -483,7 +490,7 @@ export class OpenCodeAdapter implements Adapter {
     const overlappingMessages = reader.listMessages(floor, this.scanLimit);
     const partCursor = this.partCursor;
     const parts = reader.listParts(partCursor.t, this.scanLimit, partCursor.id);
-    const lastPart = parts.at(-1);
+    const lastPart = parts.filter((row) => row.timeUpdated !== null).at(-1);
     const overlappingParts = reader.listParts(floor, this.scanLimit);
 
     let produced = 0;
@@ -503,16 +510,18 @@ export class OpenCodeAdapter implements Adapter {
     if (lastMessage) this.messageCursor = { v: 1, t: lastMessage.timeUpdated, id: lastMessage.id };
     for (const part of [...parts, ...overlappingParts]) {
       if (this.abort.signal.aborted) return produced;
-      this.processLegacyParts([part], connection, emit);
+      this.processPartRows([part], reader.schema === 'v2', connection, emit);
       await Promise.resolve();
     }
-    if (lastPart) this.partCursor = { v: 1, t: lastPart.timeUpdated, id: lastPart.id };
+    if (lastPart && lastPart.timeUpdated !== null) {
+      this.partCursor = { v: 1, t: lastPart.timeUpdated, id: lastPart.id };
+    }
 
     for (const row of sessions) this.advanceWatermark(row.timeUpdated);
     for (const row of messages) this.advanceWatermark(row.timeUpdated);
     for (const row of overlappingMessages) this.advanceWatermark(row.timeUpdated);
-    for (const row of parts) this.advanceWatermark(row.timeUpdated);
-    for (const row of overlappingParts) this.advanceWatermark(row.timeUpdated);
+    for (const row of parts) if (row.timeUpdated !== null) this.advanceWatermark(row.timeUpdated);
+    for (const row of overlappingParts) if (row.timeUpdated !== null) this.advanceWatermark(row.timeUpdated);
     return produced;
   }
 
@@ -737,16 +746,25 @@ export class OpenCodeAdapter implements Adapter {
     for (const part of this.embeddedToolParts(row)) this.processToolPart(part, row.sessionId, row.timeUpdated, connection, emit);
   }
 
-  private processLegacyParts(parts: readonly OpenCodePartRow[], connection: ConnectionOptions, emit: (event: AdapterEvent) => void): void {
+  private processPartRows(
+    parts: readonly OpenCodePartRow[],
+    usesColumnType: boolean,
+    connection: ConnectionOptions,
+    emit: (event: AdapterEvent) => void,
+  ): void {
     for (const part of parts) {
       const data = part.data;
-      if (!data || data.type !== 'tool') continue;
+      if (!data) continue;
+      // The `type` column is authoritative when present; legacy rows keep the kind in `data`.
+      const kind = part.type ?? (typeof data.type === 'string' ? data.type : null);
+      if (kind !== 'tool') continue;
       const state = record(data.state);
       const status = toolStatusOf(state?.status);
       this.processToolPart({
         id: part.id,
-        name: stringField(data, 'tool') ?? 'tool',
-        callId: stringField(data, 'callID'),
+        name: stringField(data, 'tool') ?? stringField(data, 'name') ?? 'tool',
+        callId: part.callId ?? stringField(data, 'callID')
+          ?? (usesColumnType ? stringField(data, 'id') : null),
         status,
         outcome: toolOutcomeOf(status, state?.error),
       }, part.sessionId, part.timeUpdated, connection, emit);
@@ -777,7 +795,7 @@ export class OpenCodeAdapter implements Adapter {
   private processToolPart(
     part: ToolPartView,
     sessionId: string,
-    sourceTimestamp: number,
+    sourceTimestamp: number | null,
     connection: ConnectionOptions,
     emit: (event: AdapterEvent) => void,
   ): void {
@@ -795,7 +813,7 @@ export class OpenCodeAdapter implements Adapter {
     emit(this.buildEvent(type, sessionId, payload, connection, {
       eventId: `${agentIdFor(connection.connectionId, sessionId)}:${type}:${part.id}`,
       sourceTimestamp,
-      quality: 'exact',
+      quality: sourceTimestamp === null ? 'estimated' : 'exact',
       severity: type === 'tool.failed' ? 'warning' : 'info',
     }));
   }
@@ -807,7 +825,7 @@ export class OpenCodeAdapter implements Adapter {
     connection: ConnectionOptions,
     details: {
       eventId: string;
-      sourceTimestamp?: number;
+      sourceTimestamp?: number | null;
       quality: Quality;
       severity: Severity;
       parentAgentId?: string;
