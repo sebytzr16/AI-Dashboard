@@ -1,28 +1,37 @@
 import { createHash } from 'node:crypto';
-import { readdir } from 'node:fs/promises';
-import type { Dirent } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { CAPABILITY_KEYS } from '@aidash/contracts';
 import type {
   Adapter, AdapterBackfill, AdapterCapabilities, AdapterDetection, AdapterEvent, AdapterHealthPayload,
-  ConnectionOptions, ConversationPage, EventPayloads, EventType, Id, RuntimeSession, Timestamp, UsagePayload,
+  AgentStatus, ConnectionOptions, ConversationPage, EventPayloads, EventType, Id, RuntimeSession, Timestamp, UsagePayload,
 } from '@aidash/contracts';
 import {
   BoundedContentBuffer, BoundedIdSet, DERIVED_PROVENANCE, REPORTED_PROVENANCE, addUsage, contentFingerprint,
   makeEvent, projectIdFor, type EventContext, type EventDetails, type UsageTotals,
 } from '../shared/eventSupport.js';
-import { IncrementalJsonlTailer, DEFAULT_READ_CHUNK_BYTES, type JsonlPollResult } from '../shared/incrementalJsonl.js';
+import { IncrementalJsonlTailer, DEFAULT_READ_CHUNK_BYTES, identityOf, isSameIdentity, type JsonlPollResult } from '../shared/incrementalJsonl.js';
 import { PathDeniedError, PathGuard } from '../shared/pathGuard.js';
 import { createRootGuard, type PassiveAdapterOptions } from '../shared/passiveOptions.js';
 import { PollScheduler } from '../shared/pollScheduler.js';
+import {
+  DiscoveryIndex, readDiscoverySnapshot, type DiscoveryScanFile, type DiscoveryObserved,
+} from '../shared/DiscoveryIndex.js';
+import { DiscoveryDirectory, DiscoveryScanner, statTranscript, type DiscoveryFileKind, type DiscoveryScan } from '../shared/DiscoveryScanner.js';
 import {
   SUPPORTED_CLAUDE_VERSIONS, parseClaudeLine, sessionIdFromPath, textFromBlocks, type ClaudeLine, type ClaudePlanItem,
   type ClaudePlanUpdate,
 } from './parse.js';
 
 const MAX_PROJECT_DIRS = 200;
-const MAX_FILES = 500;
+const RECENT_PROJECT_DIRS = 32;
+const DEFAULT_MAX_SCAN_FILES = 5000;
+const DEFAULT_HYDRATION_BATCH = 32;
+const PROJECT_CACHE_MS = 30_000;
+const RECONCILE_ACTIVE_MS = 1000;
+const RECONCILE_IDLE_MS = 5000;
+const RECONCILE_MIN_MS = 250;
 const MAX_LISTED_SESSIONS = 128;
 const MAX_TOOL_STATE = 2048;
 const MAX_CONTENT_AGENTS = 32;
@@ -47,13 +56,58 @@ interface SessionState {
   taskStatus: 'active' | 'completed' | null;
   plan: Array<ClaudePlanItem & { completedAt?: Timestamp }>;
   planTruncated: boolean;
-  transcript: { generation: number; timestamp: Timestamp };
+  transcript: { generation: number; timestamp: Timestamp | null };
   titleCursor?: { generation: number; lineNumber: number; timestamp: Timestamp };
 }
 
 interface ToolState {
   name: string;
   startedAt: number | null;
+}
+
+interface PathMeta {
+  sessionId: string;
+  model: string | null;
+  status: AgentStatus | null;
+  cwd: string | null;
+  agents?: Map<string, ClaudeAgentMetadata>;
+}
+
+interface ClaudeAgentMetadata {
+  sessionId: string;
+  cwd: string | null;
+  model: string | null;
+  status: AgentStatus | null;
+  timestamp: Timestamp | null;
+}
+
+interface ClaudeHydration extends PathMeta {
+  agents: Map<string, ClaudeAgentMetadata>;
+}
+
+interface ClaudeStartupSession extends ClaudeAgentMetadata {
+  filePath: string;
+  agentKey: string;
+  subagent: boolean;
+  generation: number;
+}
+
+function fileStatus(agents: ReadonlyMap<string, ClaudeAgentMetadata>): AgentStatus | null {
+  let status: AgentStatus | null = null;
+  for (const agent of agents.values()) {
+    if (agent.status === 'active') return 'active';
+    status ??= agent.status;
+  }
+  return status;
+}
+
+function storeAgent(agents: Map<string, ClaudeAgentMetadata>, key: string, agent: ClaudeAgentMetadata): void {
+  agents.delete(key);
+  agents.set(key, agent);
+  if (agents.size > 256) {
+    const oldest = agents.keys().next().value;
+    if (oldest !== undefined) agents.delete(oldest);
+  }
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -67,6 +121,15 @@ function nameForTitle(title: string): string {
 function agentKeyFor(sessionId: string, path: ReturnType<typeof sessionIdFromPath>, line: ClaudeLine): string {
   if (path.subagent) return `${sessionId}:sub:${path.agentKey}`;
   return line.isSidechain ? `${sessionId}:side:${line.agentId ?? 'sidechain'}` : sessionId;
+}
+
+/** Lifecycle status reported by a Claude record, or null when it does not carry one. */
+function statusFromClaudeLine(line: ClaudeLine): AgentStatus | null {
+  if (line.type === 'user' || line.role === 'user') return 'active';
+  if (line.type === 'assistant' || line.role === 'assistant') {
+    return line.stopReason === null || line.stopReason === 'tool_use' ? 'active' : 'idle';
+  }
+  return null;
 }
 
 /**
@@ -95,7 +158,14 @@ export class ClaudeCodeAdapter implements Adapter {
   private readonly discoveryIntervalMs: number;
   private readonly chunkBytes: number;
   private readonly maxTailers: number;
+  private readonly hydrationBatch: number;
+  private readonly maxPathMeta: number;
   private readonly guard: PathGuard;
+  private readonly index: DiscoveryIndex;
+  private scanner: DiscoveryScanner;
+  private scanPending = false;
+  private connectedAtMs = 0;
+  private readonly watchedDirectories = new Set<string>();
   private readonly tailers = new Map<string, { tailer: IncrementalJsonlTailer; generation: number }>();
   private transcriptGeneration = 0;
   private readonly sessions = new Map<Id, SessionState>();
@@ -106,21 +176,48 @@ export class ClaudeCodeAdapter implements Adapter {
   private readonly seenUsage = new BoundedIdSet(20_000);
   private readonly seenContent = new BoundedIdSet(5000);
   private readonly seenPlans = new BoundedIdSet(20_000);
+  private readonly pathMeta = new Map<string, PathMeta>();
+  private readonly projectStats = new Map<string, number>();
+  private lastProjectRefreshAt = 0;
+  private projectRootMtime: number | null = null;
+  private projectDirectory: DiscoveryDirectory | null = null;
+  private readonly refreshingProjects = new Map<string, number>();
+  private readonly unseededPaths = new Set<string>();
+  private pendingStartup: ClaudeStartupSession[] = [];
+  private readonly startupFiles = new Map<string, DiscoveryScanFile>();
+  private hydrationQueue: string[] = [];
+  private scheduler: PollScheduler | null = null;
+  private stopSubscription: (() => void) | null = null;
+  private collection: Promise<unknown> = Promise.resolve();
+  private generation = 0;
   private connection: ConnectionOptions | null = null;
   private health: AdapterHealthPayload = { status: 'disconnected', lastEventAt: null };
   private sourceVersion: string | null = null;
   private boundaryMs = Number.NaN;
-  private lastDiscoveryAt = 0;
+  private lastFullScanAt = 0;
   private outOfBoundaryLines = 0;
   private invalidLines = 0;
   private readFailures = 0;
 
   constructor(options: PassiveAdapterOptions = {}) {
-    this.rootDir = join(options.homeDir ?? homedir(), '.claude', 'projects');
+    const configDir = options.homeDir ? join(options.homeDir, '.claude')
+      : process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), '.claude');
+    this.rootDir = resolve(configDir, 'projects');
     this.discoveryIntervalMs = Math.max(0, options.discoveryIntervalMs ?? 5000);
     this.chunkBytes = Math.max(1, options.chunkBytes ?? DEFAULT_READ_CHUNK_BYTES);
-    this.maxTailers = Math.max(1, options.maxTailers ?? 200);
+    this.maxTailers = Math.max(1, options.maxTailers ?? 64);
+    this.hydrationBatch = Math.max(1, options.hydrationBatch ?? DEFAULT_HYDRATION_BATCH);
+    this.maxPathMeta = Math.max(1, options.maxCheckpoints ?? 5000) + this.maxTailers;
+    this.index = new DiscoveryIndex({
+      maxHot: this.maxTailers,
+      maxFiles: options.maxScanFiles ?? DEFAULT_MAX_SCAN_FILES,
+      watchBoundary: resolve(configDir),
+      ...(options.hotWindowMs !== undefined ? { hotWindowMs: options.hotWindowMs } : {}),
+      ...(options.maxCheckpoints !== undefined ? { maxCheckpoints: options.maxCheckpoints } : {}),
+      onDue: () => this.scheduler?.wake(),
+    });
     this.guard = createRootGuard(this.rootDir, options);
+    this.scanner = new DiscoveryScanner(this.guard);
   }
 
   async detect(signal: AbortSignal): Promise<AdapterDetection> {
@@ -138,20 +235,53 @@ export class ClaudeCodeAdapter implements Adapter {
 
   async connect(options: ConnectionOptions): Promise<void> {
     if (this.connection && !this.connection.signal.aborted) throw new Error('Claude Code adapter is already connected');
-    await this.disconnect();
+    this.resetConnection();
     this.connection = options;
+    this.connectedAtMs = Date.now();
+    const generation = this.generation;
     this.boundaryMs = Date.parse(options.boundary.startedAt);
     this.health = { status: 'connecting', lastEventAt: null };
-    await this.discover(true);
-    this.lastDiscoveryAt = Date.now();
+    const startup = this.seedStartup();
+    this.collection = startup;
+    await startup;
+    if (!this.isCurrent(generation)) return;
+    this.lastFullScanAt = this.index.isEmpty() ? 0 : Date.now();
     const found = this.tailers.size;
-    this.health = found > 0
+    this.health = found > 0 || !this.index.isEmpty()
       ? { status: 'healthy', lastEventAt: null }
       : { status: 'degraded', lastEventAt: null, reason: 'No readable Claude Code session logs found' };
   }
 
   async disconnect(): Promise<void> {
+    this.resetConnection();
+  }
+
+  private isCurrent(generation: number): boolean {
+    return this.generation === generation && this.connection !== null && !this.connection.signal.aborted;
+  }
+
+  private resetConnection(): void {
+    this.generation++;
+    this.stopSubscription?.();
+    this.collection = Promise.resolve();
     this.connection = null;
+    this.index.clear();
+    this.scanner.reset();
+    this.scanner = new DiscoveryScanner(this.guard);
+    this.scanPending = false;
+    this.watchedDirectories.clear();
+    this.lastFullScanAt = 0;
+    this.pendingStartup = [];
+    this.hydrationQueue = [];
+    this.startupFiles.clear();
+    this.unseededPaths.clear();
+    this.pathMeta.clear();
+    this.projectStats.clear();
+    this.refreshingProjects.clear();
+    void this.projectDirectory?.close();
+    this.projectDirectory = null;
+    this.lastProjectRefreshAt = 0;
+    this.projectRootMtime = null;
     this.tailers.clear();
     this.sessions.clear();
     this.toolState.clear();
@@ -194,20 +324,31 @@ export class ClaudeCodeAdapter implements Adapter {
   async subscribe(onEvent: (event: AdapterEvent) => void): Promise<() => void> {
     const connection = this.connection;
     if (!connection || connection.signal.aborted) throw new Error('Claude Code adapter is not connected');
+    if (this.stopSubscription) throw new Error('Adapter already has a subscription');
+    const generation = this.generation;
     const scheduler = new PollScheduler();
-    return scheduler.start(async () => {
+    this.scheduler = scheduler;
+    const stop = scheduler.start(async () => {
       const events = await this.collect();
       for (const event of events) {
-        if (connection.signal.aborted) break;
+        if (!this.isCurrent(generation) || this.scheduler !== scheduler) break;
         try {
           onEvent(event);
         } catch {
           // A consumer failure must never break tailing or the coding tool.
         }
-        await Promise.resolve();
       }
       return events.length > 0 ? 'changed' : 'unchanged';
-    }, connection.signal);
+    }, connection.signal, () => this.lastFullScanAt + this.reconcileInterval() - Date.now());
+    const unsubscribe = (): void => {
+      stop();
+      if (this.scheduler === scheduler) {
+        this.scheduler = null;
+        this.stopSubscription = null;
+      }
+    };
+    this.stopSubscription = unsubscribe;
+    return unsubscribe;
   }
 
   getCapabilities(): AdapterCapabilities {
@@ -245,36 +386,40 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   /** Runs one bounded poll. Public for deterministic tests and the supervisor's wiring. */
-  async collect(): Promise<readonly AdapterEvent[]> {
-    const connection = this.connection;
-    if (!connection || connection.signal.aborted) return [];
+  collect(): Promise<readonly AdapterEvent[]> {
+    const generation = this.generation;
+    const next = this.collection.then(() => this.isCurrent(generation) ? this.collectCurrent(generation) : []);
+    this.collection = next.catch(() => undefined);
+    return next;
+  }
+
+  private async collectCurrent(generation: number): Promise<readonly AdapterEvent[]> {
     const events: AdapterEvent[] = [];
 
     try {
-      if (this.tailers.size === 0) {
-        this.pushHealth(events, 'degraded', 'No readable Claude Code session logs found');
-      }
-      const now = Date.now();
-      if (now - this.lastDiscoveryAt >= this.discoveryIntervalMs) {
-        this.lastDiscoveryAt = now;
-        await this.discover(false, events);
-      }
+      await this.discover(generation, events);
+      if (!this.isCurrent(generation)) return [];
       for (const [filePath, transcript] of [...this.tailers]) {
-        if (connection.signal.aborted) break;
+        if (!this.isCurrent(generation)) return [];
         let result: JsonlPollResult;
         try {
           result = await transcript.tailer.poll();
         } catch (error) {
+          if (!this.isCurrent(generation)) return [];
           if (isMissingFile(error)) {
-            this.tailers.delete(filePath);
+            this.forgetPath(filePath);
             continue;
           }
           this.noteReadFailure(error, events);
           continue;
         }
-        if (result.rotated || result.truncated) transcript.generation = ++this.transcriptGeneration;
+        if (!this.isCurrent(generation)) return [];
+        if (result.rotated || result.truncated) {
+          this.resetPathMetadata(filePath, transcript.generation);
+          transcript.generation = ++this.transcriptGeneration;
+        }
         for (const record of result.records) {
-          if (connection.signal.aborted) break;
+          if (!this.isCurrent(generation)) return [];
           const line = parseClaudeLine(record.value);
           if (!line) {
             this.invalidLines++;
@@ -282,8 +427,13 @@ export class ClaudeCodeAdapter implements Adapter {
           }
           this.handleLine(filePath, transcript.generation, record.lineNumber, line, events);
         }
+        this.rememberPath(filePath, transcript.tailer);
+        if (!result.atEnd) this.index.requestWake();
+        this.index.settlePromotion(filePath, transcript.tailer.position);
       }
+      this.prunePathMeta();
     } catch (error) {
+      if (!this.isCurrent(generation)) return [];
       this.noteReadFailure(error, events);
     }
 
@@ -293,72 +443,512 @@ export class ClaudeCodeAdapter implements Adapter {
     return events;
   }
 
-  private async discover(seedAtEnd: boolean, events?: AdapterEvent[]): Promise<void> {
-    const files = await this.discoverFiles();
-    for (const filePath of files) {
-      if (this.tailers.has(filePath)) continue;
-      if (this.tailers.size >= this.maxTailers) break;
-      const tailer = new IncrementalJsonlTailer(filePath, this.guard, this.chunkBytes);
-      try {
-        await tailer.seed(seedAtEnd);
-        this.tailers.set(filePath, { tailer, generation: ++this.transcriptGeneration });
-      } catch (error) {
-        this.noteReadFailure(error, events);
-      }
-    }
-  }
+  private async discover(generation: number, events: AdapterEvent[]): Promise<void> {
+    let forceScan = this.index.consumeRepairRequest();
+    let transcriptChanged = false;
+    const dirty = this.index.takeDirty().filter((path) => this.guard.isAllowed(path)
+      && (!/\.(jsonl|zst)$/i.test(path) || this.fileKind(path) !== null));
+    for (let offset = 0; offset < dirty.length; offset += 16) {
+      const paths = dirty.slice(offset, offset + 16);
+      const results = await Promise.allSettled(paths.map((path) => lstat(path)));
+      if (!this.isCurrent(generation)) return;
+      for (const [index, result] of results.entries()) {
+        const path = paths[index]!;
+        if (result.status === 'fulfilled') {
+          const info = result.value;
+          if (info.isSymbolicLink()) continue;
+          if (info.isDirectory()) forceScan = true;
+          if (!info.isFile()) continue;
+          const kind = this.fileKind(path);
 
-  private async discoverFiles(): Promise<string[]> {
-    const files: string[] = [];
-    const add = (filePath: string): void => {
-      if (files.length >= MAX_FILES) return;
-      if (!filePath.toLowerCase().endsWith('.jsonl')) return;
-      if (!this.guard.isAllowed(filePath)) return;
-      if (!files.includes(filePath)) files.push(filePath);
-    };
-
-    let projectEntries: Dirent[];
-    try {
-      projectEntries = await readdir(this.rootDir, { withFileTypes: true });
-    } catch {
-      return files;
-    }
-
-    let projectCount = 0;
-    let subagentDirs = 0;
-    for (const projectEntry of projectEntries.sort((left, right) => left.name.localeCompare(right.name))) {
-      if (projectCount >= MAX_PROJECT_DIRS || files.length >= MAX_FILES) break;
-      if (!projectEntry.isDirectory() || projectEntry.isSymbolicLink()) continue;
-      projectCount++;
-      const projectDir = join(this.rootDir, projectEntry.name);
-      let entries: Dirent[];
-      try {
-        entries = await readdir(projectDir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (entry.isSymbolicLink()) continue;
-        if (entry.isFile()) add(join(projectDir, entry.name));
-        else if (entry.isDirectory() && UUID_PATTERN.test(entry.name) && subagentDirs < MAX_PROJECT_DIRS) {
-          subagentDirs++;
-          await this.addSubagentFiles(join(projectDir, entry.name, 'subagents'), add);
+          if (kind === 'transcript') {
+            transcriptChanged = true;
+            this.noteObservation(this.index.observeOne({
+              path, size: info.size, mtimeMs: info.mtimeMs, identity: identityOf(info),
+            }));
+          }
+        } else if (isMissingFile(result.reason)) {
+          this.forgetPath(path);
+        } else {
+          this.noteReadFailure(result.reason, events);
         }
       }
     }
-    return files;
+
+    const now = Date.now();
+    const due = now - this.lastFullScanAt >= this.reconcileInterval();
+    const reconcile = due || forceScan;
+    if (reconcile) this.lastFullScanAt = now;
+    if (reconcile || (!transcriptChanged && (this.scanPending || this.projectDirectory))) {
+      const scan = await this.scanFiles(RECENT_PROJECT_DIRS, generation, forceScan);
+      if (!this.isCurrent(generation)) return;
+      this.commitScan(scan, false);
+      const absent = [...scan.completed].flatMap(([directory, present]) => this.index.absentFrom(directory, present));
+      await this.repairColdPaths(generation, absent.slice(0, 128));
+      if (!this.isCurrent(generation)) return;
+      await this.watchRoot(generation);
+      if (!this.isCurrent(generation)) return;
+      this.index.watchDirectories(this.watchedDirectories);
+    }
+    if (transcriptChanged && !reconcile && this.scanPending) this.index.requestWake();
+    if (reconcile) {
+      await this.repairColdPaths(generation);
+      if (!this.isCurrent(generation)) return;
+    }
+    if (!transcriptChanged || this.tailers.size === 0) {
+      await this.hydrateBatch(events);
+      if (!this.isCurrent(generation)) return;
+    } else {
+      // A busy host keeps transcriptChanged true; still hydrate a small bounded batch
+      // so quiet live sessions queued past the startup slice are admitted.
+      await this.hydrateBatch(events, Math.min(this.hydrationBatch, 16));
+      if (!this.isCurrent(generation)) return;
+    }
+    await this.applySelection(events);
+    if (!this.isCurrent(generation)) return;
+    this.emitStartup(events);
+    if (this.tailers.size === 0 && this.index.isEmpty()) {
+      const reason = 'No readable Claude Code session logs found';
+      if (this.health.reason !== reason) this.pushHealth(events, 'degraded', reason);
+      this.health = { status: 'degraded', lastEventAt: this.health.lastEventAt, reason };
+    }
   }
 
-  private async addSubagentFiles(subagentsDir: string, add: (filePath: string) => void): Promise<void> {
-    let entries: Dirent[];
+  private async watchRoot(generation: number): Promise<void> {
     try {
-      entries = await readdir(subagentsDir, { withFileTypes: true });
+      const info = await this.guard.statPath(this.rootDir);
+      if (!this.isCurrent(generation) || !info.isDirectory()) return;
+    } catch (error) {
+      if (!this.isCurrent(generation) || !isMissingFile(error)) return;
+    }
+    this.index.startWatching(this.rootDir);
+  }
+
+  private forgetPath(path: string): void {
+    this.index.forget(path);
+    this.pathMeta.delete(path);
+    this.startupFiles.delete(path);
+    this.unseededPaths.delete(path);
+    this.pendingStartup = this.pendingStartup.filter((session) => session.filePath !== path);
+    this.tailers.delete(path);
+  }
+
+  private async repairColdPaths(generation: number, paths = this.index.repairPaths()): Promise<void> {
+    for (let offset = 0; offset < paths.length; offset += 16) {
+      const batch = paths.slice(offset, offset + 16);
+      const stats = await Promise.allSettled(batch.map(statTranscript));
+      if (!this.isCurrent(generation)) return;
+      for (const [index, stat] of stats.entries()) {
+        const path = batch[index]!;
+        if (stat.status === 'fulfilled' && stat.value) {
+          this.noteObservation(this.index.observeOne(stat.value));
+        } else if (stat.status === 'fulfilled' || isMissingFile(stat.reason)) {
+          this.forgetPath(path);
+        }
+      }
+    }
+  }
+
+  private commitScan(scan: DiscoveryScan, startup: boolean): void {
+    for (const observation of this.index.observe(scan.files, startup)) {
+      if (startup) this.queueHydration(observation);
+      else this.noteObservation(observation);
+    }
+
+    if (!this.scanPending) this.watchedDirectories.clear();
+    for (const path of scan.directories) {
+      if (this.watchedDirectories.size < 64) this.watchedDirectories.add(path);
+    }
+    this.scanPending = scan.pending;
+    if (scan.pending) this.index.requestWake();
+  }
+
+  private queueHydration(file: DiscoveryScanFile): void {
+    if (this.startupFiles.has(file.path) || this.startupFiles.size >= DEFAULT_MAX_SCAN_FILES) return;
+    this.startupFiles.set(file.path, file);
+    this.hydrationQueue.push(file.path);
+  }
+
+  private noteObservation(file: DiscoveryObserved): void {
+    if (file.isNew) {
+      const birthtime = file.identity?.birthtimeMs;
+      if (birthtime && birthtime >= this.connectedAtMs) this.unseededPaths.add(file.path);
+      else this.queueHydration(file);
+    }
+    if (file.changed) this.index.requestPromotion(file.path, file.size);
+  }
+
+  private reconcileInterval(): number {
+    const base = this.tailers.size > 0 ? RECONCILE_ACTIVE_MS : RECONCILE_IDLE_MS;
+    const configured = this.discoveryIntervalMs > 0 ? this.discoveryIntervalMs : RECONCILE_MIN_MS;
+    return Math.max(RECONCILE_MIN_MS, Math.min(base, configured));
+  }
+
+  private hydrate(filePath: string, tail: readonly unknown[]): ClaudeHydration {
+    const path = sessionIdFromPath(filePath);
+    const agents = new Map<string, ClaudeAgentMetadata>();
+    const fallback = path.parentSessionId ?? path.sessionId;
+    const result: ClaudeHydration = { sessionId: fallback, cwd: null, model: null, status: null, agents };
+    const lines = tail.map(parseClaudeLine);
+    result.sessionId = path.parentSessionId ?? lines.find((line) => line?.sessionId && !line.isSidechain)?.sessionId ?? fallback;
+    for (const line of lines) {
+      if (!line || line.customTitle) continue;
+      const sessionId = path.parentSessionId ?? line.sessionId ?? result.sessionId;
+      const key = agentKeyFor(sessionId, path, line);
+      const previous = agents.get(key);
+      storeAgent(agents, key, {
+        sessionId,
+        cwd: line.cwd ?? previous?.cwd ?? null,
+        model: line.model ?? previous?.model ?? null,
+        status: statusFromClaudeLine(line) ?? previous?.status ?? null,
+        timestamp: line.timestamp ?? previous?.timestamp ?? null,
+      });
+    }
+    const primary = agents.get(path.subagent ? `${result.sessionId}:sub:${path.agentKey}` : result.sessionId);
+    result.cwd = primary?.cwd ?? null;
+    result.model = primary?.model ?? null;
+    result.status = fileStatus(agents);
+    return result;
+  }
+
+  private queueStartup(path: string, info: ClaudeHydration, generation: number): void {
+    const { subagent } = sessionIdFromPath(path);
+    for (const [agentKey, agent] of info.agents) {
+      if (agent.status === 'active') {
+        this.pendingStartup.push({ ...agent, filePath: path, agentKey, subagent, generation });
+      }
+    }
+  }
+
+  /** Hydrates older startup snapshots in bounded batches. */
+  private async hydrateBatch(events?: AdapterEvent[], allowance = this.hydrationBatch): Promise<void> {
+    const generation = this.generation;
+    const paths = this.hydrationQueue.splice(0, allowance);
+    for (let offset = 0; offset < paths.length; offset += 12) {
+      const batch = paths.slice(offset, offset + 12);
+      const results = await Promise.allSettled(batch.map((path) => this.loadHydration(path, generation)));
+      if (!this.isCurrent(generation)) return;
+      for (const [index, result] of results.entries()) {
+        const path = batch[index]!;
+        this.startupFiles.delete(path);
+        if (result.status === 'fulfilled') {
+          if (result.value) this.commitHydration(result.value);
+        } else if (!isMissingFile(result.reason)) {
+          this.noteReadFailure(result.reason, events);
+        }
+      }
+    }
+    if (this.hydrationQueue.length > 0) this.index.requestWake();
+  }
+
+  private async loadHydration(
+    path: string, generation: number,
+  ): Promise<{ file: DiscoveryScanFile; offset: number; info: ClaudeHydration } | null> {
+    const file = this.startupFiles.get(path);
+    if (!file) return null;
+    const current = (): boolean => this.isCurrent(generation);
+    const snapshot = await readDiscoverySnapshot(this.guard, file, current);
+    if (!current() || !snapshot) return null;
+    return { file, offset: snapshot.offset, info: this.hydrate(path, snapshot.tail) };
+  }
+
+  private commitHydration({ file, offset, info }: { file: DiscoveryScanFile; offset: number; info: ClaudeHydration }): void {
+    const { path } = file;
+    const meta: PathMeta = info;
+    if (!this.index.has(path) && meta.status !== 'active') return;
+    this.pathMeta.set(path, meta);
+    this.index.saveCheckpoint(path, {
+      offset, size: file.size, mtimeMs: file.mtimeMs, sessionId: meta.sessionId,
+      model: meta.model, status: meta.status, cwd: meta.cwd,
+      ...(file.identity ? { identity: file.identity } : {}),
+    });
+    if (!this.index.has(path)) this.index.observeOne(file);
+    if (info.status === 'active') this.queueStartup(path, info, ++this.transcriptGeneration);
+  }
+
+  private async seedStartup(): Promise<void> {
+    const generation = this.generation;
+    await this.watchRoot(generation);
+    if (!this.isCurrent(generation)) return;
+    const scan = await this.scanFiles(MAX_PROJECT_DIRS, generation, true, true);
+    if (!this.isCurrent(generation)) return;
+    scan.files.sort((left, right) => right.mtimeMs - left.mtimeMs);
+    this.commitScan(scan, true);
+    this.index.watchDirectories(this.watchedDirectories);
+    await this.hydrateBatch(undefined, Math.max(this.maxTailers, 32));
+    if (!this.isCurrent(generation)) return;
+    await this.applySelection();
+  }
+
+  private storeSession(state: SessionState): void {
+    if (this.sessions.size >= 256) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest !== undefined) this.sessions.delete(oldest);
+    }
+    this.sessions.set(state.runtimeSessionId, state);
+  }
+
+  private emitStartup(events: AdapterEvent[]): void {
+    if (this.pendingStartup.length === 0) return;
+    const pending = this.pendingStartup;
+    this.pendingStartup = [];
+    const connection = this.connection;
+    if (!connection) return;
+    for (const item of pending) {
+      if (item.status !== 'active') continue;
+      const { agentKey } = item;
+      const inferred = !item.subagent && agentKey !== item.sessionId;
+      const runtimeSessionId = `${this.id}:${connection.connectionId}:${agentKey}`;
+      if (this.sessions.has(runtimeSessionId)) continue;
+      const parentAgentId = item.subagent || inferred ? `${this.id}:${connection.connectionId}:${item.sessionId}` : null;
+      const projectId = projectIdFor(this.id, item.cwd);
+      const baseName = item.subagent ? 'Claude Code subagent' : inferred ? 'Claude Code sidechain' : 'Claude Code';
+      const state: SessionState = {
+        runtimeSessionId,
+        sourceSessionId: item.sessionId,
+        agentId: runtimeSessionId,
+        parentAgentId,
+        ...(projectId ? { projectId } : {}),
+        name: connection.captureContent ? baseName : `${baseName} ${agentKey.slice(-12)}`,
+        model: item.model,
+        announcedModel: item.model,
+        startedAt: null,
+        lastObservedAt: item.timestamp,
+        inferred,
+        taskTitle: null,
+        taskSuffix: '',
+        taskStatus: null,
+        plan: [],
+        planTruncated: false,
+        transcript: { generation: item.generation, timestamp: item.timestamp },
+      };
+      this.storeSession(state);
+      this.push(events, 'agent.started', {
+        status: 'active',
+        statusProvenance: inferred ? DERIVED_PROVENANCE : REPORTED_PROVENANCE,
+        name: state.name,
+        ...(item.model ? { model: item.model } : {}),
+      }, {
+        eventId: `agent:${runtimeSessionId}:started`,
+        ...(item.timestamp ? { sourceTimestamp: item.timestamp } : {}),
+        projectId: state.projectId,
+        runtimeSessionId,
+        agentId: runtimeSessionId,
+        parentAgentId: parentAgentId ?? undefined,
+      }, this.eventContext(item.sessionId));
+    }
+  }
+
+  private async applySelection(events?: AdapterEvent[]): Promise<void> {
+    const generation = this.generation;
+    const statusOf = (path: string): AgentStatus | null => this.pathMeta.get(path)?.status ?? null;
+    const selection = this.index.selectHot({
+      openPaths: this.tailers.keys(),
+      isActive: (path) => {
+        const status = statusOf(path);
+        return status === 'active' || status === 'awaiting_tool' || status === 'awaiting_other_agent'
+          || (status === null && this.index.isActive(path));
+      },
+      isTerminal: (path) => {
+        const status = statusOf(path);
+        return status === 'completed' || status === 'idle' || status === 'failed' || status === 'disconnected';
+      },
+    });
+    for (const path of selection.evict) {
+      const transcript = this.tailers.get(path);
+      if (!transcript) continue;
+      this.rememberPath(path, transcript.tailer);
+      transcript.tailer.reset();
+      this.tailers.delete(path);
+    }
+    for (const path of selection.admit) {
+      if (this.tailers.has(path)) continue;
+      const tailer = new IncrementalJsonlTailer(path, this.guard, this.chunkBytes);
+      try {
+        if (!this.index.checkpoint(path) && !this.unseededPaths.has(path) && !this.startupFiles.has(path)) {
+          const entry = this.index.entry(path);
+          if (entry) this.startupFiles.set(path, entry);
+        }
+        if (this.startupFiles.has(path)) {
+          const hydrated = await this.loadHydration(path, generation);
+          if (!this.isCurrent(generation)) return;
+          this.startupFiles.delete(path);
+          if (hydrated) this.commitHydration(hydrated);
+        }
+        const checkpoint = this.index.checkpoint(path);
+        if (checkpoint) {
+          const resumed = await tailer.seedAt(checkpoint.offset, checkpoint.identity ?? null, checkpoint.size);
+          if (!this.isCurrent(generation)) return;
+          if (resumed) {
+            const agents = this.pathMeta.get(path)?.agents;
+            this.pathMeta.set(path, {
+              ...(agents ? { agents } : {}),
+              sessionId: checkpoint.sessionId ?? sessionIdFromPath(path).sessionId,
+              model: checkpoint.model,
+              status: checkpoint.status as AgentStatus | null,
+              cwd: checkpoint.cwd ?? null,
+            });
+          } else {
+            this.resetPathMetadata(path);
+            this.pathMeta.set(path, {
+              sessionId: sessionIdFromPath(path).sessionId,
+              model: null,
+              status: null,
+              cwd: null,
+            });
+          }
+        } else if (this.unseededPaths.has(path)) {
+          await tailer.seed(false);
+          if (!this.isCurrent(generation)) return;
+          this.pathMeta.set(path, {
+            sessionId: sessionIdFromPath(path).sessionId,
+            model: null,
+            status: null,
+            cwd: null,
+          });
+        } else {
+          continue;
+        }
+      } catch (error) {
+        if (!this.isCurrent(generation)) return;
+        if (!isMissingFile(error)) this.noteReadFailure(error, events);
+        continue;
+      }
+      if (!this.isCurrent(generation)) return;
+      this.unseededPaths.delete(path);
+      this.tailers.set(path, { tailer, generation: ++this.transcriptGeneration });
+      this.index.settlePromotion(path, tailer.position);
+    }
+    this.index.applyHot(new Set(this.tailers.keys()));
+    this.prunePathMeta();
+  }
+
+  private resetPathMetadata(path: string, generation?: number): void {
+    const meta = this.pathMeta.get(path);
+    const connection = this.connection;
+    if (generation !== undefined) {
+      for (const [id, session] of this.sessions) {
+        if (session.transcript.generation === generation) this.sessions.delete(id);
+      }
+    } else if (connection && meta?.agents) {
+      for (const key of meta.agents.keys()) this.sessions.delete(`${this.id}:${connection.connectionId}:${key}`);
+    }
+    this.pathMeta.delete(path);
+    this.pendingStartup = this.pendingStartup.filter((session) => session.filePath !== path);
+    this.index.invalidateCheckpoint(path);
+    this.index.clearPromotion(path);
+  }
+
+  private rememberPath(filePath: string, tailer: IncrementalJsonlTailer): void {
+    const identity = tailer.fileIdentity;
+    const meta = this.pathMeta.get(filePath);
+    const entry = this.index.entry(filePath);
+    this.index.saveCheckpoint(filePath, {
+      offset: tailer.checkpointPosition,
+      size: tailer.observedSize,
+      ...(entry ? { mtimeMs: entry.mtimeMs } : {}),
+      sessionId: meta?.sessionId ?? null,
+      model: meta?.model ?? null,
+      status: meta?.status ?? null,
+      cwd: meta?.cwd ?? null,
+      ...(identity ? { identity } : {}),
+    });
+  }
+
+  /** Drops auxiliary metadata once its inventory entry or checkpoint is gone. */
+  private prunePathMeta(): void {
+    for (const path of this.unseededPaths) {
+      if (!this.index.has(path)) this.unseededPaths.delete(path);
+    }
+    for (const path of this.pathMeta.keys()) {
+      if (this.tailers.has(path) || this.index.has(path) || this.index.checkpoint(path)) continue;
+      this.pathMeta.delete(path);
+    }
+    for (const path of this.pathMeta.keys()) {
+      if (this.pathMeta.size <= this.maxPathMeta) break;
+      if (!this.tailers.has(path) && !this.index.isActive(path)) this.pathMeta.delete(path);
+    }
+  }
+
+  /** Paths currently being tailed. Read-only, used by tests and diagnostics. */
+  hotPaths(): readonly string[] {
+    return [...this.tailers.keys()];
+  }
+
+
+  private fileKind(path: string): DiscoveryFileKind {
+    const parts = relative(this.rootDir, path).split(/[\\/]/);
+    if (parts[0] === '..' || !parts.at(-1)?.toLowerCase().endsWith('.jsonl')) return null;
+    if (parts.length === 2) return 'transcript';
+    return parts.length === 4 && UUID_PATTERN.test(parts[1] ?? '') && parts[2] === 'subagents' ? 'transcript' : null;
+  }
+
+  private subagentsDirectory(path: string): string | null {
+    const parts = relative(this.rootDir, path).split(/[\\/]/);
+    return parts.length === 2 && UUID_PATTERN.test(parts[1] ?? '') ? join(path, 'subagents') : null;
+  }
+
+  private async scanFiles(maxProjects: number, generation: number, refresh: boolean, startup = false): Promise<DiscoveryScan> {
+    const current = (): boolean => this.isCurrent(generation);
+    const projects = this.scanPending ? [] : await this.recentProjects(maxProjects, refresh, current);
+    const scan = await this.scanner.scan(projects, (path) => this.fileKind(path),
+      (path) => this.subagentsDirectory(path), current, startup);
+    if (current() && this.projectDirectory) this.index.requestWake();
+    return scan;
+  }
+
+  private async recentProjects(maxProjects: number, refresh: boolean, current: () => boolean): Promise<string[]> {
+    if (!current()) return [];
+    try {
+      const root = await this.guard.statPath(this.rootDir);
+      if (!current()) return [];
+      refresh ||= this.projectRootMtime !== root.mtimeMs;
+      this.projectRootMtime = root.mtimeMs;
     } catch {
-      return;
+      if (current()) this.projectRootMtime = null;
+      return [];
     }
-    for (const entry of entries) {
-      if (entry.isFile() && !entry.isSymbolicLink()) add(join(subagentsDir, entry.name));
+    if (refresh || Date.now() - this.lastProjectRefreshAt >= PROJECT_CACHE_MS) {
+      this.projectDirectory ??= new DiscoveryDirectory(this.rootDir, this.guard);
     }
+    const cursor = this.projectDirectory;
+    if (cursor) {
+      try {
+        const { entries, complete } = await cursor.read(256, current);
+        if (!current()) return [];
+        const directories = entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+          .map((entry) => join(this.rootDir, entry.name)).filter((path) => this.guard.isAllowed(path));
+        for (let offset = 0; offset < directories.length; offset += 16) {
+          const paths = directories.slice(offset, offset + 16);
+          const stats = await Promise.allSettled(paths.map((path) => lstat(path)));
+          if (!current()) return [];
+          for (const [index, stat] of stats.entries()) {
+            if (stat.status === 'fulfilled' && stat.value.isDirectory() && !stat.value.isSymbolicLink()) {
+              this.refreshingProjects.set(paths[index]!, stat.value.mtimeMs);
+            }
+          }
+        }
+        const ranked = [...this.refreshingProjects].sort((left, right) => right[1] - left[1]).slice(0, MAX_PROJECT_DIRS);
+        this.refreshingProjects.clear();
+        for (const [path, mtime] of ranked) this.refreshingProjects.set(path, mtime);
+        if (complete) {
+          await cursor.close();
+          if (!current()) return [];
+          this.projectDirectory = null;
+          this.projectStats.clear();
+          for (const [path, mtime] of ranked) this.projectStats.set(path, mtime);
+          this.refreshingProjects.clear();
+          this.lastProjectRefreshAt = Date.now();
+        }
+      } catch {
+        await cursor.close();
+        if (!current()) return [];
+        this.projectDirectory = null;
+        this.refreshingProjects.clear();
+      }
+    }
+    const ranked = new Map([...this.projectStats, ...this.refreshingProjects]);
+    return [...ranked].sort((left, right) => right[1] - left[1]).slice(0, maxProjects).map(([path]) => path);
   }
 
   private handleLine(filePath: string, generation: number, lineNumber: number, line: ClaudeLine, events: AdapterEvent[]): void {
@@ -366,7 +956,9 @@ export class ClaudeCodeAdapter implements Adapter {
     if (!connection) return;
     if (line.version) this.sourceVersion = line.version;
     const pathInfo = sessionIdFromPath(filePath);
-    const sessionId = pathInfo.parentSessionId ?? line.sessionId ?? pathInfo.sessionId;
+    const previousMeta = this.pathMeta.get(filePath);
+    const sessionId = pathInfo.parentSessionId ?? line.sessionId ?? previousMeta?.sessionId ?? pathInfo.sessionId;
+    const agentKey = agentKeyFor(sessionId, pathInfo, line);
     if (line.customTitle) {
       const runtimeId = `${this.id}:${connection.connectionId}:${agentKeyFor(sessionId, pathInfo, line)}`;
       const state = this.sessions.get(runtimeId);
@@ -411,7 +1003,9 @@ export class ClaudeCodeAdapter implements Adapter {
       return;
     }
 
-    const state = this.ensureSession(sessionId, pathInfo, line, timestamp, generation, events);
+    const agents = previousMeta?.agents ?? new Map<string, ClaudeAgentMetadata>();
+    const previousAgent = agents.get(agentKey);
+    const state = this.ensureSession(sessionId, pathInfo, line, timestamp, generation, events, previousAgent);
     if (line.type === 'assistant' || line.role === 'assistant') {
       for (const [index, block] of line.blocks.entries()) {
         const update = block.plan;
@@ -425,6 +1019,23 @@ export class ClaudeCodeAdapter implements Adapter {
     } else if (line.type === 'user' || line.role === 'user') {
       this.handleUser(state, sessionId, line, timestamp, events);
     }
+
+    const agent = {
+      sessionId,
+      model: state.model,
+      status: statusFromClaudeLine(line) ?? previousAgent?.status ?? null,
+      cwd: line.cwd ?? previousAgent?.cwd ?? null,
+      timestamp,
+    };
+    storeAgent(agents, agentKey, agent);
+    const primary = pathInfo.subagent || !line.isSidechain ? agent : previousMeta;
+    this.pathMeta.set(filePath, {
+      sessionId: primary?.sessionId ?? pathInfo.sessionId,
+      model: primary?.model ?? null,
+      status: fileStatus(agents),
+      cwd: primary?.cwd ?? null,
+      agents,
+    });
   }
 
   private ensureSession(
@@ -434,6 +1045,7 @@ export class ClaudeCodeAdapter implements Adapter {
     timestamp: Timestamp,
     generation: number,
     events: AdapterEvent[],
+    meta?: ClaudeAgentMetadata,
   ): SessionState {
     const connection = this.connection;
     if (!connection) throw new Error('not connected');
@@ -448,11 +1060,8 @@ export class ClaudeCodeAdapter implements Adapter {
 
     let state = this.sessions.get(runtimeSessionId);
     if (!state) {
-      if (this.sessions.size >= 256) {
-        const oldest = this.sessions.keys().next().value;
-        if (oldest !== undefined) this.sessions.delete(oldest);
-      }
-      const projectId = projectIdFor(this.id, line.cwd);
+      const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
+      const initialModel = line.model ?? meta?.model ?? null;
       const baseName = pathInfo.subagent ? 'Claude Code subagent' : inferred ? 'Claude Code sidechain' : 'Claude Code';
       state = {
         runtimeSessionId,
@@ -461,8 +1070,8 @@ export class ClaudeCodeAdapter implements Adapter {
         parentAgentId,
         ...(projectId ? { projectId } : {}),
         name: connection.captureContent ? baseName : `${baseName} ${agentKey.slice(-12)}`,
-        model: line.model,
-        announcedModel: null,
+        model: initialModel,
+        announcedModel: line.model === null ? initialModel : null,
         startedAt: timestamp,
         lastObservedAt: timestamp,
         inferred,
@@ -473,12 +1082,12 @@ export class ClaudeCodeAdapter implements Adapter {
         planTruncated: false,
         transcript: { generation, timestamp },
       };
-      this.sessions.set(runtimeSessionId, state);
+      this.storeSession(state);
       this.push(events, 'agent.started', {
         status: 'active',
         statusProvenance: inferred ? DERIVED_PROVENANCE : REPORTED_PROVENANCE,
         name: state.name,
-        ...(line.model ? { model: line.model } : {}),
+        ...(initialModel ? { model: initialModel } : {}),
       }, {
         eventId: `agent:${runtimeSessionId}:started`,
         sourceTimestamp: timestamp,
@@ -490,13 +1099,14 @@ export class ClaudeCodeAdapter implements Adapter {
     }
 
     if (!state.lastObservedAt || timestamp > state.lastObservedAt) state.lastObservedAt = timestamp;
-    if (state.transcript.generation !== generation || timestamp > state.transcript.timestamp) {
+    if (state.transcript.generation !== generation || !state.transcript.timestamp || timestamp > state.transcript.timestamp) {
       state.transcript = { generation, timestamp };
     }
     if (state.startedAt === null || Date.parse(timestamp) < Date.parse(state.startedAt)) state.startedAt = timestamp;
+    if (!state.model && meta?.model) state.model = meta.model;
     if (line.model && line.model !== state.model) state.model = line.model;
-    if (line.cwd && !state.projectId) {
-      const projectId = projectIdFor(this.id, line.cwd);
+    if (!state.projectId) {
+      const projectId = projectIdFor(this.id, line.cwd ?? meta?.cwd ?? null);
       if (projectId) state.projectId = projectId;
     }
     if (line.model && state.announcedModel !== line.model) {
@@ -835,7 +1445,10 @@ export class ClaudeCodeAdapter implements Adapter {
   getDiagnostics(): {
     tailers: number; sessions: number; outOfBoundaryLines: number; invalidLines: number;
     readFailures: number; sourceVersion: string | null;
+    filesSeen: number; hot: number; cold: number; evicted: number; skipped: number;
+    skippedReasons: Record<string, number>; newestIgnoredAgeMs: number | null;
   } {
+    const discovery = this.index.diagnostics();
     return {
       tailers: this.tailers.size,
       sessions: this.sessions.size,
@@ -843,6 +1456,13 @@ export class ClaudeCodeAdapter implements Adapter {
       invalidLines: this.invalidLines,
       readFailures: this.readFailures,
       sourceVersion: this.sourceVersion,
+      filesSeen: discovery.filesSeen,
+      hot: discovery.hot,
+      cold: discovery.cold,
+      evicted: discovery.evicted,
+      skipped: discovery.skipped,
+      skippedReasons: discovery.skippedReasons,
+      newestIgnoredAgeMs: discovery.newestIgnoredAgeMs,
     };
   }
 }

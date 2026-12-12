@@ -1,89 +1,58 @@
 import { basename } from 'node:path';
-import type { PathGuard } from '../shared/pathGuard.js';
+import type { AgentStatus } from '@aidash/contracts';
+import type { DiscoverySnapshot } from '../shared/DiscoveryIndex.js';
 import { parseCodexLine, sessionIdFromFilename } from './parse.js';
 
 /**
- * Model recovery for a rollout file that is seeded at EOF.
+ * Metadata recovery for a rollout file that is seeded at EOF.
  *
  * T13 keeps every line before the connect boundary out of the event stream, so
- * an already-running session never learns its model from a pre-boundary
- * session_meta/turn_context line. This helper reads a bounded window before the
- * seed offset and returns only metadata (newest non-empty model, source session
- * id); it never yields events, usage, tool calls or content bodies, and the
- * boundary rule itself is unchanged.
+ * an already-running session never learns its model or last reported status
+ * from a pre-boundary session_meta/turn_context/event_msg line. This helper
+ * reads a bounded window before the seed offset and returns only metadata
+ * (newest non-empty model, source session id, cwd, last turn status, last
+ * record timestamp); it never yields events, usage, tool calls or content
+ * bodies, and the boundary rule itself is unchanged.
  */
-
-const TAIL_WINDOW_BYTES = 256 * 1024;
-const HEAD_WINDOW_BYTES = 64 * 1024;
 
 export interface SeededModelInfo {
   /** Runtime session id reported by a pre-boundary session_meta line, when present. */
   sourceSessionId: string | null;
   /** Newest non-empty model from session_meta/turn_context before the seed offset. */
   model: string | null;
+  cwd: string | null;
+  /** Last source-reported turn lifecycle status before the seed offset. */
+  status: AgentStatus | null;
+  /** Timestamp of the last record seen before the seed offset. */
+  timestamp: string | null;
+  /** Timestamp of the session_meta record that establishes the session start. */
+  startedAt: string | null;
 }
 
-interface ScanState {
-  sourceSessionId: string | null;
-  model: string | null;
-}
-
-async function readWindow(guard: PathGuard, filePath: string, start: number, length: number): Promise<string> {
-  if (length <= 0) return '';
-  const handle = await guard.openReadOnly(filePath);
-  try {
-    const buffer = Buffer.allocUnsafe(length);
-    const result = await handle.read(buffer, 0, length, start);
-    return buffer.subarray(0, result.bytesRead).toString('utf8');
-  } finally {
-    await handle.close();
-  }
-}
-
-/** Parses complete lines only; pre-boundary content must never leave this function. */
-function scanLines(text: string, skipFirstLine: boolean, state: ScanState): void {
-  const lines = text.split('\n');
-  const start = skipFirstLine ? 1 : 0;
-  for (let index = start; index < lines.length; index++) {
-    const raw = lines[index]?.replace(/\r$/, '').trim();
-    if (!raw) continue;
-    let value: unknown;
-    try {
-      value = JSON.parse(raw) as unknown;
-    } catch {
-      continue;
-    }
+function scanRecords(records: readonly unknown[]): SeededModelInfo {
+  const state: SeededModelInfo = { sourceSessionId: null, model: null, cwd: null, status: null, timestamp: null, startedAt: null };
+  for (const value of records) {
     const line = parseCodexLine(value);
-    if (!line || (line.type !== 'session_meta' && line.type !== 'turn_context')) continue;
+    if (!line) continue;
     if (line.sessionId) state.sourceSessionId = line.sessionId;
     if (line.model) state.model = line.model;
+    if (line.cwd) state.cwd = line.cwd;
+    if (line.timestamp) state.timestamp = line.timestamp;
+    if (line.type === 'session_meta' && line.timestamp && state.startedAt === null) state.startedAt = line.timestamp;
+    if (line.turn) {
+      state.status = line.turn.kind === 'completed' ? 'completed' : line.turn.kind === 'aborted' ? 'idle' : 'active';
+    }
   }
+  return state;
 }
 
-/**
- * Reads the last 256 KiB before `endOffset` for a model; when that window holds
- * no model, falls back to the first 64 KiB (session_meta sits near the top).
- * Whole files are read through the caller's PathGuard, and at most two bounded
- * reads happen per call.
- */
-export async function recoverSeededModel(
-  guard: PathGuard,
-  filePath: string,
-  endOffset: number,
-): Promise<SeededModelInfo> {
-  const state: ScanState = { sourceSessionId: null, model: null };
-  if (!Number.isFinite(endOffset) || endOffset <= 0) return state;
-  const end = Math.floor(endOffset);
-
-  const tailStart = Math.max(0, end - TAIL_WINDOW_BYTES);
-  const tail = await readWindow(guard, filePath, tailStart, end - tailStart);
-  scanLines(tail, tailStart > 0, state);
-
-  if (state.model === null && tailStart > 0) {
-    const headLength = Math.min(HEAD_WINDOW_BYTES, end);
-    const head = await readWindow(guard, filePath, 0, headLength);
-    scanLines(head, false, state);
-  }
+export function recoverSeededModel(snapshot: DiscoverySnapshot): SeededModelInfo {
+  const state = scanRecords(snapshot.tail);
+  const head = scanRecords(snapshot.head);
+  state.sourceSessionId ??= head.sourceSessionId;
+  state.model ??= head.model;
+  state.cwd ??= head.cwd;
+  state.startedAt ??= head.startedAt;
   return state;
 }
 
