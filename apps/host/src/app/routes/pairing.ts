@@ -85,6 +85,7 @@ export function registerPairingRoutes(app: FastifyInstance, { auth }: PairingRou
         if (!auth.consumePairingAttempt(address)) {
           return reply.code(429).send({ code: 'rate_limited', message: 'Too many pairing attempts; try again later' });
         }
+        auth.recordPairingFailure(address);
       }
       return fail(reply, error);
     }
