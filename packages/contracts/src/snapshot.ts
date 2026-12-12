@@ -1,11 +1,15 @@
 import type { EventSource, Id, Measured, SCHEMA_VERSION, Scope, Timestamp } from './common.js';
+import { PANEL_TARGET_KINDS } from './entities.js';
 import type {
-  AgentGroup, AgentInstance, Alert, Connection, DashboardPanel, Note, PanelTarget, Project,
+  AgentGroup, AgentInstance, Alert, Connection, DashboardPanel, Note, Project,
   RuntimeSession, Task, ToolIntegration, WorkSession, Worktree,
 } from './entities.js';
 import type { NormalizedEvent } from './events.js';
 
-export type MetricScope = PanelTarget | { kind: 'workSession'; id: Id };
+/** Metric rollups may target any panel entity or the whole work session. */
+export const METRIC_SCOPE_KINDS = [...PANEL_TARGET_KINDS, 'workSession'] as const;
+export type MetricScopeKind = (typeof METRIC_SCOPE_KINDS)[number];
+export type MetricScope = { kind: MetricScopeKind; id: Id };
 export type MetricUnit = 'tokens' | 'tokens/s' | 'count' | 'percent' | 'ms' | 'bytes' | 'currency';
 
 export interface MetricSample extends Scope {

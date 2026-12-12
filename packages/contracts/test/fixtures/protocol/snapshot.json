@@ -1,0 +1,255 @@
+{
+  "type": "snapshot",
+  "snapshot": {
+    "schemaVersion": 1,
+    "mode": "demo",
+    "asOf": "2026-12-12T09:00:00.000Z",
+    "revision": 7,
+    "capacity": { "agentsDropped": 0, "tasksDropped": 0 },
+    "throughHostSequence": 42,
+    "workSession": {
+      "id": "ws:fixture",
+      "startedAt": "2026-12-12T09:00:00.000Z",
+      "status": "active",
+      "captureContent": false,
+      "retainAnonymousAggregates": false
+    },
+    "integrations": [
+      {
+        "id": "claude",
+        "name": "Claude Code",
+        "supportedVersions": ["2.1.x"],
+        "detectedVersion": "2.1.156",
+        "capabilities": {
+          "sessions": true,
+          "messageContents": false,
+          "messageMetadata": true,
+          "tokenTotals": true,
+          "streamDeltas": false,
+          "contextCapacity": true,
+          "quota": false,
+          "costs": false,
+          "toolCalls": true,
+          "subagents": true,
+          "taskRelationships": true,
+          "fileChanges": true,
+          "worktrees": true,
+          "reviewEvents": false,
+          "status": true,
+          "processMetrics": false
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "connection:fixture",
+        "integrationId": "claude",
+        "label": "Claude Code",
+        "health": { "status": "healthy", "lastEventAt": "2026-12-12T09:00:00.000Z" },
+        "projectId": "project:fixture"
+      }
+    ],
+    "projects": [
+      {
+        "id": "project:fixture",
+        "name": "AI Dashboard",
+        "rootPath": "/work/aidash",
+        "provenance": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" }
+      }
+    ],
+    "runtimeSessions": [
+      {
+        "id": "runtime:fixture",
+        "workSessionId": "ws:fixture",
+        "connectionId": "connection:fixture",
+        "sourceSessionId": "source-session-1",
+        "agentIds": ["agent:fixture"],
+        "projectId": "project:fixture",
+        "worktreeId": "worktree:fixture",
+        "startedAt": "2026-12-12T09:00:00.000Z",
+        "lastObservedAt": "2026-12-12T09:00:00.000Z"
+      }
+    ],
+    "agents": [
+      {
+        "id": "agent:fixture",
+        "workSessionId": "ws:fixture",
+        "connectionId": "connection:fixture",
+        "name": "Worker one",
+        "runtimeSessionIds": ["runtime:fixture"],
+        "parentAgentId": null,
+        "status": "active",
+        "effectiveStatus": "active",
+        "liveness": { "evidence": "jsonl", "lastEventAt": "2026-12-12T09:00:00.000Z" },
+        "statusProvenance": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" },
+        "lastObservedAt": "2026-12-12T09:00:00.000Z",
+        "projectId": "project:fixture",
+        "taskId": "task:fixture",
+        "worktreeId": "worktree:fixture",
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-5",
+        "role": "worker",
+        "activity": "Editing contract tests"
+      }
+    ],
+    "groups": [
+      {
+        "id": "group:fixture",
+        "name": "Fixture swarm",
+        "agentIds": ["agent:fixture"],
+        "runtimeSessionIds": ["runtime:fixture"]
+      }
+    ],
+    "panels": [
+      { "id": "panel:fixture", "slot": 1, "title": "Worker one", "target": { "kind": "agent", "id": "agent:fixture" } }
+    ],
+    "tasks": [
+      {
+        "id": "task:fixture",
+        "workSessionId": "ws:fixture",
+        "title": "Round-trip the contracts",
+        "status": "active",
+        "stage": "implementation",
+        "ownerAgentId": "agent:fixture",
+        "projectId": "project:fixture",
+        "worktreeId": "worktree:fixture",
+        "assignedAt": "2026-12-12T09:00:00.000Z",
+        "startedAt": "2026-12-12T09:00:00.000Z",
+        "milestones": [
+          { "label": "Write the tests" },
+          { "label": "Run vitest", "completedAt": "2026-12-12T09:00:00.000Z" }
+        ],
+        "reviews": [
+          {
+            "status": "requested",
+            "reviewerAgentId": "agent:fixture:reviewer",
+            "timestamp": "2026-12-12T09:00:00.000Z",
+            "provenance": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" }
+          }
+        ],
+        "dependsOnTaskIds": ["task:fixture:prerequisite"],
+        "relationshipProvenance": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" }
+      }
+    ],
+    "worktrees": [
+      {
+        "id": "worktree:fixture",
+        "projectId": "project:fixture",
+        "rootPath": "/work/aidash",
+        "ownerAgentId": "agent:fixture",
+        "attribution": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" },
+        "branch": { "value": "v2/contracts", "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "dirty": { "value": false, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "changedFiles": { "value": 2, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "insertions": { "value": 40, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "deletions": { "value": 3, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" }
+      }
+    ],
+    "alerts": [
+      {
+        "id": "alert:fixture",
+        "ruleId": "context.warning",
+        "title": "Context usage high",
+        "summary": "Context passed the warning threshold.",
+        "severity": "warning",
+        "state": "active",
+        "raisedAt": "2026-12-12T09:00:00.000Z",
+        "acknowledged": false,
+        "suppressed": false,
+        "workSessionId": "ws:fixture",
+        "agentId": "agent:fixture"
+      }
+    ],
+    "notes": [
+      {
+        "id": "note:fixture",
+        "createdAt": "2026-12-12T09:00:00.000Z",
+        "text": "Reviewer note",
+        "workSessionId": "ws:fixture",
+        "agentId": "agent:fixture"
+      }
+    ],
+    "rollups": [
+      {
+        "scope": { "kind": "agent", "id": "agent:fixture" },
+        "inputTokens": { "value": 1000, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "outputTokens": { "value": 320, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "totalTokens": { "value": 1320, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "cacheReadTokens": { "value": 800, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "cacheWriteTokens": { "value": 40, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "reasoningTokens": { "value": null, "quality": "unavailable" },
+        "tokensPerSecond": { "value": 18.5, "quality": "derived", "asOf": "2026-12-12T09:00:00.000Z" },
+        "firstTokenLatencyMs": { "value": 420, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "responseDurationMs": { "value": 2100, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "contextUsedTokens": { "value": 48000, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "contextMaxTokens": { "value": 200000, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "quotaUsedPercent": { "value": null, "quality": "unavailable" },
+        "cost": {
+          "value": { "amount": 0.42, "currency": "USD" },
+          "quality": "estimated",
+          "asOf": "2026-12-12T09:00:00.000Z"
+        },
+        "requests": { "value": 7, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "errors": { "value": 0, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "retries": { "value": 1, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "activeAgents": { "value": 1, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" }
+      }
+    ],
+    "samples": [
+      {
+        "workSessionId": "ws:fixture",
+        "agentId": "agent:fixture",
+        "metric": "output_tokens_per_second",
+        "scope": { "kind": "agent", "id": "agent:fixture" },
+        "source": {
+          "integrationId": "claude",
+          "sourceVersion": "2.1.156",
+          "connectionId": "connection:fixture",
+          "sourceSessionId": "source-session-1",
+          "method": "jsonl"
+        },
+        "measurement": { "value": 18.5, "quality": "derived", "asOf": "2026-12-12T09:00:00.000Z" },
+        "unit": "tokens/s",
+        "periodStart": "2026-12-12T08:59:59.000Z",
+        "periodEnd": "2026-12-12T09:00:00.000Z",
+        "mode": "delta"
+      }
+    ],
+    "recentEvents": [
+      {
+        "type": "agent.status",
+        "payload": {
+          "status": "active",
+          "statusProvenance": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" },
+          "name": "Worker one",
+          "role": "worker",
+          "model": "claude-sonnet-4-5",
+          "provider": "anthropic",
+          "activity": "Editing contract tests"
+        },
+        "eventId": "event:fixture:1",
+        "schemaVersion": 1,
+        "source": {
+          "integrationId": "claude",
+          "sourceVersion": "2.1.156",
+          "connectionId": "connection:fixture",
+          "sourceSessionId": "source-session-1",
+          "method": "jsonl"
+        },
+        "workSessionId": "ws:fixture",
+        "agentId": "agent:fixture",
+        "projectId": "project:fixture",
+        "taskId": "task:fixture",
+        "sourceTimestamp": "2026-12-12T09:00:00.000Z",
+        "observedTimestamp": "2026-12-12T09:00:00.000Z",
+        "severity": "info",
+        "quality": "exact",
+        "containsSensitiveContent": false,
+        "hostSequence": 42,
+        "provenance": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" },
+        "correlationId": "correlation:fixture",
+        "sourceCursor": "cursor:fixture"
+      }
+    ]
+  }
+}

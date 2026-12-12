@@ -1,0 +1,5 @@
+{
+  "type": "ack",
+  "workSessionId": "ws:fixture",
+  "hostSequence": 42
+}

@@ -1,0 +1,170 @@
+{
+  "type": "event.batch",
+  "events": [],
+  "workSessionId": "ws:fixture",
+  "throughHostSequence": 42,
+  "state": {
+    "baseRevision": 6,
+    "revision": 7,
+    "groups": [
+      {
+        "id": "group:fixture",
+        "name": "Fixture swarm",
+        "agentIds": ["agent:fixture"],
+        "runtimeSessionIds": ["runtime:fixture"]
+      }
+    ],
+    "rollups": [
+      {
+        "scope": { "kind": "agent", "id": "agent:fixture" },
+        "inputTokens": { "value": 1000, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "outputTokens": { "value": 320, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "totalTokens": { "value": 1320, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "cacheReadTokens": { "value": 800, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "cacheWriteTokens": { "value": 40, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "reasoningTokens": { "value": null, "quality": "unavailable" },
+        "tokensPerSecond": { "value": 18.5, "quality": "derived", "asOf": "2026-12-12T09:00:00.000Z" },
+        "firstTokenLatencyMs": { "value": 420, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "responseDurationMs": { "value": 2100, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "contextUsedTokens": { "value": 48000, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "contextMaxTokens": { "value": 200000, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "quotaUsedPercent": { "value": null, "quality": "unavailable" },
+        "cost": {
+          "value": { "amount": 0.42, "currency": "USD" },
+          "quality": "estimated",
+          "asOf": "2026-12-12T09:00:00.000Z"
+        },
+        "requests": { "value": 7, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "errors": { "value": 0, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "retries": { "value": 1, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+        "activeAgents": { "value": 1, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" }
+      }
+    ],
+    "asOf": "2026-12-12T09:00:00.000Z",
+    "capacity": { "agentsDropped": 0, "tasksDropped": 0 },
+    "recentEvents": [],
+    "agents": {
+      "upsert": [
+        {
+          "id": "agent:fixture",
+          "workSessionId": "ws:fixture",
+          "connectionId": "connection:fixture",
+          "name": "Worker one",
+          "runtimeSessionIds": ["runtime:fixture"],
+          "parentAgentId": null,
+          "status": "active",
+          "effectiveStatus": "active",
+          "statusProvenance": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" },
+          "lastObservedAt": "2026-12-12T09:00:00.000Z"
+        }
+      ],
+      "remove": ["agent:removed"],
+      "order": ["agent:fixture"]
+    },
+    "tasks": {
+      "upsert": [
+        {
+          "id": "task:fixture",
+          "workSessionId": "ws:fixture",
+          "title": "Round-trip the contracts",
+          "status": "active",
+          "stage": "implementation",
+          "ownerAgentId": "agent:fixture"
+        }
+      ],
+      "remove": []
+    },
+    "alerts": {
+      "upsert": [
+        {
+          "id": "alert:fixture",
+          "ruleId": "context.warning",
+          "title": "Context usage high",
+          "severity": "warning",
+          "state": "active",
+          "raisedAt": "2026-12-12T09:00:00.000Z",
+          "acknowledged": false,
+          "suppressed": false,
+          "workSessionId": "ws:fixture"
+        }
+      ],
+      "remove": []
+    },
+    "worktrees": {
+      "upsert": [
+        {
+          "id": "worktree:fixture",
+          "projectId": "project:fixture",
+          "attribution": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" },
+          "branch": { "value": "v2/contracts", "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+          "dirty": { "value": null, "quality": "unavailable" },
+          "changedFiles": { "value": 2, "quality": "exact", "asOf": "2026-12-12T09:00:00.000Z" },
+          "insertions": { "value": null, "quality": "unavailable" },
+          "deletions": { "value": null, "quality": "unavailable" }
+        }
+      ],
+      "remove": []
+    },
+    "connections": {
+      "upsert": [
+        {
+          "id": "connection:fixture",
+          "integrationId": "claude",
+          "label": "Claude Code",
+          "health": { "status": "healthy", "lastEventAt": "2026-12-12T09:00:00.000Z" }
+        }
+      ],
+      "remove": []
+    },
+    "integrations": {
+      "upsert": [
+        {
+          "id": "claude",
+          "name": "Claude Code",
+          "supportedVersions": ["2.1.x"],
+          "detectedVersion": "2.1.156",
+          "capabilities": {
+            "sessions": true,
+            "messageContents": false,
+            "messageMetadata": true,
+            "tokenTotals": true,
+            "streamDeltas": false,
+            "contextCapacity": true,
+            "quota": false,
+            "costs": false,
+            "toolCalls": true,
+            "subagents": true,
+            "taskRelationships": true,
+            "fileChanges": true,
+            "worktrees": true,
+            "reviewEvents": false,
+            "status": true,
+            "processMetrics": false
+          }
+        }
+      ],
+      "remove": []
+    },
+    "projects": {
+      "upsert": [
+        {
+          "id": "project:fixture",
+          "name": "AI Dashboard",
+          "provenance": { "quality": "exact", "method": "reported", "asOf": "2026-12-12T09:00:00.000Z" }
+        }
+      ],
+      "remove": []
+    },
+    "notes": {
+      "upsert": [
+        {
+          "id": "note:fixture",
+          "createdAt": "2026-12-12T09:00:00.000Z",
+          "text": "Reviewer note",
+          "workSessionId": "ws:fixture"
+        }
+      ],
+      "remove": []
+    }
+  }
+}

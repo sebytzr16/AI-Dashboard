@@ -61,6 +61,9 @@ export type ConversationResponse = ConversationPage & { reason?: string };
 export const REDUCED_MOTION_VALUES = ['system', 'reduce', 'no-preference'] as const;
 export type ReducedMotionPreference = (typeof REDUCED_MOTION_VALUES)[number];
 
+export const THEME_VALUES = ['dark'] as const;
+export type Theme = (typeof THEME_VALUES)[number];
+
 export const AGENT_ROLE_VALUES = ['orchestrator', 'worker', 'reviewer', 'none'] as const;
 export type AgentRole = (typeof AGENT_ROLE_VALUES)[number];
 
@@ -121,7 +124,7 @@ export interface DashboardSettings {
   retainAnonymousAggregates: boolean;
   autoDeleteHours: number | null;
   maxContentMB: number;
-  theme: 'dark';
+  theme: Theme;
   reducedMotion: ReducedMotionPreference;
   notifications: NotificationSettings;
   thresholds: ThresholdSettings;
@@ -190,3 +193,25 @@ export interface PairedDeviceSummary {
 }
 export interface PairDevicesResponse { devices: readonly PairedDeviceSummary[] }
 export interface RotateDeviceResponse { deviceId: Id; deviceToken: string }
+
+/** Every REST response body the host can return. Keeps clients exhaustive. */
+export type RestResponse =
+  | HealthResponse
+  | CapabilitiesResponse
+  | IntegrationsResponse
+  | ConnectIntegrationResponse
+  | ProjectsResponse
+  | CurrentWorkSessionResponse
+  | StartWorkSessionResponse
+  | EndWorkSessionResponse
+  | SnapshotResponse
+  | EventsResponse
+  | MetricsResponse
+  | ConversationResponse
+  | SettingsResponse
+  | PairBeginResponse
+  | PairCompleteResponse
+  | PairRevokeResponse
+  | PairDevicesResponse
+  | RotateDeviceResponse
+  | ApiError;
