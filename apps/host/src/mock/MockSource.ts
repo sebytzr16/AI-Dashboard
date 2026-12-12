@@ -8,10 +8,13 @@ import { ManualClock, systemClock } from './clock.js';
 import type { MockClock, MockTimer } from './clock.js';
 import { createRng, hashSeed } from './prng.js';
 import type { MockRng } from './prng.js';
-import { agentSpecsFor, tasksFor } from './scenarios.js';
+import {
+  INCIDENT_AWAITING_TOOL_KEY, INCIDENT_COMPLETED_KEYS, INCIDENT_FAILING_KEY, INCIDENT_LEAD_KEY,
+  agentSpecsFor, tasksFor,
+} from './scenarios.js';
 import type { DemoAgentSpec, DemoToolId } from './scenarios.js';
 
-export const MOCK_SCENARIOS = ['solo', 'founder', 'swarm20', 'unsupported'] as const;
+export const MOCK_SCENARIOS = ['solo', 'founder', 'swarm20', 'incident', 'swarm50', 'unsupported'] as const;
 export type MockScenario = (typeof MOCK_SCENARIOS)[number];
 /** Historic scenario name retained as an input alias only. */
 export type MockScenarioInput = MockScenario | 'unsupported-telemetry';
@@ -181,6 +184,12 @@ export class MockSource implements Adapter {
   private founderTasks: FounderTask[] = [];
   private swarmAgents: AgentState[] = [];
   private readonly swarmStep = new Map<string, number>();
+  private incidentChildren: AgentState[] = [];
+  private readonly incidentStep = new Map<string, number>();
+  private readonly incidentSettled = new Set<string>();
+  private incidentLeadStep = 0;
+  private incidentQuiet = true;
+  private incidentQuietTicks = 0;
   private taskCursor = 0;
   private orchestratorStep = 0;
   private reviewerStep = 0;
@@ -289,6 +298,13 @@ export class MockSource implements Adapter {
       case 'swarm20':
         add(['messageContents', 'messageMetadata', 'tokenTotals', 'streamDeltas', 'contextCapacity', 'fileChanges']);
         break;
+      case 'incident':
+        add(['messageContents', 'messageMetadata', 'tokenTotals', 'streamDeltas', 'contextCapacity',
+          'subagents', 'fileChanges']);
+        break;
+      case 'swarm50':
+        add(['messageContents', 'messageMetadata', 'tokenTotals', 'streamDeltas', 'contextCapacity', 'fileChanges']);
+        break;
       case 'unsupported':
         break;
     }
@@ -355,6 +371,12 @@ export class MockSource implements Adapter {
     this.founderTasks = [];
     this.swarmAgents = [];
     this.swarmStep.clear();
+    this.incidentChildren = [];
+    this.incidentStep.clear();
+    this.incidentSettled.clear();
+    this.incidentLeadStep = 0;
+    this.incidentQuiet = true;
+    this.incidentQuietTicks = 0;
     this.taskCursor = 0;
     this.orchestratorStep = 0;
     this.reviewerStep = 0;
@@ -393,7 +415,10 @@ export class MockSource implements Adapter {
       this.agents.set(spec.key, agent);
     }
 
-    this.swarmAgents = [...this.agents.values()].filter((agent) => agent.spec.key.startsWith('swarm-'));
+    this.swarmAgents = [...this.agents.values()].filter((agent) => agent.spec.key.startsWith('swarm'));
+    this.incidentChildren = [...this.agents.values()]
+      .filter((agent) => agent.spec.key.startsWith('luna-') && agent.spec.key !== INCIDENT_LEAD_KEY);
+    if (this.scenario === 'incident') this.incidentQuietTicks = this.rng.int(2, 3);
     this.founderTasks = tasksFor(this.scenario).map((task): FounderTask => ({
       id: this.idPart('task', task.key),
       baseTitle: task.title,
@@ -425,6 +450,10 @@ export class MockSource implements Adapter {
         return this.rng.int(6_500, 9_800);
       case 'swarm20':
         return this.rng.int(2_000, 42_000);
+      case 'incident':
+        return this.rng.int(2_000, 30_000);
+      case 'swarm50':
+        return this.rng.int(2_000, 42_000);
       default:
         return 0;
     }
@@ -434,7 +463,10 @@ export class MockSource implements Adapter {
     if (this.scenario === 'founder') {
       return spec.key === 'orchestrator' || spec.key === 'reviewer' ? 200_000 : null;
     }
-    if (this.scenario === 'swarm20') return spec.tool === 'opencode' ? null : 200_000;
+    if (this.scenario === 'swarm20' || this.scenario === 'swarm50') {
+      return spec.tool === 'opencode' ? null : 200_000;
+    }
+    if (this.scenario === 'incident') return 200_000;
     return null;
   }
 
@@ -485,6 +517,23 @@ export class MockSource implements Adapter {
         }
         return this.burst ? this.rng.int(25, 34) : this.rng.int(140, 210);
       }
+      case 'incident': {
+        // Activity comes in short bursts separated by long quiet gaps.
+        this.incidentQuietTicks -= 1;
+        if (this.incidentQuietTicks <= 0) {
+          this.incidentQuiet = !this.incidentQuiet;
+          this.incidentQuietTicks = this.incidentQuiet ? this.rng.int(2, 3) : this.rng.int(6, 10);
+        }
+        return this.incidentQuiet ? this.rng.int(5_000, 9_000) : this.rng.int(700, 1_300);
+      }
+      case 'swarm50': {
+        this.burstTicks -= 1;
+        if (this.burstTicks <= 0) {
+          this.burst = !this.burst;
+          this.burstTicks = this.burst ? this.rng.int(12, 24) : this.rng.int(5, 10);
+        }
+        return this.burst ? this.rng.int(40, 60) : this.rng.int(200, 300);
+      }
     }
   }
 
@@ -496,6 +545,8 @@ export class MockSource implements Adapter {
       case 'founder': this.founderTick(); break;
       case 'solo': this.soloTick(); break;
       case 'swarm20': this.swarmTick(); break;
+      case 'incident': this.incidentTick(); break;
+      case 'swarm50': this.swarmTick(); break;
       case 'unsupported': this.unsupportedTick(); break;
     }
     this.accrueUsage();
@@ -504,6 +555,19 @@ export class MockSource implements Adapter {
 
   private emitInitial(): void {
     for (const agent of this.agents.values()) this.emitAgentStarted(agent);
+    if (this.scenario === 'incident') {
+      const lead = this.agentState(INCIDENT_LEAD_KEY);
+      for (const child of this.incidentChildren) {
+        this.emit({
+          type: 'task.assigned', agent: lead, taskId: this.incidentTaskId(child.spec.key),
+          payload: {
+            title: this.incidentTaskTitle(child.spec.key), stage: 'queued',
+            ownerAgentId: child.id, relationshipProvenance: REPORTED,
+          },
+        });
+      }
+      return;
+    }
     if (this.scenario !== 'founder') return;
     const orchestrator = this.agentState('orchestrator');
     for (const task of this.founderTasks) {
@@ -1045,6 +1109,283 @@ export class MockSource implements Adapter {
         });
         return;
     }
+  }
+
+  private incidentTick(): void {
+    if (this.incidentChildren.length === 0) return;
+    if (this.tickCount % 6 === 0) this.incidentLeadTick();
+    // Every unsettled child advances on each tick so finishing, failing and
+    // awaiting-tool states land within a few ticks; the long quiet gaps between
+    // ticks come from `nextDelay`, and a tick never runs with no events.
+    for (const agent of this.incidentChildren) {
+      if (this.incidentSettled.has(agent.spec.key)) continue;
+      this.incidentChildTick(agent);
+    }
+  }
+
+  private incidentChildTick(agent: AgentState): void {
+    const key = agent.spec.key;
+    const step = this.incidentStep.get(key) ?? 0;
+    this.incidentStep.set(key, step + 1);
+    const taskId = this.incidentTaskId(key);
+
+    if (key === INCIDENT_FAILING_KEY) {
+      this.incidentFailingTick(agent, step, taskId);
+      return;
+    }
+    if (key === INCIDENT_AWAITING_TOOL_KEY) {
+      this.incidentAwaitingToolTick(agent, step, taskId);
+      return;
+    }
+    if (INCIDENT_COMPLETED_KEYS.includes(key)) {
+      this.incidentFinishingTick(agent, step, taskId);
+      return;
+    }
+    this.incidentWorkingTick(agent, step, taskId);
+  }
+
+  private incidentWorkingTick(agent: AgentState, step: number, taskId: string): void {
+    const capture = this.captureContent();
+    const model = agent.spec.model;
+    const cycle = Math.floor(step / 6);
+    const messageId = `${agent.id}:response:${cycle}`;
+
+    switch (step % 6) {
+      case 0:
+        if (cycle === 0) {
+          this.emit({
+            type: 'task.started', agent, taskId,
+            payload: { stage: 'implementation', ownerAgentId: agent.id, relationshipProvenance: REPORTED },
+          });
+        }
+        agent.currentTool = this.rng.pick(TOOL_NAMES);
+        this.emit({
+          type: 'tool.started', agent, taskId,
+          payload: { tool: agent.currentTool, invocationId: `${agent.id}:tool:${cycle}` },
+        });
+        return;
+      case 1:
+        this.emit({
+          type: 'tool.completed', agent, taskId,
+          payload: {
+            tool: agent.currentTool, invocationId: `${agent.id}:tool:${cycle}`,
+            durationMs: this.rng.int(90, 1_800),
+          },
+        });
+        return;
+      case 2:
+        this.emit({
+          type: 'response.started', agent, taskId, sensitive: capture,
+          payload: { messageId, ...(model ? { model } : {}), redacted: !capture },
+        });
+        return;
+      case 3:
+        this.emit({
+          type: 'response.delta', agent, taskId, sensitive: capture,
+          payload: { messageId, chunkCount: 1 },
+        });
+        return;
+      case 4:
+        this.emit({
+          type: 'response.completed', agent, taskId, sensitive: capture,
+          payload: {
+            messageId, ...(model ? { model } : {}), chunkCount: 1,
+            durationMs: this.takeStreamDuration(agent), redacted: !capture,
+          },
+        });
+        this.advanceContext(agent);
+        this.emitContext(agent);
+        return;
+      default:
+        this.emit({
+          type: 'agent.status', agent, taskId,
+          payload: {
+            status: 'active', statusProvenance: REPORTED, role: agent.spec.role,
+            activity: 'Working an incident slice',
+          },
+        });
+        return;
+    }
+  }
+
+  private incidentFinishingTick(agent: AgentState, step: number, taskId: string): void {
+    const capture = this.captureContent();
+    const model = agent.spec.model;
+    const messageId = `${agent.id}:response:0`;
+
+    switch (step) {
+      case 0:
+        this.emit({
+          type: 'task.started', agent, taskId,
+          payload: { stage: 'implementation', ownerAgentId: agent.id, relationshipProvenance: REPORTED },
+        });
+        this.emit({
+          type: 'tool.started', agent, taskId,
+          payload: { tool: 'bash', invocationId: `${agent.id}:tool:0` },
+        });
+        return;
+      case 1:
+        this.emit({
+          type: 'tool.completed', agent, taskId,
+          payload: { tool: 'bash', invocationId: `${agent.id}:tool:0`, durationMs: this.rng.int(400, 2_400) },
+        });
+        return;
+      case 2:
+        this.emit({
+          type: 'response.started', agent, taskId, sensitive: capture,
+          payload: { messageId, ...(model ? { model } : {}), redacted: !capture },
+        });
+        this.emit({
+          type: 'response.delta', agent, taskId, sensitive: capture,
+          payload: { messageId, chunkCount: 1 },
+        });
+        return;
+      case 3:
+        this.emit({
+          type: 'response.completed', agent, taskId, sensitive: capture,
+          payload: {
+            messageId, ...(model ? { model } : {}), chunkCount: 1,
+            durationMs: this.takeStreamDuration(agent), redacted: !capture,
+          },
+        });
+        this.advanceContext(agent);
+        this.emitContext(agent);
+        this.emit({
+          type: 'task.completed', agent, taskId,
+          payload: { stage: 'complete', ownerAgentId: agent.id, relationshipProvenance: REPORTED },
+        });
+        this.emit({
+          type: 'agent.status', agent,
+          payload: { status: 'completed', statusProvenance: REPORTED, role: agent.spec.role },
+        });
+        this.incidentSettled.add(agent.spec.key);
+        return;
+      default:
+        this.incidentSettled.add(agent.spec.key);
+        return;
+    }
+  }
+
+  private incidentFailingTick(agent: AgentState, step: number, taskId: string): void {
+    switch (step) {
+      case 0:
+        this.emit({
+          type: 'task.started', agent, taskId,
+          payload: { stage: 'implementation', ownerAgentId: agent.id, relationshipProvenance: REPORTED },
+        });
+        this.emit({
+          type: 'tool.started', agent, taskId,
+          payload: { tool: 'bash', invocationId: `${agent.id}:tool:0` },
+        });
+        return;
+      case 1:
+        this.emit({
+          type: 'tool.failed', agent, taskId, severity: 'warning',
+          payload: {
+            tool: 'bash', invocationId: `${agent.id}:tool:0`, durationMs: this.rng.int(180, 1_200),
+            summary: 'Luna retry budget exhausted on the recorded failing command.',
+            outcome: 'error',
+          },
+        });
+        this.emit({
+          type: 'task.failed', agent, taskId, severity: 'warning',
+          payload: {
+            stage: 'implementation', ownerAgentId: agent.id,
+            reason: 'The Luna child exhausted its retry budget on the same command.',
+          },
+        });
+        return;
+      default:
+        this.emit({
+          type: 'agent.status', agent, severity: 'warning',
+          payload: { status: 'failed', statusProvenance: REPORTED, role: agent.spec.role },
+        });
+        this.incidentSettled.add(agent.spec.key);
+        return;
+    }
+  }
+
+  private incidentAwaitingToolTick(agent: AgentState, step: number, taskId: string): void {
+    switch (step) {
+      case 0:
+        this.emit({
+          type: 'task.started', agent, taskId,
+          payload: { stage: 'implementation', ownerAgentId: agent.id, relationshipProvenance: REPORTED },
+        });
+        this.emit({
+          type: 'tool.started', agent, taskId,
+          payload: { tool: 'bash', invocationId: `${agent.id}:tool:0` },
+        });
+        return;
+      default:
+        this.emit({
+          type: 'agent.status', agent,
+          payload: {
+            status: 'awaiting_tool', statusProvenance: REPORTED, role: agent.spec.role,
+            activity: 'Waiting on a long-running local command',
+          },
+        });
+        this.incidentSettled.add(agent.spec.key);
+        return;
+    }
+  }
+
+  private incidentLeadTick(): void {
+    const lead = this.agentState(INCIDENT_LEAD_KEY);
+    const capture = this.captureContent();
+    const model = lead.spec.model;
+    const cycle = Math.floor(this.incidentLeadStep / 5);
+    const step = this.incidentLeadStep % 5;
+    const messageId = `${lead.id}:response:${cycle}`;
+    this.incidentLeadStep += 1;
+
+    switch (step) {
+      case 0:
+        this.emit({
+          type: 'prompt.created', agent: lead, sensitive: capture,
+          payload: { messageId: `${lead.id}:prompt:${cycle}`, ...(model ? { model } : {}), redacted: !capture },
+        });
+        return;
+      case 1:
+        this.emit({
+          type: 'response.started', agent: lead, sensitive: capture,
+          payload: { messageId, ...(model ? { model } : {}), redacted: !capture },
+        });
+        return;
+      case 2:
+        this.emit({
+          type: 'response.delta', agent: lead, sensitive: capture,
+          payload: { messageId, chunkCount: 1 },
+        });
+        return;
+      case 3:
+        this.emit({
+          type: 'response.completed', agent: lead, sensitive: capture,
+          payload: {
+            messageId, ...(model ? { model } : {}), chunkCount: 1,
+            durationMs: this.takeStreamDuration(lead), redacted: !capture,
+          },
+        });
+        return;
+      default:
+        this.emit({
+          type: 'agent.status', agent: lead,
+          payload: {
+            status: 'active', statusProvenance: REPORTED, role: lead.spec.role,
+            activity: 'Coordinating fifteen Luna subagents',
+          },
+        });
+        return;
+    }
+  }
+
+  private incidentTaskId(key: string): string {
+    return this.idPart('task', key);
+  }
+
+  private incidentTaskTitle(key: string): string {
+    const index = Number.parseInt(key.slice('luna-'.length), 10);
+    return Number.isSafeInteger(index) ? `Luna slice ${index}: verify the incident timeline` : 'Luna slice';
   }
 
   private unsupportedTick(): void {
