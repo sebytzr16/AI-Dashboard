@@ -1,6 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppShell } from './app/AppShell';
+import { ErrorBoundary } from './components/ui';
+import { installUnhandledRejectionHandler } from './lib/diagnostics';
 import { bootPairingPath, startStream, shouldOpenStreamForCurrentPage } from './net/stream';
 import { readDeviceToken } from './net/api';
 import { readPath } from './app/router';
@@ -18,7 +20,13 @@ if (!root) throw new Error('Missing dashboard mount point');
 const pairingStart = bootPairingPath(readPath(), window.location.hostname, readDeviceToken());
 if (pairingStart) window.history.replaceState(null, '', pairingStart);
 
-createRoot(root).render(<StrictMode><AppShell /></StrictMode>);
+const stopRejectionLog = installUnhandledRejectionHandler();
+
+createRoot(root).render(
+  <StrictMode>
+    <ErrorBoundary variant="screen"><AppShell /></ErrorBoundary>
+  </StrictMode>,
+);
 
 const stopStream = shouldOpenStreamForCurrentPage(readPath()) ? startStream() : () => {};
-if (import.meta.hot) import.meta.hot.dispose(stopStream);
+if (import.meta.hot) import.meta.hot.dispose(() => { stopStream(); stopRejectionLog(); });

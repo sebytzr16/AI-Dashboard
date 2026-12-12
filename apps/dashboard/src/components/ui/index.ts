@@ -4,6 +4,8 @@ export { ContextMeter } from './ContextMeter';
 export type { ContextMeterProps } from './ContextMeter';
 export { EmptyState } from './EmptyState';
 export type { EmptyStateProps } from './EmptyState';
+export { ErrorBoundary } from './ErrorBoundary';
+export type { ErrorBoundaryProps } from './ErrorBoundary';
 export { IconButton } from './IconButton';
 export type { IconButtonProps } from './IconButton';
 export { MeasuredValue } from './MeasuredValue';

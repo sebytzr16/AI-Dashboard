@@ -17,7 +17,7 @@ import { connectionPill, projectDisplayName } from '../store/selectors';
 import type { ConnectionPillStatus } from '../store/selectors';
 import { postJson, getJson } from '../net/api';
 import { useFullscreen, useKeepAwakePreference, useWakeLock } from '../lib/kiosk';
-import { ConfirmDialog, EmptyState, IconButton } from '../components/ui';
+import { ConfirmDialog, EmptyState, ErrorBoundary, IconButton } from '../components/ui';
 import {
   agentIdFromPath, isPairingPath, isPairingRequired, navigate, unauthorizedPairPath, useCurrentPath,
 } from './router';
@@ -78,7 +78,7 @@ export function FullscreenButton() {
   );
 }
 
-function screen(path: string): ReactNode {
+function screenContent(path: string): ReactNode {
   switch (path) {
     case '/overview': return <Overview />;
     case '/pair': return <Pair />;
@@ -98,6 +98,15 @@ function screen(path: string): ReactNode {
       );
     }
   }
+}
+
+/** A crash in one screen leaves its card in place while the rest of the shell keeps working. */
+function screen(path: string): ReactNode {
+  return (
+    <ErrorBoundary key={path}>
+      {screenContent(path)}
+    </ErrorBoundary>
+  );
 }
 
 export function AppShell() {
