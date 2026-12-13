@@ -53,12 +53,15 @@ describe('provider and model aggregates', () => {
     resetIds();
     const projection = new Projection();
     projection.reset(WS);
+    // Pin both events to one observed timestamp so the groups genuinely share a
+    // periodEnd; distinct metric keys must still keep their points apart.
+    const observedTimestamp = '2026-11-28T10:00:00.000Z';
     projection.apply(normalizedEvent('metric.usage', usagePayload('cumulative', {
       inputTokens: 100, outputTokens: 40, provider: 'anthropic', model: 'claude-3',
-    }), { agentId: 'agent-1', hostSequence: 1 }));
+    }), { agentId: 'agent-1', hostSequence: 1, observedTimestamp }));
     projection.apply(normalizedEvent('metric.usage', usagePayload('cumulative', {
       inputTokens: 80, outputTokens: 20, provider: 'openai', model: 'gpt',
-    }), { agentId: 'agent-2', hostSequence: 2 }));
+    }), { agentId: 'agent-2', hostSequence: 2, observedTimestamp }));
 
     const samples = projection.snapshot(null, []).samples;
     const byProvider = samples.filter((sample) => sample.metric.startsWith('tokens.total.byProvider:'));

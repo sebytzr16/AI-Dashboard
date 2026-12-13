@@ -23,10 +23,17 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
   // A full header line: `Authorization` at the start of a line removes the whole value,
   // so a multi-part Basic/Digest credential is redacted while the next line is kept.
   { pattern: /^([ \t]*Authorization[ \t]*:[ \t]*)[^\r\n]+/gim, replacement: '$1[redacted]' },
+  // An inline multi-part scheme value: Digest carries space/comma-separated parameters and
+  // Negotiate/NTLM a single long token. Consume only the credential (the scheme plus its
+  // parameters or token) so ordinary prose after it is preserved.
+  {
+    pattern: /\bAuthorization[ \t]*:[ \t]*(?:Digest\b(?:(?:[ \t]*,[ \t]*|[ \t]+)[A-Za-z][A-Za-z0-9_-]*=(?:"(?:[^"\\\r\n]|\\.)*"|[^\s,;]+))*|(?:Negotiate|NTLM)\b[ \t]+[^\s,;]+)/gi,
+    replacement: 'Authorization: [redacted]',
+  },
   // An inline mention in prose redacts only the credential (with an optional known
   // scheme) so ordinary text after it is preserved.
   {
-    pattern: /\bAuthorization[ \t]*:[ \t]*(?:(?:Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey)\s+)?[^\s,;]+/gi,
+    pattern: /\bAuthorization[ \t]*:[ \t]*(?:(?:Bearer|Basic|Token|ApiKey)\s+)?[^\s,;]+/gi,
     replacement: 'Authorization: [redacted]',
   },
 ];

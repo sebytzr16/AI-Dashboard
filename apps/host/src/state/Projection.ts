@@ -537,8 +537,15 @@ export class Projection {
 
   private rememberRuntimeIntegration(runtimeSessionId: Id, integrationId: Id): void {
     const seen = this.runtimeIntegrations.get(runtimeSessionId);
-    if (seen) seen.add(integrationId);
-    else this.runtimeIntegrations.set(runtimeSessionId, new Set([integrationId]));
+    if (seen) {
+      seen.add(integrationId);
+      // Refresh recency so a still-active runtime bucket is evicted by last-seen,
+      // not by its first appearance, keeping retained provenance for hidden agents.
+      this.runtimeIntegrations.delete(runtimeSessionId);
+      this.runtimeIntegrations.set(runtimeSessionId, seen);
+    } else {
+      this.runtimeIntegrations.set(runtimeSessionId, new Set([integrationId]));
+    }
     while (this.runtimeIntegrations.size > MAX_AGENTS * 2) {
       const oldest = this.runtimeIntegrations.keys().next().value;
       if (oldest === undefined) break;

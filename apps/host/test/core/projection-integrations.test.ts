@@ -195,6 +195,47 @@ describe('snapshot integrations and connections', () => {
     expect(projection.acceptsRuntimeSession('runtime-hidden')).toBe(false);
   });
 
+  it('refreshes runtime provenance recency so an active hidden bucket survives eviction', () => {
+    resetIds();
+    const projection = new Projection(120_000, (integrationId) => integrationId !== 'disabled-tool');
+    projection.reset(WS);
+    const observedTimestamp = '2026-11-28T10:00:00.000Z';
+    const hidden = {
+      agentId: 'agent:hidden', runtimeSessionId: 'runtime-hidden', connectionId: 'conn:hidden',
+      integrationId: 'disabled-tool',
+    };
+    projection.apply(normalizedEvent('agent.started', {
+      status: 'active', statusProvenance: statusProvenance(),
+    }, { ...hidden, hostSequence: 1, observedTimestamp }));
+    projection.apply(normalizedEvent('agent.stopped', {
+      status: 'completed', statusProvenance: statusProvenance(),
+    }, { ...hidden, hostSequence: 2, observedTimestamp }));
+
+    let sequence = 3;
+    const fill = (prefix: string, count: number) => {
+      for (let index = 0; index < count; index += 1) {
+        projection.apply(normalizedEvent('agent.started', {
+          status: 'active', statusProvenance: statusProvenance(),
+        }, {
+          agentId: `agent:${prefix}-${index}`, runtimeSessionId: `runtime-${prefix}-${index}`,
+          connectionId: `conn:${prefix}-${index}`, integrationId: 'enabled-tool',
+          hostSequence: sequence++, observedTimestamp,
+        }));
+      }
+    };
+    // Fill the agent cap so the terminal hidden agent is evicted from the snapshot.
+    fill('a', 300);
+    // A later event for the hidden runtime refreshes its recency without reviving the agent.
+    projection.apply(normalizedEvent('agent.status', {
+      status: 'active', statusProvenance: statusProvenance(),
+    }, { ...hidden, hostSequence: sequence++, observedTimestamp }));
+    // Exceed the provenance bound; eviction must drop older buckets, not the refreshed one.
+    fill('b', 300);
+
+    expect(projection.snapshot(ACTIVE_SESSION, []).agents.some((agent) => agent.id === 'agent:hidden')).toBe(false);
+    expect(projection.acceptsRuntimeSession('runtime-hidden')).toBe(false);
+  });
+
   it('omits connections whose integration id resolves to no catalog tool', () => {
     resetIds();
     const projection = new Projection();

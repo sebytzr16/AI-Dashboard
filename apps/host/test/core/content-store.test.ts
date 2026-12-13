@@ -38,6 +38,26 @@ describe('ContentStore', () => {
     expect(result.text).toContain('not a header value');
   });
 
+  it('redacts the full inline multi-part Digest credential without consuming prose', () => {
+    const result = redactText(
+      'Proxy sent Authorization: Digest username="u", realm="r", nonce="abc123", uri="/x", response="deadbeef" before retrying.',
+    );
+    expect(result.redacted).toBe(true);
+    for (const secret of ['username', 'realm', 'nonce', 'abc123', 'deadbeef', 'uri="/x"']) {
+      expect(result.text).not.toContain(secret);
+    }
+    expect(result.text).toContain('before retrying.');
+  });
+
+  it('redacts inline Negotiate and NTLM credential tokens', () => {
+    const negotiate = redactText('Proxy offered Authorization: Negotiate TlRMTVNTUAABAAAAB4IIogAAAAA= then continue');
+    expect(negotiate.text).not.toContain('TlRMTVNTUAAB');
+    expect(negotiate.text).toContain('then continue');
+
+    const ntlm = redactText('Proxy offered Authorization: NTLM TlRMTVNTUAADAAAAGAAYAAAA');
+    expect(ntlm.text).not.toContain('TlRMTVNTUAAD');
+  });
+
   it('redacts an inline Authorization credential without consuming following prose', () => {
     const scheme = redactText('Send Authorization: Basic c2VjcmV0 then retry the call.');
     expect(scheme.redacted).toBe(true);
