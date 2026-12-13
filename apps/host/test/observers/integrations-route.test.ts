@@ -19,13 +19,22 @@ function seedClaudeTranscript(home: string): void {
 function withHome<T>(home: string, run: () => Promise<T>): Promise<T> {
   const previousHome = process.env.HOME;
   const previousProfile = process.env.USERPROFILE;
+  const previousClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  const previousCodexHome = process.env.CODEX_HOME;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
+  // Adapters honor these over HOME; point them at the seeded fixture too.
+  process.env.CLAUDE_CONFIG_DIR = join(home, '.claude');
+  process.env.CODEX_HOME = join(home, '.codex');
   return run().finally(() => {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     if (previousProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousProfile;
+    if (previousClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previousClaudeConfigDir;
+    if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousCodexHome;
   });
 }
 
@@ -53,7 +62,9 @@ function emptySnapshot(): DashboardSnapshot {
   };
 }
 
-function buildApp(overrides: { detected?: boolean; enable?: boolean } = {}) {
+type SetEnabledCall = [integrationId: string, enabled: boolean, label: string | undefined];
+
+function buildApp(overrides: { detected?: boolean; enabledCalls?: SetEnabledCall[] } = {}) {
   const app = fastify({ logger: false });
   registerIntegrationRoutes(app, emptySnapshot, {
     detect: async () => [{
@@ -61,12 +72,15 @@ function buildApp(overrides: { detected?: boolean; enable?: boolean } = {}) {
       found: overrides.detected ?? true,
       lastSeen: '2026-11-28T00:00:00.000Z',
     }],
-    setEnabled: (integrationId, _enabled, label): Connection => ({
-      id: `integration:${integrationId}`,
-      integrationId,
-      label: label ?? integrationId,
-      health: { status: overrides.enable === false ? 'degraded' : 'connecting', lastEventAt: null },
-    }),
+    setEnabled: (integrationId, enabled, label): Connection => {
+      overrides.enabledCalls?.push([integrationId, enabled, label]);
+      return {
+        id: `integration:${integrationId}`,
+        integrationId,
+        label: label ?? integrationId,
+        health: { status: enabled ? 'connecting' : 'degraded', lastEventAt: null },
+      };
+    },
   });
   return app;
 }
@@ -156,6 +170,26 @@ describe('integration routes', () => {
     expect(disabled.json().connection.health.status).toBe('disconnected');
     const afterDisable = await app.inject({ method: 'GET', url: '/api/v1/integrations' });
     expect(afterDisable.json().connections).toHaveLength(0);
+    await app.close();
+  });
+
+  it('forwards enabled and label to setEnabled for connect, and never calls it to disconnect', async () => {
+    const enabledCalls: SetEnabledCall[] = [];
+    const app = buildApp({ enabledCalls });
+    const connected = await app.inject({
+      method: 'POST', url: '/api/v1/integrations/connect',
+      payload: { integrationId: 'opencode', approved: true, label: 'OpenCode local' },
+    });
+    expect(connected.statusCode).toBe(200);
+    expect(enabledCalls).toEqual([['opencode', true, 'OpenCode local']]);
+
+    // Disconnect is recorded through enablement; the adapter setter is not called.
+    const disabled = await app.inject({
+      method: 'POST', url: '/api/v1/integrations/connect',
+      payload: { integrationId: 'opencode', approved: true, enabled: false },
+    });
+    expect(disabled.statusCode).toBe(200);
+    expect(enabledCalls).toEqual([['opencode', true, 'OpenCode local']]);
     await app.close();
   });
 

@@ -100,7 +100,13 @@ export class IntegrationSupervisor {
     const supervision = this.running.get(connectionId.slice('adapter:'.length));
     if (!supervision?.adapter?.requestReconciliation || supervision.controller.signal.aborted) return;
     if (event.type === 'ingestion.gap') {
-      supervision.adapter.requestReconciliation(event.source, supervision.lastCommittedCursors.get(integrationId) ?? null);
+      try {
+        void Promise.resolve(supervision.adapter.requestReconciliation(
+          event.source, supervision.lastCommittedCursors.get(integrationId) ?? null,
+        )).catch(() => undefined);
+      } catch {
+        // Reconciliation is best-effort; a failed request must not crash the host.
+      }
     } else if (event.sourceCursor !== undefined) {
       supervision.lastCommittedCursors.set(integrationId, event.sourceCursor);
     }

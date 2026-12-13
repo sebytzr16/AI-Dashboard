@@ -113,7 +113,10 @@ describe('DiscoveryService', () => {
         found: false, lastSeen: null, kind,
       });
     } finally {
-      if (linked) unlinkSync(link);
+      if (linked) {
+        if (database || process.platform !== 'win32') unlinkSync(link);
+        else rmdirSync(link);
+      }
       if (database) unlinkSync(target);
       else rmdirSync(target);
       rmdirSync(home);

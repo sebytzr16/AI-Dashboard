@@ -291,7 +291,7 @@ export class LanListener {
         }
         this.server = server;
         this.tlsMaterial = material;
-        server.on('error', (error: NodeJS.ErrnoException) => this.onServerError(error));
+        server.on('error', (error: NodeJS.ErrnoException) => this.onServerError(server, error));
         this.boundAddress = address;
         this.appliedInterface = this.watchInterface;
         this.attemptAddress = address;
@@ -309,10 +309,15 @@ export class LanListener {
     });
   }
 
-  private onServerError(error: NodeJS.ErrnoException): void {
+  private onServerError(server: Server | SecureServer, error: NodeJS.ErrnoException): void {
     if (this.closing) return;
-    this.setState('failed', this.attemptAddress, error.code ?? 'EUNKNOWN');
-    void this.closeServer();
+    void this.enqueue(async () => {
+      if (this.closing || this.server !== server) return;
+      this.setState('failed', this.attemptAddress, error.code ?? 'EUNKNOWN');
+      await this.closeServer();
+    }).catch((caught: unknown) => {
+      console.warn('LAN listener recovery failed:', caught instanceof Error ? caught.message : 'unknown error');
+    });
   }
 
   private track(socket: Socket): void {

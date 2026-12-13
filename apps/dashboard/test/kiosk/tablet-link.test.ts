@@ -22,9 +22,14 @@ it('posts the transfer in a navigation body and follows the original bookmark af
   const subtle = { importKey: vi.fn().mockResolvedValue({}) };
   const pin = { installId: 'a'.repeat(43), discoveryKey: 'b'.repeat(122) };
   const code = 'c'.repeat(43);
+  const submittedOrigins: string[] = [];
+  const expectedOrigins = [b, c];
   const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (this: HTMLFormElement) {
     expect(this.method).toBe('post');
-    expect(new URL(this.action).pathname).toBe('/api/v1/pair/handoff/redeem');
+    const action = new URL(this.action);
+    expect(action.origin).toBe(expectedOrigins[submittedOrigins.length]);
+    submittedOrigins.push(action.origin);
+    expect(action.pathname).toBe('/api/v1/pair/handoff/redeem');
     expect(this.action).not.toContain(code);
     expect(new FormData(this).get('code')).toBe(code);
   });
@@ -56,6 +61,7 @@ it('posts the transfer in a navigation body and follows the original bookmark af
   vi.mocked(findTabletHost).mockResolvedValue(c!);
   expect(await recover()).toBe('navigating');
   expect(submit).toHaveBeenCalledTimes(2);
+  expect(submittedOrigins).toEqual([b, c]);
   open(c!, 'z'.repeat(43));
   offer.mockImplementation(() => new Response(null, { status: 401 }));
   open(a!);

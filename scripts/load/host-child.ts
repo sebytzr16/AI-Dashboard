@@ -82,6 +82,7 @@ process.on('message', (message: unknown) => {
 });
 process.once('SIGINT', () => void stop());
 process.once('SIGTERM', () => void stop());
+process.on('disconnect', () => void stop());
 
 function lagMs(nanoseconds: number): number | null {
   if (!Number.isFinite(nanoseconds)) return null;

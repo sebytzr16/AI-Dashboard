@@ -262,10 +262,31 @@ export class SettingsService {
     const changedKeys = Object.keys(patch);
     const change: SettingsChange = { previous: structuredClone(previous), current: structuredClone(next), changedKeys };
     await writeJsonAtomic(this.filePath, next);
+    const applied: SettingsChangeListener[] = [];
     try {
-      for (const apply of this.appliers) await apply(change);
+      for (const apply of this.appliers) {
+        await apply(change);
+        applied.push(apply);
+      }
     } catch (error) {
-      await writeJsonAtomic(this.filePath, previous);
+      // Compensate appliers that already ran so runtime matches the rollback.
+      const rollback: SettingsChange = {
+        previous: structuredClone(next), current: structuredClone(previous), changedKeys,
+      };
+      for (const apply of applied.reverse()) {
+        try {
+          await apply(rollback);
+        } catch (rollbackError) {
+          console.error('Settings applier rollback failed:',
+            rollbackError instanceof Error ? rollbackError.message : 'unknown error');
+        }
+      }
+      try {
+        await writeJsonAtomic(this.filePath, previous);
+      } catch (rollbackError) {
+        console.error('Settings rollback write failed:',
+          rollbackError instanceof Error ? rollbackError.message : 'unknown error');
+      }
       throw error;
     }
     this.current = next;
