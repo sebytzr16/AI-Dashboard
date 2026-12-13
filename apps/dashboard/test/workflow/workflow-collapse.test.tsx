@@ -9,8 +9,8 @@ import type {
   AgentInstance, DashboardSnapshot, NormalizedEvent, Task,
 } from '@aidash/contracts';
 import { Panel } from '../../src/components/ui/Panel';
-import { AgentEventsPanel, RelationshipList, WorkflowTaskList, relationshipRows } from '../../src/screens/workflow/parts';
-import { relationshipTree } from '../../src/screens/workflow/helpers';
+import { AgentEventsPanel, RelationshipList, WorkflowProgress, WorkflowTaskList, relationshipRows } from '../../src/screens/workflow/parts';
+import { eventRows, relationshipTree } from '../../src/screens/workflow/helpers';
 import { Workflow } from '../../src/screens/workflow';
 
 // uPlot reads matchMedia at import time; jsdom has none.
@@ -270,5 +270,129 @@ describe('workflow list card collapse', () => {
     expect(count('.wf-event')).toBe(ROW_COUNT);
     expect(count('.wf-event-detail')).toBe(ROW_COUNT);
     expect(count('.wf-event[data-static="true"]')).toBe(0);
+  });
+
+  it('shows every row without a count at or below the preview limit, and one hidden row at four', async () => {
+    const renderTasks = async (total: number): Promise<void> => {
+      const rows = Array.from({ length: total }, (_, index) => task(`t${index + 1}`));
+      await render(
+        <WorkflowTaskList
+          tasks={rows}
+          agents={AGENTS}
+          worktrees={[]}
+          privacyMode={false}
+          maskIndex={new Map<string, number>()}
+          selectedAgentId={null}
+          stage={null}
+          onSelectAgent={() => {}}
+          onClearStage={() => {}}
+        />,
+      );
+    };
+
+    await renderTasks(2);
+    expect(count('.wf-task')).toBe(2);
+    expect(container.querySelector('.panel-collapse-count')).toBeNull();
+    expect(container.querySelector('.panel-collapse')).toBeNull();
+
+    await renderTasks(3);
+    expect(count('.wf-task')).toBe(3);
+    expect(container.querySelector('.panel-collapse-count')).toBeNull();
+    expect(container.querySelector('.panel-collapse')).toBeNull();
+
+    await renderTasks(4);
+    expect(count('.wf-task')).toBe(3);
+    expect(container.querySelector('.panel-collapse-count')?.textContent?.trim()).toBe('3 of 4');
+    await click(chevron());
+    expect(count('.wf-task')).toBe(4);
+    expect(container.querySelector('.panel-collapse-count')).toBeNull();
+  });
+
+  it('never renders sensitive event payload text, even when capture is enabled', async () => {
+    const secret = 'Secret sensitive payload';
+    const sensitiveEvent = {
+      ...statusEvent(9),
+      type: 'task.assigned',
+      containsSensitiveContent: true,
+      payload: { title: secret },
+    } as NormalizedEvent;
+    const events = [...EVENTS, sensitiveEvent];
+
+    const visible = eventRows(events, 'a1', AGENTS, false, 'all');
+    expect(visible.map((row) => `${row.text} ${row.detail ?? ''}`).join('\n')).toContain(secret);
+    const hidden = eventRows(events, 'a1', AGENTS, true, 'all');
+    expect(hidden.map((row) => `${row.text} ${row.detail ?? ''}`).join('\n')).not.toContain(secret);
+
+    holder.state = {
+      ...workflowState(),
+      privacyMode: true,
+      events,
+      snapshot: makeSnapshot({
+        agents: AGENTS,
+        tasks: TASKS,
+        workSession: { ...WORK_SESSION, captureContent: true },
+      }),
+    };
+    const html = renderToStaticMarkup(<Workflow />);
+    expect(html).not.toContain(secret);
+
+    await render(<AgentEventsPanel events={events} {...eventPanelProps} privacyMode />);
+    expect(container.textContent).not.toContain(secret);
+    await click(chevron());
+    expect(count('.wf-event')).toBe(events.length);
+    expect(container.textContent).not.toContain(secret);
+  });
+
+  it('fires row and stage-chip callbacks from real clicks', async () => {
+    const onSelectAgent = vi.fn();
+    await render(
+      <WorkflowTaskList
+        tasks={TASKS}
+        agents={AGENTS}
+        worktrees={[]}
+        privacyMode={false}
+        maskIndex={new Map<string, number>()}
+        selectedAgentId={null}
+        stage={null}
+        onSelectAgent={onSelectAgent}
+        onClearStage={() => {}}
+      />,
+    );
+    const taskRow = container.querySelector<HTMLButtonElement>('.wf-task');
+    expect(taskRow).not.toBeNull();
+    await click(taskRow!);
+    expect(onSelectAgent).toHaveBeenCalledWith('a1');
+
+    const onSelectRelationship = vi.fn();
+    await render(
+      <RelationshipList
+        nodes={relationshipTree(AGENTS)}
+        privacyMode={false}
+        maskIndex={new Map<string, number>()}
+        selectedAgentId={null}
+        reviewerAgentIds={new Set<string>()}
+        onSelectAgent={onSelectRelationship}
+      />,
+    );
+    const relationshipRow = container.querySelector<HTMLButtonElement>('.wf-tree-row');
+    expect(relationshipRow).not.toBeNull();
+    await click(relationshipRow!);
+    expect(onSelectRelationship).toHaveBeenCalledWith('a1');
+
+    const onSelectStage = vi.fn();
+    const counts = { queued: 0, working: 2, reviewing: 0, blocked: 0, completed: 0, failed: 0, unknown: 0, unassigned: 0 };
+    await render(
+      <WorkflowProgress counts={counts} selected={null} onSelect={onSelectStage} pill={{ status: 'connected', label: 'Live' }} />,
+    );
+    const chip = container.querySelector<HTMLButtonElement>('button[data-stage="working"]');
+    expect(chip).not.toBeNull();
+    expect(chip?.getAttribute('aria-pressed')).toBe('false');
+    await click(chip!);
+    expect(onSelectStage).toHaveBeenCalledWith('working');
+
+    const selectedHtml = renderToStaticMarkup(
+      <WorkflowProgress counts={counts} selected="working" onSelect={onSelectStage} pill={{ status: 'connected', label: 'Live' }} />,
+    );
+    expect(selectedHtml).toContain('data-stage="working" aria-pressed="true"');
   });
 });

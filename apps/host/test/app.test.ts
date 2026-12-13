@@ -327,8 +327,10 @@ it('blocks framing of the dashboard, SPA fallback and static assets', async () =
   mkdirSync(staticRoot);
   const index = join(staticRoot, 'index.html');
   const script = join(staticRoot, 'app.js');
+  const outside = join(directory, 'outside-secret.txt');
   writeFileSync(index, '<!doctype html><title>Dashboard</title>');
   writeFileSync(script, 'void 0;');
+  writeFileSync(outside, 'outside-static-secret');
   let host: Awaited<ReturnType<typeof buildApp>> | undefined;
   try {
     host = await buildApp({ mode: 'demo', dataDir: directory, staticRoot });
@@ -344,10 +346,22 @@ it('blocks framing of the dashboard, SPA fallback and static assets', async () =
     const api = await host.inject('/api/v1/health');
     expect(api.statusCode).toBe(200);
     expect(api.headers['x-frame-options']).toBeUndefined();
+    for (const url of [
+      '/../outside-secret.txt',
+      '/..%2foutside-secret.txt',
+      '/%2e%2e%2foutside-secret.txt',
+      '/..%5coutside-secret.txt',
+    ]) {
+      const traversal = await host.inject(url);
+      expect(traversal.body).not.toContain('outside-static-secret');
+      expect(traversal.statusCode).not.toBe(500);
+      if (traversal.statusCode === 200) expect(traversal.body).toContain('<title>Dashboard</title>');
+    }
   } finally {
     await host?.close();
     rmSync(index, { force: true });
     rmSync(script, { force: true });
+    rmSync(outside, { force: true });
     rmdirSync(staticRoot);
     removeDataDir(directory);
   }

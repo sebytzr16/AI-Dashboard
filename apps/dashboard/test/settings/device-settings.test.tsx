@@ -178,15 +178,29 @@ describe('device settings import', () => {
       schema: DEVICE_SETTINGS_SCHEMA,
       version: DEVICE_SETTINGS_VERSION,
       exportedAt: EXPORTED_AT,
-      preferences: { 'aidash.pins': 'not-json' },
+      preferences: { 'aidash.keepAwake': '1', 'aidash.pins': 'not-json' },
     })).toThrow();
     expect(window.localStorage.getItem('aidash.pins')).toBeNull();
+    expect(window.localStorage.getItem('aidash.keepAwake')).toBeNull();
+  });
+
+  it('refuses to apply forbidden token keys itself', () => {
+    expect(() => applyDeviceSettings(window.localStorage, {
+      schema: DEVICE_SETTINGS_SCHEMA,
+      version: DEVICE_SETTINGS_VERSION,
+      exportedAt: EXPORTED_AT,
+      preferences: { 'aidash.keepAwake': '1', [TOKEN_STORAGE_KEY]: 'stolen-token' },
+    })).toThrow();
+    expect(window.localStorage.getItem('aidash.keepAwake')).toBeNull();
+    expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
   });
 });
 
 describe('device settings card', () => {
   let container: HTMLDivElement;
   let root: Root;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
 
   beforeAll(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -204,6 +218,14 @@ describe('device settings card', () => {
       root.unmount();
     });
     container.remove();
+    // defineProperty URL stubs are not undone by restoreAllMocks/unstubAllGlobals.
+    for (const [name, original] of [
+      ['createObjectURL', originalCreateObjectURL],
+      ['revokeObjectURL', originalRevokeObjectURL],
+    ] as const) {
+      if (original === undefined) Reflect.deleteProperty(URL, name);
+      else Object.defineProperty(URL, name, { configurable: true, value: original });
+    }
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });

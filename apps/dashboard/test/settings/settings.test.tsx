@@ -490,16 +490,23 @@ describe('revoke requires confirmation', () => {
     expect(onRotate).not.toHaveBeenCalled();
   });
 
-  it('row click handler only selects the target and never revokes', () => {
+  it('row click handler only selects the target and never revokes', async () => {
     const revoke = vi.fn(async (_deviceId: string): Promise<void> => undefined);
-    const actions: Parameters<typeof reduceRevokeFlow>[1][] = [];
-    requestRevoke((action) => { actions.push(action); }, device);
-    expect(actions).toEqual([{ type: 'request', device }]);
+    // Wire the spy through the only path that may call it, as WifiCard does on confirm.
+    let state = IDLE_REVOKE_FLOW;
+    const dispatch = (action: Parameters<typeof reduceRevokeFlow>[1]): void => {
+      state = reduceRevokeFlow(state, action);
+      if (action.type === 'confirm' && state.target) void confirmRevoke(state.target, revoke);
+    };
+    requestRevoke(dispatch, device);
+    expect(state.target).toBe(device);
+    expect(state.revoking).toBe(false);
     expect(revoke).not.toHaveBeenCalled();
-    const first = actions[0];
-    if (!first) throw new Error('requestRevoke did not dispatch');
-    const opened = reduceRevokeFlow(IDLE_REVOKE_FLOW, first);
-    expect(opened.target).toBe(device);
+
+    dispatch({ type: 'confirm' });
+    expect(state.revoking).toBe(true);
+    expect(revoke).toHaveBeenCalledWith('device-1');
+    await Promise.resolve();
   });
 
   it('calls the revoke API only after the dialog is confirmed', async () => {

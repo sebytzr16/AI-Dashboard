@@ -5,9 +5,8 @@ import type {
 } from '@aidash/contracts';
 import { useDashboard } from '../../src/store';
 import { PRIVACY_PLACEHOLDER } from '../../src/store/privacy';
-import { Workflow } from '../../src/screens/workflow';
 import {
-  agentMaskIndex, bottleneck, bottleneckFromTimes, countStages, currentTaskFor, eventRows, gitView,
+  agentMaskIndex, bottleneck, bottleneckFromTimes, countStages, currentTaskFor, displayTaskTitle, eventRows, gitView,
   inProjectScope, maskTaskTitle, maskedAgentName, pickBusiestAgent, relationshipTree,
   selectBlockedTaskTimes, seriesDelta, stageOf, tasksInStage, workflowTotals,
 } from '../../src/screens/workflow/helpers';
@@ -427,15 +426,15 @@ describe('workflow task title privacy', () => {
     expect(listHtml).toContain(PRIVACY_PLACEHOLDER);
     expect(maskTaskTitle(sensitive, false)).toBe(sensitive);
 
-    useDashboard.getState().reset();
-    useDashboard.getState().applySnapshot(makeSnapshot({
-      agents: [agent('a1')],
-      tasks: [task('t1', 'active', { title: sensitive, ownerAgentId: 'a1' })],
-    }));
-    useDashboard.getState().setPrivacyMode(true);
-    const page = renderToStaticMarkup(<Workflow />);
-    expect(page).not.toContain(sensitive);
-    expect(page).not.toContain(`title="${sensitive}"`);
+    // Server renders read the store's initial state, so seeding via applySnapshot
+    // cannot reach <Workflow /> here (see workflow-render tests). Assert the
+    // selected-agent card's masking through the helper that card uses.
+    const selectedTask = task('t1', 'active', { title: sensitive, ownerAgentId: 'a1' });
+    const current = currentTaskFor(agent('a1'), [selectedTask]);
+    expect(current?.id).toBe('t1');
+    expect(displayTaskTitle(current?.title, true, 'Agent a1')).toBe(PRIVACY_PLACEHOLDER);
+    expect(displayTaskTitle(current?.title, true, 'Agent a1')).not.toContain(sensitive);
+    expect(displayTaskTitle(current?.title, false, 'Agent a1')).toBe(sensitive);
   });
 
   it('uses the snapshot worktree position for git pseudonyms in the feed', () => {
