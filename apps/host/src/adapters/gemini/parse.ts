@@ -20,6 +20,8 @@ import { isRecord, isoTimestampOrNull, stringOrNull, tokenOrNull } from '../shar
 export const SUPPORTED_GEMINI_VERSIONS = ['1'] as const;
 
 const MAX_TEXT = 16_384;
+/** Mirrors the adapter's per-session message cap so a huge array cannot allocate unbounded. */
+const MAX_MESSAGES = 10_000;
 const MAX_TOOL_CALLS = 64;
 const MAX_TOOL_NAME = 128;
 const MAX_THOUGHTS_ITEMS = 64;
@@ -170,6 +172,7 @@ function parseMessages(value: unknown): GeminiMessage[] | null {
   if (!Array.isArray(value)) return null;
   const messages: GeminiMessage[] = [];
   for (const item of value) {
+    if (messages.length >= MAX_MESSAGES) break;
     const message = parseGeminiMessage(item);
     if (message) messages.push(message);
   }
@@ -208,8 +211,11 @@ export function parseGeminiJsonlRecord(value: unknown): GeminiJsonlRecord | null
 
   const set = isRecord(value['$set']) ? value['$set'] : null;
   if (set && Array.isArray(set['messages'])) {
-    const messages = parseMessages(set['messages']);
+    const raw = set['messages'];
+    const messages = parseMessages(raw);
     if (messages === null) return null;
+    // An all-invalid replacement would wipe previously parsed messages; skip it instead.
+    if (raw.length > 0 && messages.length === 0) return null;
     return { kind: 'replace', messages, lastUpdated: isoTimestampOrNull(set['lastUpdated']) };
   }
 

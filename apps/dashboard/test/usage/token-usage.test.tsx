@@ -221,6 +221,16 @@ describe('TokenUsagePanel', () => {
     expect(html).toContain('Beta');
     expect(html).toContain('Cache read');
     expect(html).toContain('Cache write');
+
+    // Every number cell of the Claude row is checked in column order: input 1000,
+    // output 200, cache read 3400, cache write 50, total 1200. formatCompact is the
+    // en-US compact formatter with one fraction digit, so 1000 is "1K", not "1.0K".
+    const row = rowFor(html, 'Claude worker');
+    const cells = row.slice(row.indexOf('</th>'));
+    const values = [...cells.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)]
+      .map((match) => (match[1] ?? '').replace(/<[^>]+>/g, '').trim());
+    expect(values).toEqual(['1K', '200', '3.4K', '50', '1.2K']);
+    expect(cells).not.toContain('data-unknown="true"');
   });
 
   it('keeps every number cell unknown for an agent without a rollup', () => {

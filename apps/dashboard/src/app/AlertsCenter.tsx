@@ -13,6 +13,24 @@ const SEVERITY_LABEL: Record<AlertItem['severity'], string> = {
   critical: 'Critical',
 };
 
+/** Elements the drawer accepts as tab stops while it is open. */
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+/** Tab stops inside the panel, in DOM order, skipping what is explicitly hidden. */
+function focusableIn(panel: HTMLElement | null): HTMLElement[] {
+  if (!panel) return [];
+  return [...panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+    (node) => !node.hasAttribute('hidden') && node.getAttribute('aria-hidden') !== 'true',
+  );
+}
+
 export interface AlertsCenterProps {
   open: boolean;
   alerts: readonly AlertItem[];
@@ -29,20 +47,62 @@ export function AlertsCenter({
   open, alerts, acknowledged, onAcknowledge, onClose,
 }: AlertsCenterProps) {
   const panel = useRef<HTMLElement>(null);
+  const onCloseRef = useRef(onClose);
   const items = useMemo(() => sortAlertItems(alerts), [alerts]);
   const unacknowledged = unacknowledgedAlertCount(items, acknowledged);
 
+  // The latest close handler without re-running the trap effect: a parent that passes a
+  // fresh callback each render must not reset the remembered trigger element.
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
-    panel.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    // Remember what had focus so closing the drawer puts it back where it came from.
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const node = panel.current;
+    focusableIn(node)[0]?.focus();
+
     function onKeyDown(event: KeyboardEvent): void {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      onClose();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      // Trap Tab: focus cycles inside the drawer instead of reaching the page behind it.
+      const focusables = focusableIn(node);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        node?.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      const inside = active instanceof HTMLElement && node !== null && node.contains(active);
+      if (event.shiftKey) {
+        if (!inside || active === first) {
+          event.preventDefault();
+          last.focus();
+        }
+        return;
+      }
+      if (!inside || active === last) {
+        event.preventDefault();
+        first.focus();
+      }
     }
+
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      // Restore only if the trigger is still mounted; a removed element cannot take focus.
+      if (trigger && trigger !== document.body && trigger.isConnected) trigger.focus();
+    };
+  }, [open]);
 
   if (!open) return null;
 

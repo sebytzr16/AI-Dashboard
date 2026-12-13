@@ -1,5 +1,5 @@
 import { Check, Loader2, Radar, RefreshCw, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { IntegrationsResponse, SettingsResponse } from '@aidash/contracts';
 import { EmptyState, StatusChip, Tag } from '../../../components/ui';
 import { loadIntegrations, connectIntegration } from '../api';
@@ -93,24 +93,47 @@ export function OnboardingWizard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [scanTick, setScanTick] = useState(0);
 
+  /**
+   * F0239: monotonic ticket shared by every async reader of this screen. Each
+   * load and each toggle takes the next ticket before it awaits; a response may
+   * only commit state while its ticket is still the newest one. Rescans, newer
+   * loads and unmount all bump the counter, so a slow response can never
+   * overwrite fresher data or touch an unmounted component.
+   */
+  const requestRef = useRef(0);
+  /** False from the moment this wizard unmounts; guards state writes that must not be replayed. */
+  const mountedRef = useRef(true);
+
   useEffect(() => {
-    let cancelled = false;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const ticket = requestRef.current + 1;
+    requestRef.current = ticket;
     setLoading(true);
     loadIntegrations()
       .then((response) => {
-        if (cancelled) return;
+        if (requestRef.current !== ticket) return;
         setData(response);
         setLoadError(null);
       })
       .catch((caught: unknown) => {
-        if (cancelled) return;
+        if (requestRef.current !== ticket) return;
         setData(null);
         setLoadError(errorText(caught, 'Integration discovery is unavailable.'));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (requestRef.current !== ticket) return;
+        setLoading(false);
       });
-    return () => { cancelled = true; };
+    // A rescan or unmount invalidates this load: bumping the ticket is what
+    // makes any in-flight response (and any in-flight toggle) stale.
+    return () => { requestRef.current += 1; };
   }, [scanTick]);
 
   const rows = buildIntegrationRows(data, []);
@@ -118,17 +141,26 @@ export function OnboardingWizard({
 
   async function toggle(row: IntegrationRow): Promise<void> {
     if (busyId !== null) return;
+    // F0239: the toggle owns a ticket too, so a rescan landing mid-flight (or an
+    // unmount) invalidates the whole sequence, not just the final setData.
+    const ticket = requestRef.current + 1;
+    requestRef.current = ticket;
     setBusyId(row.id);
     setActionError(null);
     try {
       await connectIntegration(row.id, !row.enabled);
       const response = await loadIntegrations();
+      if (!mountedRef.current || requestRef.current !== ticket) return;
       setData(response);
       setLoadError(null);
     } catch (caught) {
+      if (!mountedRef.current || requestRef.current !== ticket) return;
       setActionError(errorText(caught, 'The integration could not be changed.'));
     } finally {
-      setBusyId(null);
+      // busyId is owned by this toggle, not by a request generation, so it is
+      // released whenever the wizard is still mounted — a superseded toggle that
+      // kept it set would leave every switch disabled. Unmount writes nothing.
+      if (mountedRef.current) setBusyId(null);
     }
   }
 
