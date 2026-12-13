@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Radio } from 'lucide-react';
 import type { AgentInstance } from '@aidash/contracts';
 import { useDashboard } from '../../store';
@@ -51,30 +51,35 @@ export function TimelineStrip({ maxRows = TIMELINE_STRIP_MAX_ROWS }: TimelineStr
     [events, agents, projectId],
   );
 
-  useEffect(() => {
+  // Reads the DOM only, so its identity is stable for the component's lifetime:
+  // the observer/listener wiring below must not be rebuilt on every streamed event.
+  const measure = useCallback((): void => {
     const panel = document.querySelector<HTMLElement>('.overview-timeline');
     const body = panel?.querySelector<HTMLElement>('.panel-body');
     if (!panel || !body) return;
-    const measure = (): void => {
-      const landscape = window.innerWidth >= 1100;
-      // The `.panel-body` rect is border-box and includes its vertical padding;
-      // only the content box holds timeline rows, so measure that instead.
-      const bodyStyles = window.getComputedStyle(body);
-      const verticalPadding = (Number.parseFloat(bodyStyles.paddingTop) || 0)
-        + (Number.parseFloat(bodyStyles.paddingBottom) || 0);
-      const bodyHeight = body.getBoundingClientRect().height - verticalPadding;
-      const firstRow = body.querySelector<HTMLElement>('.timeline-row');
-      const rowHeight = firstRow?.getBoundingClientRect().height ?? 0;
-      if (bodyHeight <= 0 || rowHeight <= 0) return;
-      const listStyles = window.getComputedStyle(body.querySelector('.timeline-list') ?? body);
-      const gap = Number.parseFloat(listStyles.rowGap || listStyles.gap) || 0;
-      const fit = Math.max(1, Math.floor((bodyHeight + gap) / (rowHeight + gap)));
-      // Portrait keeps four rows on a tablet; a tall portrait monitor shows the
-      // measured count, matching its 32 % strip in overview.css.
-      const tallPortrait = typeof window.matchMedia === 'function'
-        && window.matchMedia(TALL_PORTRAIT_QUERY).matches;
-      setFitRows(landscape || tallPortrait ? fit : Math.min(4, fit));
-    };
+    const landscape = window.innerWidth >= 1100;
+    // The `.panel-body` rect is border-box and includes its vertical padding;
+    // only the content box holds timeline rows, so measure that instead.
+    const bodyStyles = window.getComputedStyle(body);
+    const verticalPadding = (Number.parseFloat(bodyStyles.paddingTop) || 0)
+      + (Number.parseFloat(bodyStyles.paddingBottom) || 0);
+    const bodyHeight = body.getBoundingClientRect().height - verticalPadding;
+    const firstRow = body.querySelector<HTMLElement>('.timeline-row');
+    const rowHeight = firstRow?.getBoundingClientRect().height ?? 0;
+    if (bodyHeight <= 0 || rowHeight <= 0) return;
+    const listStyles = window.getComputedStyle(body.querySelector('.timeline-list') ?? body);
+    const gap = Number.parseFloat(listStyles.rowGap || listStyles.gap) || 0;
+    const fit = Math.max(1, Math.floor((bodyHeight + gap) / (rowHeight + gap)));
+    // Portrait keeps four rows on a tablet; a tall portrait monitor shows the
+    // measured count, matching its 32 % strip in overview.css.
+    const tallPortrait = typeof window.matchMedia === 'function'
+      && window.matchMedia(TALL_PORTRAIT_QUERY).matches;
+    setFitRows(landscape || tallPortrait ? fit : Math.min(4, fit));
+  }, []);
+
+  useEffect(() => {
+    const panel = document.querySelector<HTMLElement>('.overview-timeline');
+    if (!panel?.querySelector('.panel-body')) return;
     measure();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     observer?.observe(panel);
@@ -85,7 +90,13 @@ export function TimelineStrip({ maxRows = TIMELINE_STRIP_MAX_ROWS }: TimelineStr
       window.removeEventListener('resize', measure);
       document.removeEventListener('fullscreenchange', measure);
     };
-  }, [scopedEvents, filter]);
+  }, [measure]);
+
+  // A filter change swaps the rendered rows, which changes the first-row height
+  // measure() reads — re-measure once without tearing down the observer.
+  useEffect(() => {
+    measure();
+  }, [filter, measure]);
 
   const effectiveMaxRows = fitRows ?? maxRows;
 

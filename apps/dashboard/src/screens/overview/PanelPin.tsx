@@ -26,7 +26,10 @@ export async function savePanelPin(slot: PanelSlot, target: PanelTarget | null):
   try {
     await updateSettings({ panels: next });
   } catch {
-    useDashboard.getState().applySettingsPanels(previous);
+    // Only undo the write this call made: a later save may already have replaced
+    // `next` in the store, and restoring our stale snapshot would discard it.
+    const current = useDashboard.getState();
+    if (current.configuredPanels === next) current.applySettingsPanels(previous);
   }
 }
 

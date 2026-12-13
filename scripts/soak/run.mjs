@@ -296,7 +296,7 @@ export async function runSoak(options = {}) {
       ].join(',') + '\n');
     };
     const queueSample = () => {
-      sampleChain = sampleChain.then(sample, (error) => recordError('sample', error));
+      sampleChain = sampleChain.then(sample).catch((error) => recordError('sample', error));
       return sampleChain;
     };
 

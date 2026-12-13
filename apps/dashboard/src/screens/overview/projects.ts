@@ -65,16 +65,25 @@ export function projectSummaries(snapshot: DashboardSnapshot): ProjectSummary[] 
 }
 
 /**
- * The Overview's agent panels follow the same project filter as the other screens.
- * Keeps the snapshot identity for "all projects" and drops groups that would have
- * no remaining member, plus panels pinned to an agent or group that is no longer in
- * scope so no slot can render another project's agent.
+ * The Overview follows the same project filter as the other screens. Keeps the
+ * snapshot identity for "all projects" and drops groups that would have no remaining
+ * member, plus panels pinned to an agent or group that is no longer in scope so no
+ * slot can render another project's agent. `recentEvents` use the timeline's
+ * attribution rule (the event's own project wins, then its agent's, and an event
+ * that cannot be attributed stays visible so host-wide health events are never
+ * hidden). `rollups` keep only scopes that belong to the project: its own `project`
+ * rollup plus the `agent` and `group` ones still in scope. `workSession` rollups
+ * total every project, so a filter drops them, and `runtimeSession`/`connection`
+ * rollups cannot be attributed to a project from the snapshot alone.
  */
 export function scopeSnapshotToProject(
   snapshot: DashboardSnapshot,
   projectId: string | null,
 ): DashboardSnapshot {
   if (!projectId) return snapshot;
+  // Attribution reads the original agents, so an event from an agent outside the
+  // filter is dropped rather than becoming unattributable.
+  const projectByAgent = new Map(snapshot.agents.map((agent) => [agent.id, agent.projectId]));
   const agents = snapshot.agents.filter((agent) => agent.projectId === projectId);
   const ids = new Set(agents.map((agent) => agent.id));
   const groups = snapshot.groups
@@ -86,5 +95,17 @@ export function scopeSnapshotToProject(
     if (!target || (target.kind !== 'agent' && target.kind !== 'group')) return true;
     return target.kind === 'agent' ? ids.has(target.id) : groupIds.has(target.id);
   });
-  return { ...snapshot, agents, groups, panels };
+  const recentEvents = snapshot.recentEvents.filter((event) => {
+    if (event.projectId) return event.projectId === projectId;
+    const agentProject = event.agentId ? projectByAgent.get(event.agentId) : undefined;
+    return agentProject === undefined || agentProject === projectId;
+  });
+  const rollups = snapshot.rollups.filter((rollup) => {
+    const scope = rollup.scope;
+    if (scope.kind === 'project') return scope.id === projectId;
+    if (scope.kind === 'agent') return ids.has(scope.id);
+    if (scope.kind === 'group') return groupIds.has(scope.id);
+    return false;
+  });
+  return { ...snapshot, agents, groups, panels, recentEvents, rollups };
 }

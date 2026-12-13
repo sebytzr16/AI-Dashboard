@@ -118,9 +118,12 @@ export class AdapterRegistry {
    * Keeps one adapter instance alive with bounded exponential restart backoff.
    *
    * `open` must connect and subscribe the instance, then return a closer. A
-   * failed open is isolated: health is degraded, the caller gets a retryAt, and
-   * the loop restarts after the bounded delay. The returned promise settles when
-   * the signal aborts (the run is owned by the caller's connection lifecycle).
+   * failed open is isolated: health is degraded, the caller gets a retryAt, the
+   * instance is released (closer + disconnect) before the backoff delay so no
+   * watchers outlive the failure, and the loop restarts afterwards. A throwing
+   * `onReady` is reported as degraded but never restarts the adapter. The
+   * returned promise settles when the signal aborts (the run is owned by the
+   * caller's connection lifecycle).
    */
   async supervise(
     adapterId: string,
@@ -153,25 +156,11 @@ export class AdapterRegistry {
       }
 
       let close: (() => void | Promise<void>) | null = null;
-      try {
-        close = await open(adapter);
-        this.reportHealth(adapterId, { status: 'healthy', lastEventAt: null });
-        options.onReady?.(adapter);
-        backoff = initialDelay;
-        await untilAborted(options.signal);
-      } catch {
-        if (options.signal.aborted) break;
-        this.reportHealth(adapterId, {
-          status: 'degraded', lastEventAt: null, reason: 'Adapter start failed; restart scheduled',
-          retryAt: new Date(Date.now() + backoff).toISOString(),
-        });
-        try {
-          await delay(backoff, undefined, { signal: options.signal });
-        } catch {
-          break;
-        }
-        backoff = Math.min(ceiling, backoff * 2);
-      } finally {
+      let cleanedUp = false;
+      /** Releases the instance exactly once; safe to call from any exit path. */
+      const cleanup = async (): Promise<void> => {
+        if (cleanedUp) return;
+        cleanedUp = true;
         if (close) {
           try {
             await close();
@@ -185,6 +174,45 @@ export class AdapterRegistry {
           // Disconnect failures are surfaced as health, never thrown to the host.
           this.reportHealth(adapterId, { status: 'degraded', lastEventAt: null, reason: 'Adapter disconnect failed' });
         }
+      };
+
+      try {
+        close = await open(adapter);
+      } catch {
+        if (options.signal.aborted) {
+          await cleanup();
+          break;
+        }
+        this.reportHealth(adapterId, {
+          status: 'degraded', lastEventAt: null, reason: 'Adapter start failed; restart scheduled',
+          retryAt: new Date(Date.now() + backoff).toISOString(),
+        });
+        // The failed instance and its watchers must not stay alive across the
+        // backoff, so cleanup happens before the delay.
+        await cleanup();
+        try {
+          await delay(backoff, undefined, { signal: options.signal });
+        } catch {
+          break;
+        }
+        backoff = Math.min(ceiling, backoff * 2);
+        continue;
+      }
+
+      this.reportHealth(adapterId, { status: 'healthy', lastEventAt: null });
+      backoff = initialDelay;
+      try {
+        options.onReady?.(adapter);
+      } catch {
+        // A throwing ready hook is a reporting problem, not a connection
+        // failure: it must never trigger an adapter restart.
+        this.reportHealth(adapterId, { status: 'degraded', lastEventAt: null, reason: 'Adapter ready hook failed' });
+      }
+
+      try {
+        await untilAborted(options.signal);
+      } finally {
+        await cleanup();
       }
     }
   }

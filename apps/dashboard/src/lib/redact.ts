@@ -15,11 +15,11 @@ const REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
     /((?:"|')(?:token|access_token|api[_-]?key|apikey|key|secret|password|auth|authorization)(?:"|')\s*:\s*)'[^']*'/gi,
     "$1'***'",
   ],
+  [/\b(bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***'],
   [
     /\b((?:x-)?(?:api[_-]?key|access[_-]?token|token|secret|password|authorization)\s*[:=]\s*)[^\s,;"'}]+/gi,
     '$1***',
   ],
-  [/\b(bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***'],
   [/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***'],
 ];
 
