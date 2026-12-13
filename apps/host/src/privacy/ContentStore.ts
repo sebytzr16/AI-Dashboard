@@ -20,9 +20,15 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: '[redacted access key]' },
   { pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replacement: '[redacted token]' },
   { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, replacement: 'Bearer [redacted]' },
-  // The complete header value, bounded to its own line: a multi-part Basic/Digest
-  // credential is fully removed, and an empty header never consumes the next line.
-  { pattern: /\bAuthorization[ \t]*:[ \t]*[^\r\n]+/gi, replacement: 'Authorization: [redacted]' },
+  // A full header line: `Authorization` at the start of a line removes the whole value,
+  // so a multi-part Basic/Digest credential is redacted while the next line is kept.
+  { pattern: /^([ \t]*Authorization[ \t]*:[ \t]*)[^\r\n]+/gim, replacement: '$1[redacted]' },
+  // An inline mention in prose redacts only the credential (with an optional known
+  // scheme) so ordinary text after it is preserved.
+  {
+    pattern: /\bAuthorization[ \t]*:[ \t]*(?:(?:Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey)\s+)?[^\s,;]+/gi,
+    replacement: 'Authorization: [redacted]',
+  },
 ];
 
 /** Removes likely credentials before content enters the bounded RAM buffer. */

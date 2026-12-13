@@ -51,6 +51,11 @@ const DEFAULT_MAX_WORKTREES = 16;
 const MAX_BUFFER = 1_048_576;
 /** Global Git options that keep a repository from running hooks, helpers or an external diff. */
 const GIT_HARDENING = ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'credential.helper='] as const;
+/**
+ * Empty config source: a cloned `.gitattributes` must not invoke a filter or helper that the
+ * user configured globally. The repository's own local config is the only one still trusted.
+ */
+const ISOLATED_GIT_CONFIG = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 function runGit(args: readonly string[], timeoutMs: number): Promise<string> {
   return new Promise((resolveOutput, reject) => {
@@ -63,7 +68,12 @@ function runGit(args: readonly string[], timeoutMs: number): Promise<string> {
         maxBuffer: MAX_BUFFER,
         windowsHide: true,
         shell: false,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        env: {
+          ...process.env,
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: ISOLATED_GIT_CONFIG,
+        },
       },
       (error, stdout) => {
         if (error) reject(error);
@@ -240,10 +250,14 @@ export class GitWatcher {
     ));
 
     this.counters.diffRuns += 1;
-    addNumstat(status, await runGit(['-C', directory, ...GIT_HARDENING, 'diff', '--numstat'], this.options.timeoutMs));
+    addNumstat(status, await runGit(
+      ['-C', directory, ...GIT_HARDENING, 'diff', '--numstat', '--no-ext-diff', '--no-textconv'],
+      this.options.timeoutMs,
+    ));
     this.counters.diffRuns += 1;
     addNumstat(status, await runGit(
-      ['-C', directory, ...GIT_HARDENING, 'diff', '--numstat', '--cached'], this.options.timeoutMs,
+      ['-C', directory, ...GIT_HARDENING, 'diff', '--numstat', '--cached', '--no-ext-diff', '--no-textconv'],
+      this.options.timeoutMs,
     ));
 
     const digest = fingerprint(status);

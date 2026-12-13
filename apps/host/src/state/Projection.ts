@@ -311,6 +311,11 @@ export class Projection {
   private readonly notes: Note[] = [];
   /** Integration label observed for each projected agent or runtime session id. */
   private readonly agentIntegrations = new Map<Id, Id>();
+  /**
+   * Integrations that reported each runtime session. Retained after the owning agent is
+   * evicted so captured content does not lose its disabled-integration provenance.
+   */
+  private readonly runtimeIntegrations = new Map<Id, Set<Id>>();
   /** Connection metadata observed on events, bounded to MAX_CONNECTIONS. */
   private readonly connections = new Map<Id, TrackedConnection>();
   private throughHostSequence = 0;
@@ -437,6 +442,7 @@ export class Projection {
     this.alerts.clear();
     this.notes.length = 0;
     this.agentIntegrations.clear();
+    this.runtimeIntegrations.clear();
     this.connections.clear();
     this.workSessionId = workSessionId;
     this.agentsDropped = 0;
@@ -518,7 +524,26 @@ export class Projection {
       if (!agent.runtimeSessionIds.includes(runtimeSessionId)) continue;
       if (!this.isAgentVisible(agent.id)) return false;
     }
+    // Evicted agents no longer appear above, but their captured content stays in the
+    // RAM store; retained provenance keeps a disabled owner hidden.
+    const seen = this.runtimeIntegrations.get(runtimeSessionId);
+    if (seen) {
+      for (const integrationId of seen) {
+        if (!this.isIntegrationEnabled(integrationId)) return false;
+      }
+    }
     return true;
+  }
+
+  private rememberRuntimeIntegration(runtimeSessionId: Id, integrationId: Id): void {
+    const seen = this.runtimeIntegrations.get(runtimeSessionId);
+    if (seen) seen.add(integrationId);
+    else this.runtimeIntegrations.set(runtimeSessionId, new Set([integrationId]));
+    while (this.runtimeIntegrations.size > MAX_AGENTS * 2) {
+      const oldest = this.runtimeIntegrations.keys().next().value;
+      if (oldest === undefined) break;
+      this.runtimeIntegrations.delete(oldest);
+    }
   }
 
   private rememberIntegration(id: Id, integrationId: Id): void {
@@ -687,6 +712,9 @@ export class Projection {
     const id = event.agentId;
     if (!id) return false;
     this.rememberIntegration(id, event.source.integrationId);
+    if (event.runtimeSessionId) {
+      this.rememberRuntimeIntegration(event.runtimeSessionId, event.source.integrationId);
+    }
     const previous = this.agents.get(id);
     if (!previous && this.agents.size >= MAX_AGENTS && !this.evictTerminalAgent(event.parentAgentId)) {
       this.agentsDropped++;
@@ -1313,7 +1341,7 @@ export class Projection {
     return samples;
   }
 
-  private aggregateSample(metric: string, label: string, totals: Tokens, source: EventSource | null,
+  private aggregateSample(baseMetric: string, label: string, totals: Tokens, source: EventSource | null,
     nowMs: number): MetricSample {
     const value = totals.input === null && totals.output === null ? null : (totals.input ?? 0) + (totals.output ?? 0);
     const resolvedSource = source ?? {
@@ -1322,9 +1350,11 @@ export class Projection {
     const asOf = totals.asOf ?? new Date(nowMs).toISOString();
     return {
       workSessionId: this.workSessionId ?? '',
-      metric,
+      // The group label is a structured suffix so each provider/model keeps its own
+      // dashboard series key; equal timestamps then cannot overwrite another group.
+      metric: `${baseMetric}:${label}`,
       // The scope stays the WorkSession so session-scoped metric queries include this
-      // aggregate; the provider/model label is represented in the measurement note.
+      // aggregate; the provider/model label is carried by the metric key above.
       scope: { kind: 'workSession', id: this.workSessionId ?? '' },
       source: resolvedSource,
       measurement: measuredNumber(value, totals.quality, totals.asOf, `aggregate for ${label}`, nowMs, this.stalenessMs),
@@ -1332,7 +1362,7 @@ export class Projection {
       periodStart: asOf,
       periodEnd: asOf,
       mode: 'cumulative',
-      assumptions: `leaf-reported usage grouped by ${metric.endsWith('byProvider') ? 'provider' : 'model'}`,
+      assumptions: `leaf-reported usage grouped by ${baseMetric.endsWith('byProvider') ? 'provider' : 'model'}`,
     };
   }
 

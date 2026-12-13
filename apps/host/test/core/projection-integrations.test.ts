@@ -161,6 +161,40 @@ describe('snapshot integrations and connections', () => {
     expect(projection.snapshot(ACTIVE_SESSION, []).connections).toEqual([]);
   });
 
+  it('retains disabled runtime provenance after its agent is evicted', () => {
+    resetIds();
+    const projection = new Projection(120_000, (integrationId) => integrationId !== 'disabled-tool');
+    projection.reset(WS);
+    const observedTimestamp = '2026-11-28T10:00:00.000Z';
+    projection.apply(normalizedEvent('agent.started', {
+      status: 'active', statusProvenance: statusProvenance(),
+    }, {
+      agentId: 'agent:hidden', runtimeSessionId: 'runtime-hidden', connectionId: 'conn:hidden',
+      integrationId: 'disabled-tool', hostSequence: 1, observedTimestamp,
+    }));
+    projection.apply(normalizedEvent('agent.stopped', {
+      status: 'completed', statusProvenance: statusProvenance(),
+    }, {
+      agentId: 'agent:hidden', runtimeSessionId: 'runtime-hidden', connectionId: 'conn:hidden',
+      integrationId: 'disabled-tool', hostSequence: 2, observedTimestamp,
+    }));
+    expect(projection.acceptsRuntimeSession('runtime-hidden')).toBe(false);
+
+    // Fill the agent cap so the terminal disabled agent is evicted; its runtime bucket
+    // must stay hidden even though no live agent claims it anymore.
+    for (let index = 0; index < 300; index += 1) {
+      projection.apply(normalizedEvent('agent.started', {
+        status: 'active', statusProvenance: statusProvenance(),
+      }, {
+        agentId: `agent:filler-${index}`, connectionId: `conn:${index}`,
+        integrationId: 'enabled-tool', hostSequence: 3 + index, observedTimestamp,
+      }));
+    }
+
+    expect(projection.snapshot(ACTIVE_SESSION, []).agents.some((agent) => agent.id === 'agent:hidden')).toBe(false);
+    expect(projection.acceptsRuntimeSession('runtime-hidden')).toBe(false);
+  });
+
   it('omits connections whose integration id resolves to no catalog tool', () => {
     resetIds();
     const projection = new Projection();

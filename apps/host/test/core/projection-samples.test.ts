@@ -49,23 +49,30 @@ describe('snapshot sample headroom', () => {
 });
 
 describe('provider and model aggregates', () => {
-  it('keeps the WorkSession id in scope and names the group in the measurement', () => {
+  it('keeps the WorkSession scope and gives each group a distinct metric key', () => {
     resetIds();
     const projection = new Projection();
     projection.reset(WS);
     projection.apply(normalizedEvent('metric.usage', usagePayload('cumulative', {
       inputTokens: 100, outputTokens: 40, provider: 'anthropic', model: 'claude-3',
     }), { agentId: 'agent-1', hostSequence: 1 }));
+    projection.apply(normalizedEvent('metric.usage', usagePayload('cumulative', {
+      inputTokens: 80, outputTokens: 20, provider: 'openai', model: 'gpt',
+    }), { agentId: 'agent-2', hostSequence: 2 }));
 
     const samples = projection.snapshot(null, []).samples;
-    const byProvider = samples.filter((sample) => sample.metric === 'tokens.total.byProvider');
-    expect(byProvider).toHaveLength(1);
-    expect(byProvider[0]?.scope).toEqual({ kind: 'workSession', id: WS });
-    expect(byProvider[0]?.measurement.note).toContain('anthropic');
+    const byProvider = samples.filter((sample) => sample.metric.startsWith('tokens.total.byProvider:'));
+    expect(byProvider.map((sample) => sample.metric).sort()).toEqual([
+      'tokens.total.byProvider:anthropic', 'tokens.total.byProvider:openai',
+    ]);
+    for (const sample of byProvider) expect(sample.scope).toEqual({ kind: 'workSession', id: WS });
+    // Two groups share a timestamp; distinct metric keys keep their points apart.
+    expect(new Set(byProvider.map((sample) => sample.periodEnd)).size).toBe(1);
 
-    const byModel = samples.filter((sample) => sample.metric === 'tokens.total.byModel');
-    expect(byModel).toHaveLength(1);
-    expect(byModel[0]?.scope).toEqual({ kind: 'workSession', id: WS });
-    expect(byModel[0]?.measurement.note).toContain('claude-3');
+    const byModel = samples.filter((sample) => sample.metric.startsWith('tokens.total.byModel:'));
+    expect(byModel.map((sample) => sample.metric).sort()).toEqual([
+      'tokens.total.byModel:claude-3', 'tokens.total.byModel:gpt',
+    ]);
+    for (const sample of byModel) expect(sample.scope).toEqual({ kind: 'workSession', id: WS });
   });
 });

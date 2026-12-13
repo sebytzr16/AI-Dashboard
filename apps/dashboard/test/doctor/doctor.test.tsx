@@ -207,6 +207,13 @@ describe('Doctor screen', () => {
     expect(text).toContain('[redacted path]');
   });
 
+  it('redacts a quoted Windows path whose filename contains an apostrophe', () => {
+    const text = redactReportText('Error opening "C:\\Users\\alice\\O\'Brien\\secret-project\\session.jsonl"');
+    expect(text).not.toContain("O'Brien");
+    expect(text).not.toContain('session.jsonl');
+    expect(text).toContain('[redacted path]');
+  });
+
   it('redacts secrets that reach an allowed report field instead of only omitting reasons', () => {
     const report = buildDoctorReport({
       health: { status: 'ok', version: 'sk-live-ABCDEFGH12345678', schemaVersion: 1 },

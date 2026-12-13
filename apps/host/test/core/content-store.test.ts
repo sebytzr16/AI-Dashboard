@@ -38,6 +38,16 @@ describe('ContentStore', () => {
     expect(result.text).toContain('not a header value');
   });
 
+  it('redacts an inline Authorization credential without consuming following prose', () => {
+    const scheme = redactText('Send Authorization: Basic c2VjcmV0 then retry the call.');
+    expect(scheme.redacted).toBe(true);
+    expect(scheme.text).not.toContain('c2VjcmV0');
+    expect(scheme.text).toContain('then retry the call.');
+
+    const bare = redactText('The Authorization: abc123 header is required.');
+    expect(bare.text).toBe('The Authorization: [redacted] header is required.');
+  });
+
   it('keeps entries and bytes bounded by evicting the oldest messages', () => {
     const store = new ContentStore(400, 3, 120, () => true);
     for (let index = 1; index <= 5; index++) {

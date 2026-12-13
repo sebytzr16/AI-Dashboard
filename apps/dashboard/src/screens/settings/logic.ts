@@ -12,21 +12,8 @@ import { useDashboard } from '../../store';
 /** Only the browser-side setup flag is stored locally; nothing else is persisted by this screen. */
 export const SETUP_DONE_KEY = 'aidash.setupDone';
 
-/**
- * Plain-HTTP notice shown without live settings: it must not promise
- * metadata-only traffic, because content capture may be enabled.
- */
+/** Plain-HTTP notice: it makes no promise about captured content, which never crosses the LAN. */
 export const CONNECTION_NOTICE = 'Local network only · No internet required · Traffic is not encrypted on plain HTTP';
-
-/** Metadata-only wording is truthful only while no content capture is enabled. */
-export function connectionNotice(settings?: Pick<DashboardSettings, 'captureContent'> | null): string {
-  // Without live settings the capture state is unknown, so the generic warning is
-  // the only honest wording; metadata-only would be an unverified promise.
-  if (!settings) return CONNECTION_NOTICE;
-  return settings.captureContent === true
-    ? 'Local network only · No internet required · Traffic is not encrypted on plain HTTP (captured content may be included)'
-    : 'Local network only · No internet required · Traffic is not encrypted on plain HTTP (metadata only)';
-}
 
 /** Keep the visible listener state aligned with the host's 10 s address watcher. */
 export const LAN_STATUS_REFRESH_MS = 10_000;

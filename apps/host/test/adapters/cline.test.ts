@@ -81,6 +81,30 @@ describe('ClineAdapter', () => {
     await expect(adapter.detect(new AbortController().signal)).resolves.toMatchObject({ detected: true, permissionRequired: false });
   });
 
+  it('reports distinct degraded reasons and repeats a condition only after recovery', async () => {
+    const home = await makeHome('cline-health-episodes');
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createClineAdapter(optionsFor(home));
+    await adapter.connect(options);
+    const internal = adapter as unknown as {
+      pushHealth(events: AdapterEvent[], status: 'degraded', reason: string): void;
+      setHealth(next: { status: 'healthy'; lastEventAt: null }): void;
+    };
+
+    const events: AdapterEvent[] = [];
+    internal.pushHealth(events, 'degraded', 'first read failure');
+    internal.pushHealth(events, 'degraded', 'first read failure');
+    internal.pushHealth(events, 'degraded', 'second read failure');
+    expect(events.map((event) => (event.payload as { reason?: string }).reason))
+      .toEqual(['first read failure', 'second read failure']);
+
+    // The same condition after a recovery is a new episode and must be reported again.
+    internal.setHealth({ status: 'healthy', lastEventAt: null });
+    const afterRecovery: AdapterEvent[] = [];
+    internal.pushHealth(afterRecovery, 'degraded', 'first read failure');
+    expect(afterRecovery).toHaveLength(1);
+  });
+
   it('backfills delta usage, the model id and the task session without prompt content', async () => {
     const home = await makeHome('cline-usage');
     await installTask(home);

@@ -1,23 +1,21 @@
 import type { ApiError, PairCompleteRequest, PairCompleteResponse, RotateDeviceResponse } from '@aidash/contracts';
 
-/** Paired-device credential written by the pairing flow. Never log or render it. */
+/** Legacy token key, still read when no atomic credential record exists. Never log it. */
 export const TOKEN_STORAGE_KEY = 'aidash.token';
-/** Device id issued at pairing; needed to rotate this device's own credential. */
+/** Legacy device-id key, kept so credentials saved before the atomic record still rotate. */
 export const DEVICE_ID_STORAGE_KEY = 'aidash.deviceId';
-/** Epoch-ms issue time of the stored credential, so the dashboard can rotate itself. */
+/** Legacy issue-time key, kept for the same pre-atomic-record credentials. */
 export const TOKEN_ISSUED_AT_STORAGE_KEY = 'aidash.tokenIssuedAt';
 /** Device credentials are rotated on this cadence. */
 export const TOKEN_ROTATION_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
-/** A rotation POST may not hang the dashboard's rotation check forever. */
-export const TOKEN_ROTATION_TIMEOUT_MS = 10_000;
 
-export function readDeviceToken(): string | null {
-  try {
-    const token = window.localStorage.getItem(TOKEN_STORAGE_KEY);
-    return token && token.length > 0 ? token : null;
-  } catch {
-    return null;
-  }
+/** Atomic credential record written by pairing and rotation. */
+export const CREDENTIAL_STORAGE_KEY = 'aidash.deviceCredential';
+
+interface StoredCredential {
+  deviceId: string;
+  token: string;
+  issuedAt: number;
 }
 
 function readStorageItem(key: string): string | null {
@@ -28,14 +26,45 @@ function readStorageItem(key: string): string | null {
   }
 }
 
+/**
+ * Reads the atomic credential record. Credentials saved before this record existed
+ * live in separate keys, so each reader falls back to its legacy key.
+ */
+function readCredentialRecord(): StoredCredential | null {
+  const raw = readStorageItem(CREDENTIAL_STORAGE_KEY);
+  if (raw === null) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<StoredCredential> | null;
+    if (typeof value?.deviceId === 'string' && value.deviceId.length > 0 &&
+        typeof value.token === 'string' && value.token.length > 0 &&
+        typeof value.issuedAt === 'number' && Number.isFinite(value.issuedAt)) {
+      return { deviceId: value.deviceId, token: value.token, issuedAt: value.issuedAt };
+    }
+  } catch {
+    // A corrupt record is ignored; the legacy keys below remain readable.
+  }
+  return null;
+}
+
+export function readDeviceToken(): string | null {
+  const record = readCredentialRecord();
+  if (record) return record.token;
+  const token = readStorageItem(TOKEN_STORAGE_KEY);
+  return token !== null && token.length > 0 ? token : null;
+}
+
 /** The device id this dashboard was paired as; null when unpaired or paired before tracking. */
 export function readDeviceId(): string | null {
+  const record = readCredentialRecord();
+  if (record) return record.deviceId;
   const value = readStorageItem(DEVICE_ID_STORAGE_KEY);
   return value !== null && value.length > 0 ? value : null;
 }
 
 /** Issue time of the stored credential, or null when it predates this tracking. */
 export function readTokenIssuedAt(): number | null {
+  const record = readCredentialRecord();
+  if (record) return record.issuedAt;
   const value = readStorageItem(TOKEN_ISSUED_AT_STORAGE_KEY);
   if (value === null) return null;
   const parsed = Number(value);
@@ -44,14 +73,13 @@ export function readTokenIssuedAt(): number | null {
 
 /**
  * Persist the one-time credential together with the metadata a later rotation needs.
- * The token is written last: a partial save leaves this dashboard unpaired (which
- * rotation reports correctly) rather than holding a token it cannot identify.
+ * Device id, token and issue time are stored as one atomic record, so a failed save
+ * can never leave an old token paired with new device metadata.
  */
 export function saveDeviceCredential(deviceId: string, token: string, issuedAt = Date.now()): void {
+  const record: StoredCredential = { deviceId, token, issuedAt };
   try {
-    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
-    window.localStorage.setItem(TOKEN_ISSUED_AT_STORAGE_KEY, String(issuedAt));
-    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    window.localStorage.setItem(CREDENTIAL_STORAGE_KEY, JSON.stringify(record));
   } catch {
     throw new Error('This browser could not save the device credential. Allow site storage and try again.');
   }
@@ -149,8 +177,8 @@ export async function getJson<T>(path: string, options: ApiOptions = {}): Promis
   return (await response.json()) as T;
 }
 
-export async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await apiFetch(path, { method: 'POST', body, ...(signal ? { signal } : {}) });
+export async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const response = await apiFetch(path, { method: 'POST', body });
   if (!response.ok) throw new ApiRequestError(response.status, await readError(response));
   return (await response.json()) as T;
 }
@@ -179,7 +207,6 @@ export function rotateOwnTokenIfDue(now = Date.now()): Promise<OwnRotationOutcom
     try {
       const rotated = await postJson<RotateDeviceResponse>(
         `/api/v1/pair/devices/${encodeURIComponent(deviceId)}/rotate`, {},
-        AbortSignal.timeout(TOKEN_ROTATION_TIMEOUT_MS),
       );
       saveDeviceCredential(rotated.deviceId, rotated.deviceToken);
       return 'rotated';

@@ -14,7 +14,6 @@ import { registerConversationRoutes } from '../../src/app/routes/conversation.js
 import { registerConversationRoutes as registerRuntimeConversationRoutes } from '../../src/app/routes/conversations.js';
 import { ContentStore } from '../../src/privacy/ContentStore.js';
 import { WorkSessionManager } from '../../src/privacy/WorkSessionManager.js';
-import { startScenario } from '../mock/helpers.js';
 
 /**
  * Behavioral half of the V2 docs checks: the release docs claim that captured
@@ -174,25 +173,19 @@ describe('the live stream sends only reviewed frame kinds', () => {
     expect(loopbackConversation.statusCode).toBe(200);
     expect(loopbackConversation.json()).toMatchObject({ captureEnabled: true });
 
-    // The demo never populates the host ContentStore, so prove a captured message and its
-    // prompt event really exist by driving the same demo source directly with capture on.
-    // This makes the no-text scan below non-vacuous even though the bus drops the sensitive
-    // prompt/response events before they can reach the stream.
-    const source = await startScenario('founder', { captureContent: true });
-    try {
-      source.clock.advance(20_000);
-      const promptEvent = source.events.find((event) => event.type === 'prompt.created');
-      expect(promptEvent, 'the demo source emitted a prompt event').toBeDefined();
-      expect(promptEvent?.containsSensitiveContent).toBe(true);
-      const runtimeId = source.events.find((event) => event.type === 'agent.started')?.runtimeSessionId;
-      expect(runtimeId).toBeTruthy();
-      const page = await source.source.getMessageHistory(runtimeId!, null, 10);
-      const captured = page.messages.find((entry) =>
-        CAPTURED_MESSAGE_MARKERS.some((marker) => (entry.text ?? '').startsWith(marker)));
-      expect(captured, 'the demo source recorded a captured message').toBeDefined();
-    } finally {
-      await source.stop();
+    // Prove the live host itself ingested captured prompt/response content: with capture
+    // on, the demo marks those events sensitive and the bus rejects them, so the increasing
+    // rejection count is the synchronization event that the capture reached this host.
+    const captureDeadline = Date.now() + 8_000;
+    let sensitiveIngested = 0;
+    while (Date.now() < captureDeadline) {
+      const diagnostics = await app.inject('/api/v1/diagnostics');
+      expect(diagnostics.statusCode).toBe(200);
+      sensitiveIngested = (diagnostics.json() as { ingestion?: { sensitive?: number } }).ingestion?.sensitive ?? 0;
+      if (sensitiveIngested > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    expect(sensitiveIngested, 'the live host ingested a captured prompt event').toBeGreaterThan(0);
 
     const socket = new WebSocket(
       `${base.replace('http:', 'ws:')}/api/v1/stream`, ['aidash.v1'], { origin: base },

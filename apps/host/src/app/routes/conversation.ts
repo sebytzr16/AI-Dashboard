@@ -39,6 +39,8 @@ export interface ConversationRouteDeps {
   snapshot: () => DashboardSnapshot;
   /** False when the agent belongs to a locally disabled integration. */
   acceptsAgent?: (agentId: Id) => boolean;
+  /** False when the runtime bucket is shared with a locally disabled integration. */
+  acceptsRuntimeSession?: (runtimeSessionId: Id) => boolean;
 }
 
 /** Returns null for out-of-range input so the route can answer 400 instead of guessing. */
@@ -170,10 +172,16 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
         return { agentId: agent.id, captureEnabled: false, entries: [] };
       }
 
+      // The agent route reads whole runtime buckets, so a bucket shared with a disabled
+      // integration must be hidden exactly as the runtime conversation route hides it.
+      const acceptsRuntimeSession = deps.acceptsRuntimeSession;
+      const runtimeSessionIds = acceptsRuntimeSession
+        ? agent.runtimeSessionIds.filter((runtimeSessionId) => acceptsRuntimeSession(runtimeSessionId))
+        : agent.runtimeSessionIds;
       return {
         agentId: agent.id,
         captureEnabled: true,
-        entries: readEntries(deps.content, workSession.id, agent.runtimeSessionIds, limit),
+        entries: readEntries(deps.content, workSession.id, runtimeSessionIds, limit),
       };
     },
   );

@@ -259,20 +259,15 @@ export async function submitPairing(
     }
     return result;
   }
-  // A USB credential is only promoted to the active slot after the host confirms it.
-  // Until then it stays in memory, so a failed or rejected confirmation leaves the
-  // previous credential intact instead of stranding an unusable token.
+  // A USB credential is only promoted to the active slot after the host confirms it,
+  // and the confirmation helper owns that promotion. Until then it stays staged, so a
+  // failed or rejected confirmation leaves the previous credential intact. Writing the
+  // credential again here could report failure after a successful pairing.
   try {
     await confirmUsbPairing(result.deviceId, result.deviceToken, result.discovery);
   } catch {
     if (hasPendingTabletHandoff()) window.location.replace('/');
     throw new Error(PAIR_NETWORK_MESSAGE);
-  }
-  try {
-    saveDeviceToken(result);
-  } catch {
-    if (hasPendingTabletHandoff()) window.location.replace('/');
-    throw new PairingRestartError(TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE);
   }
   return result;
 }

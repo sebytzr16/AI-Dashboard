@@ -20,6 +20,9 @@ import {
   watchPairingLinks,
 } from '../../src/screens/pair/logic';
 import { isPairingPath, shouldStartStream } from '../../src/app/router';
+import {
+  CREDENTIAL_STORAGE_KEY, readDeviceId, readDeviceToken, readTokenIssuedAt,
+} from '../../src/net/api';
 import { shouldOpenLiveStream, shouldOpenStreamForCurrentPage } from '../../src/net/stream';
 
 function memoryStorage(): Storage {
@@ -132,8 +135,8 @@ describe('pairing submission', () => {
     expect(String(call?.[0])).not.toContain('fragment-secret');
   });
 
-  it('stores the device token only under aidash.token with rotation metadata', async () => {
-    const storage = stubBrowser();
+  it('stores the device token atomically with rotation metadata', async () => {
+    stubBrowser();
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(
       { deviceId: 'dev-1', deviceToken: 'token-value' },
       200,
@@ -141,16 +144,11 @@ describe('pairing submission', () => {
 
     await submitPairing({ secret: 'fragment-secret', confirmationCode: '654321', deviceName: 'Tablet' });
 
-    // The credential itself appears under exactly one key; the id and issue time let
-    // the tablet rotate that credential later without recovering the token from disk.
-    const values = Array.from({ length: storage.length }, (_, index) => {
-      const key = storage.key(index);
-      return key === null ? null : storage.getItem(key);
-    });
-    expect(values.filter((value) => value === 'token-value')).toHaveLength(1);
-    expect(storage.getItem('aidash.token')).toBe('token-value');
-    expect(storage.getItem('aidash.deviceId')).toBe('dev-1');
-    expect(Number(storage.getItem('aidash.tokenIssuedAt'))).not.toBeNaN();
+    // Device id, token and issue time live in one record, so a partial save cannot
+    // pair an old token with new metadata; the metadata lets the tablet rotate later.
+    expect(readDeviceToken()).toBe('token-value');
+    expect(readDeviceId()).toBe('dev-1');
+    expect(readTokenIssuedAt()).not.toBeNull();
   });
 
   it('keeps the redeemed token when the invitation is replaced after the request was sent', async () => {
@@ -167,7 +165,7 @@ describe('pairing submission', () => {
     }, 0, replaced.signal, onRequestSent);
     expect(onRequestSent).toHaveBeenCalledTimes(1);
     expect(result.deviceToken).toBe('previous-token');
-    expect(storage.getItem('aidash.token')).toBe('previous-token');
+    expect(readDeviceToken()).toBe('previous-token');
   });
 
   it('does not redeem the invitation when the form was cancelled before sending', async () => {
@@ -299,7 +297,7 @@ describe('pairing terminal failures', () => {
     const storage = memoryStorage();
     const write = storage.setItem.bind(storage);
     storage.setItem = (key: string, value: string) => {
-      if (key === 'aidash.token') throw new Error('quota exceeded');
+      if (key === CREDENTIAL_STORAGE_KEY) throw new Error('quota exceeded');
       write(key, value);
     };
     vi.stubGlobal('window', { localStorage: storage });

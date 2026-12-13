@@ -202,6 +202,8 @@ export class ClineAdapter implements Adapter {
   private readonly seenContent = new BoundedIdSet(5000);
   private connection: ConnectionOptions | null = null;
   private health: AdapterHealthPayload = { status: 'disconnected', lastEventAt: null };
+  /** Advances on each recovery so a condition seen again after it is reported again. */
+  private healthEpisode = 0;
   private readonly deniedRoots = new Set<ClineRoot>();
   private readonly reportedDenials = new Set<ClineRoot>();
   /** Counts denial episodes so each one is reported once, without spamming repeats. */
@@ -247,6 +249,12 @@ export class ClineAdapter implements Adapter {
     return this.roots.some((root) => this.labels.get(root.label)?.enabled);
   }
 
+  /** Records the current health, starting a new episode whenever the adapter recovers. */
+  private setHealth(next: AdapterHealthPayload): void {
+    if (next.status === 'healthy' && this.health.status !== 'healthy') this.healthEpisode += 1;
+    this.health = next;
+  }
+
   private isOverlappingDisabledRoot(root: ClineRoot): boolean {
     return this.overlaps.get(root)?.some((label) => !this.labels.get(label)?.enabled) ?? false;
   }
@@ -280,7 +288,7 @@ export class ClineAdapter implements Adapter {
     for (const root of this.reportedDenials) {
       if (rootChanged(root) || !this.rootDenied(root)) this.reportedDenials.delete(root);
     }
-    if (this.connection) this.health = { ...this.discoveryHealth(), lastEventAt: null };
+    if (this.connection) this.setHealth({ ...this.discoveryHealth(), lastEventAt: null });
   }
 
   private rootScope(root: ClineRoot, connection?: ConnectionOptions, signal = connection?.signal): () => boolean {
@@ -329,12 +337,12 @@ export class ClineAdapter implements Adapter {
     this.syncEnablement();
     this.connection = options;
     this.boundaryMs = Date.parse(options.boundary.startedAt);
-    this.health = { status: 'connecting', lastEventAt: null };
+    this.setHealth({ status: 'connecting', lastEventAt: null });
     this.lastDiscoveryAt = Date.now();
     await this.refreshTasks(options);
     if (this.connection !== options || options.signal.aborted) return;
     this.syncEnablement();
-    this.health = this.discoveryHealth();
+    this.setHealth(this.discoveryHealth());
   }
 
   async disconnect(): Promise<void> {
@@ -357,6 +365,7 @@ export class ClineAdapter implements Adapter {
     this.deniedRoots.clear();
     this.reportedDenials.clear();
     this.rootDenials = 0;
+    this.healthEpisode = 0;
     this.boundaryMs = Number.NaN;
     this.outOfBoundaryMessages = 0;
     this.invalidFiles = 0;
@@ -364,7 +373,7 @@ export class ClineAdapter implements Adapter {
     this.readFailures = 0;
     this.costedRequests = 0;
     this.reportedCostUsd = 0;
-    this.health = { status: 'disconnected', lastEventAt: null };
+    this.setHealth({ status: 'disconnected', lastEventAt: null });
   }
 
   async listSessions(): Promise<readonly RuntimeSession[]> {
@@ -525,7 +534,7 @@ export class ClineAdapter implements Adapter {
 
     const valid = queued.filter(({ current }) => current());
     if (!this.roots.some((root) => this.rootDenied(root)) && valid.some(({ event }) => event.type !== 'adapter.health')) {
-      this.health = { status: 'healthy', lastEventAt: valid.at(-1)?.event.sourceTimestamp ?? new Date().toISOString() };
+      this.setHealth({ status: 'healthy', lastEventAt: valid.at(-1)?.event.sourceTimestamp ?? new Date().toISOString() });
     }
     return valid;
   }
@@ -578,7 +587,7 @@ export class ClineAdapter implements Adapter {
       if (next.get(dir) !== root) this.dropTask(dir);
     }
     for (const [dir, root] of next) this.taskRoots.set(dir, root);
-    if (hadTasks !== (this.taskRoots.size > 0)) this.health = this.discoveryHealth();
+    if (hadTasks !== (this.taskRoots.size > 0)) this.setHealth(this.discoveryHealth());
   }
 
   private async discoverRoot(root: ClineRoot, limit: number, current: () => boolean): Promise<DiscoveryResult> {
@@ -1059,15 +1068,17 @@ export class ClineAdapter implements Adapter {
     const reason = error instanceof PathDeniedError
       ? 'A denied source path was skipped'
       : `A ${this.name} task file could not be read`;
-    this.health = { status: 'degraded', lastEventAt: this.health.lastEventAt, reason };
+    this.setHealth({ status: 'degraded', lastEventAt: this.health.lastEventAt, reason });
     if (events) this.pushHealth(events, 'degraded', reason);
   }
 
   private pushHealth(events: AdapterEvent[], status: AdapterHealthPayload['status'], reason: string): void {
     const connection = this.connection;
     if (!connection) return;
+    // The identity is the condition and its episode, so identical repeats collapse while a
+    // distinct reason, or the same one after a recovery, is still reported.
     this.push(events, 'adapter.health', { status, lastEventAt: this.health.lastEventAt, reason }, {
-      eventId: `health:${this.id}:${connection.connectionId}:${status}`,
+      eventId: `health:${this.id}:${connection.connectionId}:${status}:${reason}:${this.healthEpisode}`,
       severity: status === 'failed' ? 'critical' : 'warning',
     }, this.eventContext(null));
   }

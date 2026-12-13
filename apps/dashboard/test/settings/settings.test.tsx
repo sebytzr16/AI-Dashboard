@@ -12,7 +12,7 @@ import type { AttentionPermission } from '../../src/lib/attention';
 import {
   CONNECTION_NOTICE, IDLE_REVOKE_FLOW, TOKEN_ROTATION_INTERVAL_MS, applyAttentionRequest,
   applySavedSettingsToStore, applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary,
-  confirmRevoke, connectionNotice, devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions,
+  confirmRevoke, devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions,
   mergeNetworkSnapshot, needsLanTroubleshooting, nextWizardStep, previousWizardStep, reduceRevokeFlow,
   requestRevoke, requiresCaptureConfirmation, shouldAutoOpenSetup, thresholdPatch, tokenRotationDue, wizardProgress,
   workSessionStatusLabel,
@@ -26,18 +26,17 @@ import {
 const noop = (): void => undefined;
 
 describe('connection notice', () => {
-  it('never promises metadata-only traffic when the capture state is unknown', () => {
-    expect(connectionNotice(null)).toBe(CONNECTION_NOTICE);
+  it('warns about plain HTTP without promising anything about captured content', () => {
     expect(CONNECTION_NOTICE).not.toContain('metadata only');
-    expect(connectionNotice({ captureContent: false })).toContain('(metadata only)');
-    expect(connectionNotice({ captureContent: true })).toContain('captured content may be included');
+    expect(CONNECTION_NOTICE).not.toContain('captured content');
   });
 
-  it('renders the live capture notice in WifiCard', () => {
+  it('renders the generic plain-HTTP notice in WifiCard', () => {
     const html = renderToStaticMarkup(
       <WifiCard settings={{ ...settingsFixture, captureContent: true }} hostname="127.0.0.1" onSaved={noop} />,
     );
-    expect(html).toContain('captured content may be included');
+    expect(html).toContain(CONNECTION_NOTICE);
+    expect(html).not.toContain('captured content may be included');
   });
 });
 

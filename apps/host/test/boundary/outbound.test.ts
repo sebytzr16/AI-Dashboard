@@ -1,10 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { execFile as execFileMock, spawn as spawnMock } from 'node:child_process';
+import { connect as netConnect } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import type { DashboardSnapshot, Project, ServerMessage } from '@aidash/contracts';
 import { GitWatcher } from '../../src/git/GitWatcher.js';
 
@@ -52,10 +55,11 @@ const boundary = vi.hoisted(() => {
     return typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : null;
   }
 
+  /** Node's net/tls sockets connect to `host`; `hostname` is never the destination. */
   function optionHost(options: Record<string, unknown>): string {
-    const raw = typeof options.hostname === 'string'
-      ? options.hostname
-      : typeof options.host === 'string' ? options.host : 'localhost';
+    const raw = typeof options.host === 'string'
+      ? options.host
+      : typeof options.hostname === 'string' ? options.hostname : 'localhost';
     return normalizeHost(raw);
   }
 
@@ -112,6 +116,36 @@ const boundary = vi.hoisted(() => {
     return null;
   }
 
+  /** tls.connect's positional options are merged with port/host; options.host wins. */
+  function parseTlsTarget(args: unknown[]): { host: string; port: number | null } | null {
+    const first = args[0];
+    if (typeof first === 'number' || (typeof first === 'string' && /^\d+$/.test(first))) {
+      const port = typeof first === 'number' ? first : Number(first);
+      if (!Number.isInteger(port) || port < 0 || port > 65_535) return null;
+      const positionalHost = typeof args[1] === 'string' ? { host: args[1] } : {};
+      // tls.connect(port, host, options) lets the options object override the positional host.
+      const options = typeof args[1] === 'object' && args[1] !== null
+        ? args[1] as Record<string, unknown>
+        : typeof args[2] === 'object' && args[2] !== null ? args[2] as Record<string, unknown> : {};
+      const merged: Record<string, unknown> = { ...positionalHost, ...options };
+      return { host: optionHost(merged), port };
+    }
+    // A non-numeric string is a local path target.
+    if (typeof first === 'string') return { host: 'localhost', port: null };
+    if (first !== null && typeof first === 'object') {
+      const options = first as Record<string, unknown>;
+      const port = optionPort(options);
+      if (port !== null) return { host: optionHost(options), port };
+      if (typeof options.path === 'string' || typeof options.fd === 'number') {
+        return { host: 'localhost', port: null };
+      }
+      const host = typeof options.host === 'string'
+        ? options.host : typeof options.hostname === 'string' ? options.hostname : null;
+      return host === null ? null : { host: normalizeHost(host), port: null };
+    }
+    return null;
+  }
+
   function baseName(command: string): string {
     const parts = command.replaceAll('\\', '/').split('/');
     return (parts[parts.length - 1] ?? '').toLowerCase();
@@ -130,8 +164,8 @@ const boundary = vi.hoisted(() => {
     if (!sameArgs(rest.slice(0, GIT_SAFETY.length), GIT_SAFETY)) return false;
     const form = rest.slice(GIT_SAFETY.length);
     return sameArgs(form, ['status', '--porcelain=v2', '--branch']) ||
-      sameArgs(form, ['diff', '--numstat']) ||
-      sameArgs(form, ['diff', '--numstat', '--cached']) ||
+      sameArgs(form, ['diff', '--numstat', '--no-ext-diff', '--no-textconv']) ||
+      sameArgs(form, ['diff', '--numstat', '--cached', '--no-ext-diff', '--no-textconv']) ||
       sameArgs(form, ['worktree', 'list', '--porcelain']);
   }
 
@@ -159,7 +193,10 @@ const boundary = vi.hoisted(() => {
     return false;
   }
 
-  return { network, children, dgram, isLoopbackHost, recordNetwork, parseHttpTarget, parseNetTarget, isAllowedCommand, shellEnabled };
+  return {
+    network, children, dgram, isLoopbackHost, recordNetwork, parseHttpTarget, parseNetTarget, parseTlsTarget,
+    isAllowedCommand, shellEnabled,
+  };
 });
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -175,7 +212,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     const command = String(args[0] ?? '');
     const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
     boundary.children.push({ command, args: argv });
-    if (boundary.isAllowedCommand(command, argv)) {
+    if (!boundary.shellEnabled(args) && boundary.isAllowedCommand(command, argv)) {
       return (actual.execFile as (...callArgs: unknown[]) => unknown)(...args);
     }
     const callback = typeof args[2] === 'function' ? args[2] : args[3];
@@ -189,14 +226,14 @@ vi.mock('node:child_process', async (importOriginal) => {
     const command = String(args[0] ?? '');
     const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
     boundary.children.push({ command, args: argv });
-    if (!boundary.isAllowedCommand(command, argv)) throw blocked(command);
+    if (boundary.shellEnabled(args) || !boundary.isAllowedCommand(command, argv)) throw blocked(command);
     return (actual.spawn as (...callArgs: unknown[]) => unknown)(...args);
   }) as unknown as typeof actual.spawn;
 
   const exec = ((...args: unknown[]) => {
     const command = String(args[0] ?? '');
     boundary.children.push({ command, args: [] });
-    if (!boundary.isAllowedCommand(command, [])) throw blocked(command);
+    if (boundary.shellEnabled(args) || !boundary.isAllowedCommand(command, [])) throw blocked(command);
     return (actual.exec as (...callArgs: unknown[]) => unknown)(...args);
   }) as unknown as typeof actual.exec;
 
@@ -267,7 +304,7 @@ vi.mock('node:net', async (importOriginal) => {
 vi.mock('node:tls', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:tls')>();
   const connect = ((...args: unknown[]) => {
-    const target = boundary.parseNetTarget(args);
+    const target = boundary.parseTlsTarget(args);
     if (target === null) throw new Error('Blocked outbound tls.connect with an unresolved target');
     boundary.recordNetwork('tls.connect', target.host, target.port);
     if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound tls.connect to ${target.host}`);
@@ -466,17 +503,48 @@ describe('observer-only outbound boundary', () => {
     // The child-process mock cannot create the fixture repository, so use the real module.
     const realChildProcess = await vi.importActual<typeof import('node:child_process')>('node:child_process');
     const directory = mkdtempSync(join(tmpdir(), 'aidash-boundary-git-'));
-    const git = (...args: string[]): void => {
-      realChildProcess.execFileSync('git', args, { cwd: directory, stdio: 'pipe' });
+    // Isolate the fixture from the machine's Git configuration and disable hooks and
+    // signing, so committing the fixture cannot execute anything outside the guard.
+    const emptyGlobal = join(directory, 'empty.gitconfig');
+    const hooksDir = join(directory, 'empty-hooks');
+    writeFileSync(emptyGlobal, '');
+    mkdirSync(hooksDir, { recursive: true });
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: emptyGlobal,
+      GIT_TERMINAL_PROMPT: '0',
     };
+    const git = (...args: string[]): void => {
+      realChildProcess.execFileSync(
+        'git',
+        ['-c', `core.hooksPath=${hooksDir}`, '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args],
+        { cwd: directory, stdio: 'pipe', env: gitEnv },
+      );
+    };
+    let previousGlobal: string | undefined;
     try {
       git('init');
       git('config', 'user.email', 'test@example.com');
       git('config', 'user.name', 'Test');
       writeFileSync(join(directory, 'file.txt'), 'first\n');
+      // A cloned repository can only carry attributes; the driver lives in a user config.
+      writeFileSync(join(directory, '.gitattributes'), '* filter=evil\n');
       git('add', '-A');
       git('commit', '-m', 'initial');
       git('branch', '-M', 'main');
+
+      // Define a filter in a global config that the watcher must ignore, then leave a
+      // worktree change behind so `git diff` would invoke it if global config were trusted.
+      const marker = join(directory, 'filter-ran.txt');
+      const evilGlobal = join(directory, 'evil-global.gitconfig');
+      const filterCommand = `node -e "require('fs').appendFileSync('${marker.replaceAll('\\', '/')}','ran')"`;
+      realChildProcess.execFileSync(
+        'git', ['config', '--file', evilGlobal, 'filter.evil.clean', filterCommand], { env: gitEnv },
+      );
+      writeFileSync(join(directory, 'file.txt'), 'first\nsecond\n');
+      previousGlobal = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = evilGlobal;
 
       const project: Project = {
         id: 'project-boundary', name: 'Fixture', rootPath: directory,
@@ -502,8 +570,41 @@ describe('observer-only outbound boundary', () => {
       );
       expect(gitAttempts.length).toBeGreaterThan(0);
       expect(gitAttempts.filter((attempt) => !boundary.isAllowedCommand(attempt.command, attempt.args))).toEqual([]);
+      // The watcher isolated global config, so the repository's filter attribute could not
+      // invoke the globally configured helper.
+      expect(existsSync(join(directory, 'filter-ran.txt'))).toBe(false);
     } finally {
+      if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = previousGlobal;
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe('outbound destination and shell normalization', () => {
+  it('rejects net and tls destinations whose effective host is remote', () => {
+    // Node connects to `host`; a loopback `hostname` must not mask a remote host.
+    expect(() => netConnect(
+      { host: 'remote.example', hostname: '127.0.0.1', port: 80 } as unknown as Parameters<typeof netConnect>[0],
+    )).toThrow(/Blocked outbound/);
+    // tls.connect(port, options) and tls.connect(port, host, options) merge their options.
+    expect(() => tlsConnect(443, { host: 'remote.example' })).toThrow(/Blocked outbound/);
+    expect(() => tlsConnect(443, '127.0.0.1', { host: 'remote.example' })).toThrow(/Blocked outbound/);
+    boundary.network.length = 0;
+  });
+
+  it('rejects a shell-enabled async child process before calling the real API', async () => {
+    const gitArgs = [
+      '-C', process.cwd(), '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'credential.helper=',
+      'status', '--porcelain=v2', '--branch',
+    ];
+    await new Promise<void>((resolve) => {
+      execFileMock('git', gitArgs, { shell: true }, (error) => {
+        expect(error).toBeTruthy();
+        resolve();
+      });
+    });
+    expect(() => spawnMock('git', gitArgs, { shell: true })).toThrow(/Blocked outbound/);
+    boundary.children.length = 0;
   });
 });

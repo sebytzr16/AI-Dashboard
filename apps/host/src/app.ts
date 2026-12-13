@@ -732,7 +732,10 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     });
     registerIntegrationRoutes(app, snapshot, { ...integrationDeps, localOnly, enablement: integrationEnablement });
     registerConversationRoutes(app, content, sessions, (runtimeSessionId) => projection.acceptsRuntimeSession(runtimeSessionId));
-    registerAgentConversationRoutes(app, { content, sessions, snapshot, acceptsAgent });
+    registerAgentConversationRoutes(app, {
+      content, sessions, snapshot, acceptsAgent,
+      acceptsRuntimeSession: (runtimeSessionId) => projection.acceptsRuntimeSession(runtimeSessionId),
+    });
     registerSettingsRoutes(app, snapshot, {
       settings: settingsService,
       auth,

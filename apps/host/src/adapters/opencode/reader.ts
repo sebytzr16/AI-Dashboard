@@ -355,14 +355,14 @@ export class OpenCodeReader {
         .all(updatedSinceMs, afterId, bounded) as Record<string, unknown>[];
     }
     const unknown = this.db.prepare(untimed).all(updatedSinceMs, bounded) as Record<string, unknown>[];
-    // Merge both sets and sort chronologically before slicing; reserve part of
-    // the page for untimed rows so a full timed page cannot starve them out.
-    const timedSorted = [...timed].sort(comparePartRows);
+    // Take the timed rows as a contiguous prefix of the cursor (time_updated) order so
+    // advancing past the returned rows never skips an unreturned one; the untimed rows
+    // keep a reserved share. Sort the chosen page by time only for display.
     const unknownSorted = [...unknown].sort(comparePartRows);
     const reserve = bounded > 1 && unknownSorted.length > 0
       ? Math.min(unknownSorted.length, Math.max(1, Math.floor(bounded / 4)))
       : 0;
-    const timedTaken = timedSorted.slice(0, Math.max(0, bounded - reserve));
+    const timedTaken = timed.slice(0, Math.max(0, bounded - reserve));
     const untimedSlots = reserve + Math.max(0, bounded - reserve - timedTaken.length);
     const selected = [...timedTaken, ...unknownSorted.slice(0, untimedSlots)]
       .sort(comparePartRows)

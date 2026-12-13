@@ -323,8 +323,8 @@ export function yesNo(value: boolean | null): string {
   return value ? 'Yes' : 'No';
 }
 
-const UNC_PATH = /\\\\[^\s'"]+/g;
-const WINDOWS_PATH = /[A-Za-z]:[\\/][^\s'"]*/g;
+const UNC_PATH = /\\\\[^\s"]+/g;
+const WINDOWS_PATH = /[A-Za-z]:[\\/][^\s"]*/g;
 // Common home and temporary roots are matched broadly, so a Unicode or punctuation
 // path component cannot slip through; the general matcher below covers other roots.
 const UNIX_PATH = /\/(?:home|Users|var|tmp)\/[^\s'"]+/g;

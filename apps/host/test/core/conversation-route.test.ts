@@ -64,6 +64,7 @@ function harness(options: {
       return options.snapshotFor ? options.snapshotFor(workSessionId) : snapshotFor(workSessionId);
     },
     ...(options.acceptsAgent ? { acceptsAgent: options.acceptsAgent } : {}),
+    ...(options.acceptsRuntimeSession ? { acceptsRuntimeSession: options.acceptsRuntimeSession } : {}),
   });
   return { app, sessions, content, session };
 }
@@ -240,6 +241,23 @@ describe('GET /api/v1/agents/:id/conversation', () => {
     expect(runtimeResponse.statusCode).toBe(200);
     expect(runtimeResponse.json()).toEqual({ messages: [], nextCursor: null, availability: 'unsupported' });
     expect(runtimeResponse.body).not.toContain('hidden prompt');
+    await app.close();
+  });
+
+  it('hides a runtime bucket shared with a disabled integration', async () => {
+    const { app, content, session } = harness({
+      captureContent: true,
+      snapshotFor: (workSessionId) => snapshotFor(workSessionId, [RUNTIME_ID, 'shared-runtime']),
+      acceptsRuntimeSession: (runtimeSessionId) => runtimeSessionId !== 'shared-runtime',
+    });
+    content.append(session.id, RUNTIME_ID, message('visible', 'visible text', '2026-11-28T10:00:00.000Z'));
+    content.append(session.id, 'shared-runtime', message('mixed', 'hidden text', '2026-11-28T10:01:00.000Z'));
+
+    const response = await app.inject({ method: 'GET', url: `/api/v1/agents/${AGENT_ID}/conversation?limit=10` });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as { entries: { id: string }[] };
+    expect(body.entries.map((entry) => entry.id)).toEqual(['visible']);
+    expect(response.body).not.toContain('hidden text');
     await app.close();
   });
 
