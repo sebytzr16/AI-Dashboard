@@ -316,6 +316,20 @@ describe('workflow hints and selection', () => {
     expect(nodes[1]?.children).toHaveLength(0);
   });
 
+  it('renders each agent of a malformed parent cycle exactly once', () => {
+    // a <-> b is a cycle, and c hangs off b; iteration order used to emit c both
+    // as its own fallback root and nested under b's fallback tree.
+    const nodes = relationshipTree([
+      agent('c', 'idle', { parentAgentId: 'b' }),
+      agent('a', 'active', { parentAgentId: 'b' }),
+      agent('b', 'active', { parentAgentId: 'a' }),
+    ]);
+    const ids = nodes.map((node) => node.agent.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort()).toEqual(['a', 'b', 'c']);
+    for (const node of nodes) expect(node.children).toHaveLength(0);
+  });
+
   it('derives deltas only from measured points', () => {
     expect(seriesDelta([])).toEqual({ current: null, first: null, percent: null, average: null });
     const delta = seriesDelta([{ t: 1, v: 10 }, { t: 2, v: 15 }]);

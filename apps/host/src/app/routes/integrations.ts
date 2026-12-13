@@ -18,6 +18,8 @@ export interface IntegrationRouteDeps {
   enablement?: IntegrationEnablement;
   describeIntegration?: (integrationId: Id) => Pick<ToolIntegration, 'supportedVersions' | 'capabilities'> | null;
   automaticConnection?: (integrationId: Id, label?: string) => Connection | null;
+  /** Home-relative discovery roots; production supplies the real host scanner explicitly. */
+  sourceRoots?: () => Readonly<Record<Id, string>>;
 }
 
 interface ParsedConnectRequest {
@@ -85,6 +87,11 @@ export function registerIntegrationRoutes(
       ...(entry.reason ? { reason: entry.reason } : {}),
     }));
   });
+
+  // Real host roots come from the injected scanner; without one, only the route's own
+  // local discovery can describe them. An injected detector owns no real roots to report.
+  const sourceRoots: (() => Readonly<Record<Id, string>>) | null =
+    deps.sourceRoots ?? (deps.detect ? null : () => discovery.sourceRoots());
 
   const setEnabled: (integrationId: Id, enabled: boolean, label?: string) => Connection | Promise<Connection> =
     deps.setEnabled ?? ((integrationId: Id, _enabled: boolean, label?: string): Connection => ({
@@ -199,10 +206,9 @@ export function registerIntegrationRoutes(
       detected: detection.entries,
       health,
       discovery: detection.discovery,
-      // Home-relative roots name host directories, so they stay loopback-only;
-      // with an injected detector this route owns no real roots to report.
-      ...(!deps.detect && isLoopbackAddress(request.socket.remoteAddress ?? '')
-        ? { sourceRoots: discovery.sourceRoots() } : {}),
+      // Home-relative roots name host directories, so they stay loopback-only.
+      ...(sourceRoots && isLoopbackAddress(request.socket.remoteAddress ?? '')
+        ? { sourceRoots: sourceRoots() } : {}),
     };
   });
 

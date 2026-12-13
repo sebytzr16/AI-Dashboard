@@ -16,6 +16,9 @@ const REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
     "$1'***'",
   ],
   [/\b(bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***'],
+  // An unquoted Authorization value runs to the end of its line. Matching only the
+  // scheme (e.g. Basic/Digest) would leave the credential itself in the text.
+  [/\b(authorization[ \t]*[:=][ \t]*)[^\r\n]+/gi, '$1***'],
   [
     /\b((?:x-)?(?:api[_-]?key|access[_-]?token|token|secret|password|authorization)\s*[:=]\s*)[^\s,;"'}]+/gi,
     '$1***',

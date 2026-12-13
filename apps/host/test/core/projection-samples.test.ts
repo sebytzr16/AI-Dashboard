@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MetricSample } from '@aidash/contracts';
 import { Projection } from '../../src/state/Projection.js';
-import { normalizedEvent, resetIds, TEST_SOURCE, WS } from './helpers.js';
+import { normalizedEvent, resetIds, TEST_SOURCE, usagePayload, WS } from './helpers.js';
 
 const SAMPLE_CAP = 512;
 
@@ -45,5 +45,27 @@ describe('snapshot sample headroom', () => {
     // Trimming follows periodEnd, not the array front, so the newest samples survive.
     expect(kept[0]?.measurement.value).toBe(600 - kept.length);
     expect(kept[kept.length - 1]?.measurement.value).toBe(599);
+  });
+});
+
+describe('provider and model aggregates', () => {
+  it('keeps the WorkSession id in scope and names the group in the measurement', () => {
+    resetIds();
+    const projection = new Projection();
+    projection.reset(WS);
+    projection.apply(normalizedEvent('metric.usage', usagePayload('cumulative', {
+      inputTokens: 100, outputTokens: 40, provider: 'anthropic', model: 'claude-3',
+    }), { agentId: 'agent-1', hostSequence: 1 }));
+
+    const samples = projection.snapshot(null, []).samples;
+    const byProvider = samples.filter((sample) => sample.metric === 'tokens.total.byProvider');
+    expect(byProvider).toHaveLength(1);
+    expect(byProvider[0]?.scope).toEqual({ kind: 'workSession', id: WS });
+    expect(byProvider[0]?.measurement.note).toContain('anthropic');
+
+    const byModel = samples.filter((sample) => sample.metric === 'tokens.total.byModel');
+    expect(byModel).toHaveLength(1);
+    expect(byModel[0]?.scope).toEqual({ kind: 'workSession', id: WS });
+    expect(byModel[0]?.measurement.note).toContain('claude-3');
   });
 });

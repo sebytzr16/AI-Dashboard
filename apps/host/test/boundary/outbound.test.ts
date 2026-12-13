@@ -1,11 +1,12 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import type { DashboardSnapshot, ServerMessage } from '@aidash/contracts';
+import type { DashboardSnapshot, Project, ServerMessage } from '@aidash/contracts';
+import { GitWatcher } from '../../src/git/GitWatcher.js';
 
 interface NetworkAttempt {
   api: string;
@@ -81,17 +82,34 @@ const boundary = vi.hoisted(() => {
     return { host: 'localhost', port: null };
   }
 
-  function parseNetTarget(args: unknown[]): { host: string; port: number | null } {
+  function parseNetTarget(args: unknown[]): { host: string; port: number | null } | null {
     const first = args[0];
     if (typeof first === 'number') {
       return { host: normalizeHost(typeof args[1] === 'string' ? args[1] : 'localhost'), port: first };
     }
-    if (typeof first === 'string') return { host: 'localhost', port: null };
+    if (typeof first === 'string') {
+      // Node accepts a numeric string port with a separate host as well as a local
+      // socket path, so a bare string is not always a local target.
+      if (/^\d+$/.test(first)) {
+        const port = Number(first);
+        if (!Number.isInteger(port) || port < 0 || port > 65_535) return null;
+        return { host: normalizeHost(typeof args[1] === 'string' ? args[1] : 'localhost'), port };
+      }
+      return { host: 'localhost', port: null };
+    }
     if (first !== null && typeof first === 'object') {
       const options = first as Record<string, unknown>;
-      return { host: optionHost(options), port: optionPort(options) };
+      const port = optionPort(options);
+      if (port !== null) return { host: optionHost(options), port };
+      // A path or fd target is local; an options object with no resolvable target is not.
+      if (typeof options.path === 'string' || typeof options.fd === 'number') {
+        return { host: 'localhost', port: null };
+      }
+      const host = typeof options.hostname === 'string'
+        ? options.hostname : typeof options.host === 'string' ? options.host : null;
+      return host === null ? null : { host: normalizeHost(host), port: null };
     }
-    return { host: 'localhost', port: null };
+    return null;
   }
 
   function baseName(command: string): string {
@@ -100,17 +118,30 @@ const boundary = vi.hoisted(() => {
   }
 
   /** Enumerated read-only Git forms only; an unlisted subcommand or argument fails. */
+  const GIT_SAFETY = ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'credential.helper='];
+
+  function sameArgs(actual: readonly string[], expected: readonly string[]): boolean {
+    return actual.length === expected.length && expected.every((value, index) => actual[index] === value);
+  }
+
   function isReadOnlyGit(args: readonly string[]): boolean {
-    if (args[0] !== '-C' || args.length < 9) return false;
-    if (typeof args[1] !== 'string' || args[1].length === 0) return false;
-    const safePrefix = '-c core.fsmonitor=false -c diff.external= -c credential.helper=';
-    const form = args.slice(2).join(' ');
-    if (!form.startsWith(safePrefix)) return false;
-    const gitForm = form.slice(safePrefix.length + 1);
-    return gitForm === 'status --porcelain=v2 --branch' ||
-      gitForm === 'diff --numstat' ||
-      gitForm === 'diff --numstat --cached' ||
-      gitForm === 'worktree list --porcelain';
+    if (args[0] !== '-C' || typeof args[1] !== 'string' || args[1].length === 0) return false;
+    const rest = args.slice(2);
+    if (!sameArgs(rest.slice(0, GIT_SAFETY.length), GIT_SAFETY)) return false;
+    const form = rest.slice(GIT_SAFETY.length);
+    return sameArgs(form, ['status', '--porcelain=v2', '--branch']) ||
+      sameArgs(form, ['diff', '--numstat']) ||
+      sameArgs(form, ['diff', '--numstat', '--cached']) ||
+      sameArgs(form, ['worktree', 'list', '--porcelain']);
+  }
+
+  /** Any child-process call whose options enable a shell must be rejected. */
+  function shellEnabled(args: unknown[]): boolean {
+    return args.some((value) => {
+      if (value === null || typeof value !== 'object') return false;
+      const shell = (value as Record<string, unknown>).shell;
+      return shell === true || (typeof shell === 'string' && shell.length > 0);
+    });
   }
 
   function isAllowedCommand(command: string, args: readonly string[]): boolean {
@@ -128,7 +159,7 @@ const boundary = vi.hoisted(() => {
     return false;
   }
 
-  return { network, children, dgram, isLoopbackHost, recordNetwork, parseHttpTarget, parseNetTarget, isAllowedCommand };
+  return { network, children, dgram, isLoopbackHost, recordNetwork, parseHttpTarget, parseNetTarget, isAllowedCommand, shellEnabled };
 });
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -181,7 +212,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     const command = String(args[0] ?? '');
     const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
     boundary.children.push({ command, args: argv });
-    if (!boundary.isAllowedCommand(command, argv)) throw blocked(command);
+    if (boundary.shellEnabled(args) || !boundary.isAllowedCommand(command, argv)) throw blocked(command);
     return (actual.execSync as (...callArgs: unknown[]) => unknown)(...args);
   }) as unknown as typeof actual.execSync;
 
@@ -189,7 +220,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     const command = String(args[0] ?? '');
     const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
     boundary.children.push({ command, args: argv });
-    if (!boundary.isAllowedCommand(command, argv)) throw blocked(command);
+    if (boundary.shellEnabled(args) || !boundary.isAllowedCommand(command, argv)) throw blocked(command);
     return (actual.execFileSync as (...callArgs: unknown[]) => unknown)(...args);
   }) as unknown as typeof actual.execFileSync;
 
@@ -197,7 +228,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     const command = String(args[0] ?? '');
     const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
     boundary.children.push({ command, args: argv });
-    if (!boundary.isAllowedCommand(command, argv)) throw blocked(command);
+    if (boundary.shellEnabled(args) || !boundary.isAllowedCommand(command, argv)) throw blocked(command);
     return (actual.spawnSync as (...callArgs: unknown[]) => unknown)(...args);
   }) as unknown as typeof actual.spawnSync;
   return { ...actual, execFile, spawn, exec, fork, execSync, execFileSync, spawnSync };
@@ -207,12 +238,14 @@ vi.mock('node:net', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:net')>();
   const guard = (api: string, original: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
     const target = boundary.parseNetTarget(args);
+    if (target === null) throw new Error(`Blocked outbound ${api} with an unresolved target`);
     boundary.recordNetwork(api, target.host, target.port);
     if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound ${api} to ${target.host}`);
     return original(...args);
   };
   const socketConnect = (function socketConnect(this: unknown, ...args: unknown[]) {
     const target = boundary.parseNetTarget(args);
+    if (target === null) throw new Error('Blocked outbound net.Socket.connect with an unresolved target');
     boundary.recordNetwork('net.Socket.connect', target.host, target.port);
     if (!boundary.isLoopbackHost(target.host)) throw new Error('Blocked outbound net.Socket.connect to ' + target.host);
     return (actual.Socket.prototype.connect as (...callArgs: unknown[]) => unknown).apply(this, args);
@@ -235,12 +268,14 @@ vi.mock('node:tls', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:tls')>();
   const connect = ((...args: unknown[]) => {
     const target = boundary.parseNetTarget(args);
+    if (target === null) throw new Error('Blocked outbound tls.connect with an unresolved target');
     boundary.recordNetwork('tls.connect', target.host, target.port);
     if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound tls.connect to ${target.host}`);
     return (actual.connect as (...callArgs: unknown[]) => unknown)(...args);
   }) as unknown as typeof actual.connect;
   const socketConnect = (function socketConnect(this: unknown, ...args: unknown[]) {
     const target = boundary.parseNetTarget(args);
+    if (target === null) throw new Error('Blocked outbound tls.TLSSocket.connect with an unresolved target');
     boundary.recordNetwork('tls.TLSSocket.connect', target.host, target.port);
     if (!boundary.isLoopbackHost(target.host)) throw new Error('Blocked outbound tls.TLSSocket.connect to ' + target.host);
     return (actual.TLSSocket.prototype.connect as (...callArgs: unknown[]) => unknown).apply(this, args);
@@ -385,15 +420,18 @@ async function exerciseStreamRoute(): Promise<void> {
 
 describe('observer-only outbound boundary', () => {
   it('runs the swarm20 demo with no network egress, inference calls or unknown child processes', async () => {
+    // Keep observing for the whole window: an agent can appear before later demo
+    // ticks, so an early snapshot is not evidence that no traffic follows it.
     const deadline = Date.now() + DEMO_RUN_MS;
     let snapshot: DashboardSnapshot | null = null;
     let agent: DashboardSnapshot['agents'][number] | undefined;
-    while (Date.now() < deadline) {
+    do {
       snapshot = (await app.inject('/api/v1/snapshot')).json<DashboardSnapshot>();
       agent = snapshot.agents[0];
-      if (agent) break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, remaining)));
+    } while (true);
     if (!snapshot || !agent) throw new Error('demo scenario produced no agents to exercise the conversation routes');
     const health = await fetch(`${base}/api/v1/health`);
     expect(health.status).toBe(200);
@@ -422,5 +460,50 @@ describe('observer-only outbound boundary', () => {
     expect(boundary.network.filter((attempt) => !boundary.isLoopbackHost(attempt.host))).toEqual([]);
     expect(boundary.children.filter((attempt) => !boundary.isAllowedCommand(attempt.command, attempt.args))).toEqual([]);
     expect(boundary.dgram).toEqual([]);
+  });
+
+  it('lets the real Git watcher run only its hardened read-only forms', async () => {
+    // The child-process mock cannot create the fixture repository, so use the real module.
+    const realChildProcess = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const directory = mkdtempSync(join(tmpdir(), 'aidash-boundary-git-'));
+    const git = (...args: string[]): void => {
+      realChildProcess.execFileSync('git', args, { cwd: directory, stdio: 'pipe' });
+    };
+    try {
+      git('init');
+      git('config', 'user.email', 'test@example.com');
+      git('config', 'user.name', 'Test');
+      writeFileSync(join(directory, 'file.txt'), 'first\n');
+      git('add', '-A');
+      git('commit', '-m', 'initial');
+      git('branch', '-M', 'main');
+
+      const project: Project = {
+        id: 'project-boundary', name: 'Fixture', rootPath: directory,
+        provenance: { quality: 'exact', method: 'reported' },
+      };
+      const watcher = new GitWatcher({ minIntervalMs: 20, tickMs: 10, timeoutMs: 5_000 });
+      const controller = new AbortController();
+      const events: unknown[] = [];
+      const stop = await watcher.start('ws-boundary', [project], (event) => { events.push(event); }, controller.signal);
+      try {
+        const deadline = Date.now() + 4_000;
+        while (events.length === 0 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      } finally {
+        stop();
+        controller.abort();
+      }
+
+      expect(events.length).toBeGreaterThan(0);
+      const gitAttempts = boundary.children.filter(
+        (attempt) => ['git', 'git.exe'].includes(attempt.command.replaceAll('\\', '/').split('/').pop()?.toLowerCase() ?? ''),
+      );
+      expect(gitAttempts.length).toBeGreaterThan(0);
+      expect(gitAttempts.filter((attempt) => !boundary.isAllowedCommand(attempt.command, attempt.args))).toEqual([]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

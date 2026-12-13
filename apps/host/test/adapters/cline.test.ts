@@ -361,9 +361,10 @@ describe('ClineAdapter', () => {
     const { options } = makeConnection({ startedAt: BOUNDARY });
     const adapter = createClineAdapter(optionsFor(home));
     await adapter.connect(options);
+    // The cap must hold on the first poll, not only after a second collection.
     await adapter.collect();
+    expect(adapter.getDiagnostics()).toMatchObject({ tasks: 200, readFailures: 0 });
     await adapter.collect();
-
     expect(adapter.getDiagnostics()).toMatchObject({ tasks: 200, readFailures: 0 });
   }, 60_000);
 

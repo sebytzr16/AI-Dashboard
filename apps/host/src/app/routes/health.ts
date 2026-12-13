@@ -72,11 +72,16 @@ export function registerHealthRoutes(
     reply.header(HEALTH_SERVICE_HEADER, HEALTH_SERVICE_ID);
     const full = diagnostics?.health() ??
       { status: 'ok', version: '1.0.0', schemaVersion: SCHEMA_VERSION };
-    // Uptime is for the PC's own Doctor page; unauthenticated LAN callers get the minimal answer.
-    const { startedAt, uptimeSeconds, ...minimal } = full;
-    const health: HealthResponse = isLoopbackAddress(request.socket.remoteAddress ?? '') ? full : minimal;
-    const warnings = typeof resolved.configWarnings === 'function'
-      ? resolved.configWarnings() : resolved.configWarnings ?? [];
+    // Public answers use an explicit allowlist: uptime and configuration warnings
+    // are for the PC's own Doctor page, never for an unauthenticated LAN caller.
+    const loopback = isLoopbackAddress(request.socket.remoteAddress ?? '');
+    const publicHealth: HealthResponse = {
+      status: full.status, version: full.version, schemaVersion: full.schemaVersion,
+    };
+    const health: HealthResponse = loopback ? full : publicHealth;
+    const warnings = loopback
+      ? (typeof resolved.configWarnings === 'function' ? resolved.configWarnings() : resolved.configWarnings ?? [])
+      : [];
     const base: HealthResponse = warnings.length > 0 ? { ...health, configWarnings: warnings } : health;
     // A request from the tablet's own Origin takes the discovery path below.
     const cors = tablet ? tabletCors(request, reply, tablet.auth) : null;

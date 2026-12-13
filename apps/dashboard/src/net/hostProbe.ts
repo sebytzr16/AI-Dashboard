@@ -71,6 +71,9 @@ async function probeOrigin(origin: string, fetchImpl: typeof fetch, outer: Abort
       // CORS, not no-cors: an opaque answer cannot prove which service answered,
       // so a router, captive portal or unrelated 404 on the port must not match.
       mode: 'cors',
+      // A redirect could carry the probe off the LAN; a redirected answer never
+      // proves the host is at this candidate, so fail the probe instead.
+      redirect: 'error',
       signal: controller.signal,
     });
     if (!response.ok) return false;

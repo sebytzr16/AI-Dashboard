@@ -10,11 +10,11 @@ import { OverviewCard } from '../../src/screens/settings/cards/OverviewCard';
 import { PairedDeviceRow, WifiCard } from '../../src/screens/settings/cards/WifiCard';
 import type { AttentionPermission } from '../../src/lib/attention';
 import {
-  IDLE_REVOKE_FLOW, TOKEN_ROTATION_INTERVAL_MS, applyAttentionRequest, applySavedSettingsToStore,
-  applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary, confirmRevoke,
-  devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions, mergeNetworkSnapshot,
-  needsLanTroubleshooting, nextWizardStep, previousWizardStep, reduceRevokeFlow, requestRevoke,
-  requiresCaptureConfirmation, shouldAutoOpenSetup, thresholdPatch, tokenRotationDue, wizardProgress,
+  CONNECTION_NOTICE, IDLE_REVOKE_FLOW, TOKEN_ROTATION_INTERVAL_MS, applyAttentionRequest,
+  applySavedSettingsToStore, applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary,
+  confirmRevoke, connectionNotice, devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions,
+  mergeNetworkSnapshot, needsLanTroubleshooting, nextWizardStep, previousWizardStep, reduceRevokeFlow,
+  requestRevoke, requiresCaptureConfirmation, shouldAutoOpenSetup, thresholdPatch, tokenRotationDue, wizardProgress,
   workSessionStatusLabel,
 } from '../../src/screens/settings/logic';
 import { rebaseSettingsPatch } from '../../src/screens/settings/useSettingsSave';
@@ -24,6 +24,22 @@ import {
 } from './fixtures';
 
 const noop = (): void => undefined;
+
+describe('connection notice', () => {
+  it('never promises metadata-only traffic when the capture state is unknown', () => {
+    expect(connectionNotice(null)).toBe(CONNECTION_NOTICE);
+    expect(CONNECTION_NOTICE).not.toContain('metadata only');
+    expect(connectionNotice({ captureContent: false })).toContain('(metadata only)');
+    expect(connectionNotice({ captureContent: true })).toContain('captured content may be included');
+  });
+
+  it('renders the live capture notice in WifiCard', () => {
+    const html = renderToStaticMarkup(
+      <WifiCard settings={{ ...settingsFixture, captureContent: true }} hostname="127.0.0.1" onSaved={noop} />,
+    );
+    expect(html).toContain('captured content may be included');
+  });
+});
 
 describe('integration rows', () => {
   it('distinguishes detected, connected, degraded and missing tools with text labels', () => {

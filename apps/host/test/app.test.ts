@@ -311,6 +311,22 @@ describe('loopback demo', () => {
     expect(snapshot.json<DashboardSnapshot>()).toMatchObject({ workSession: null, recentEvents: [] });
   });
 
+  it('reports integration source roots only to loopback callers', async () => {
+    const loopback = await app.inject('/api/v1/integrations');
+    expect(loopback.statusCode).toBe(200);
+    expect(loopback.json()).toHaveProperty('sourceRoots');
+
+    const invite = await beginPairing();
+    const { deviceToken } = await completePairing(invite);
+    const lan = await app.inject({
+      url: '/api/v1/integrations',
+      remoteAddress: LAN_CLIENT,
+      headers: { host: new URL(invite.pairingUrl).host, authorization: `Bearer ${deviceToken}` },
+    });
+    expect(lan.statusCode).toBe(200);
+    expect(lan.json()).not.toHaveProperty('sourceRoots');
+  });
+
   it('returns a stable generic error for malformed JSON', async () => {
     const response = await app.inject({
       method: 'PATCH', url: '/api/v1/settings', headers: { 'content-type': 'application/json' },

@@ -20,7 +20,10 @@ export const CONNECTION_NOTICE = 'Local network only · No internet required · 
 
 /** Metadata-only wording is truthful only while no content capture is enabled. */
 export function connectionNotice(settings?: Pick<DashboardSettings, 'captureContent'> | null): string {
-  return settings?.captureContent === true
+  // Without live settings the capture state is unknown, so the generic warning is
+  // the only honest wording; metadata-only would be an unverified promise.
+  if (!settings) return CONNECTION_NOTICE;
+  return settings.captureContent === true
     ? 'Local network only · No internet required · Traffic is not encrypted on plain HTTP (captured content may be included)'
     : 'Local network only · No internet required · Traffic is not encrypted on plain HTTP (metadata only)';
 }

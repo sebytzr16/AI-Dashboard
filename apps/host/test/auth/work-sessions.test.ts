@@ -35,6 +35,21 @@ function makeApp() {
   return { app, sessions, startDemo, publishBoundary, onEndRequested };
 }
 
+/** Startup stays pending until the test releases it, so the in-flight guard can be observed. */
+function makeGatedApp() {
+  const app = fastify();
+  const sessions = new WorkSessionManager();
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const startDemo = vi.fn(async (options: StartWorkSessionRequest) => {
+    await gate;
+    sessions.start(options);
+  });
+  const publishBoundary = vi.fn();
+  registerWorkSessionRoutes(app, sessions, startDemo, publishBoundary, { localOnly });
+  return { app, sessions, startDemo, publishBoundary, release };
+}
+
 it('requires a local authorization hook before registering work-session routes', async () => {
   const app = fastify();
   try {
@@ -147,18 +162,30 @@ it('returns 404 when ending without an active session', async () => {
   }
 });
 
-it('refuses a second start while a session is active', async () => {
-  const { app, sessions, startDemo, publishBoundary } = makeApp();
+it('refuses a second start while the first startup is in flight or a session is active', async () => {
+  const { app, sessions, startDemo, publishBoundary, release } = makeGatedApp();
   try {
-    const first = await app.inject({ method: 'POST', url: START, remoteAddress: LOOPBACK, payload: {} });
-    expect(first.statusCode).toBe(201);
-    const second = await app.inject({ method: 'POST', url: START, remoteAddress: LOOPBACK, payload: {} });
-    expect(second.statusCode).toBe(409);
-    expect(second.json()).toMatchObject({ code: 'session_exists' });
+    const first = app.inject({ method: 'POST', url: START, remoteAddress: LOOPBACK, payload: {} });
+    await vi.waitFor(() => expect(startDemo).toHaveBeenCalledTimes(1));
+
+    const concurrent = await app.inject({ method: 'POST', url: START, remoteAddress: LOOPBACK, payload: {} });
+    expect(concurrent.statusCode).toBe(409);
+    expect(concurrent.json()).toMatchObject({ code: 'session_exists' });
     expect(startDemo).toHaveBeenCalledTimes(1);
+    expect(publishBoundary).not.toHaveBeenCalled();
+
+    release();
+    const firstResponse = await first;
+    expect(firstResponse.statusCode).toBe(201);
     expect(publishBoundary).toHaveBeenCalledTimes(1);
-    expect(sessions.current()?.id).toBe(first.json().workSession.id);
+
+    const afterStart = await app.inject({ method: 'POST', url: START, remoteAddress: LOOPBACK, payload: {} });
+    expect(afterStart.statusCode).toBe(409);
+    expect(afterStart.json()).toMatchObject({ code: 'session_exists' });
+    expect(startDemo).toHaveBeenCalledTimes(1);
+    expect(sessions.current()?.id).toBe(firstResponse.json().workSession.id);
   } finally {
+    release();
     await app.close();
   }
 });

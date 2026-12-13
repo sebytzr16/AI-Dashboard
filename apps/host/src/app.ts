@@ -645,6 +645,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       // so the snapshot it pushes already reflects the new state.
       return integrationConnection(integrationId, label, enabled && sessions.current()?.status === 'active');
     },
+    sourceRoots: () => discovery.sourceRoots(),
   };
   // Snapshots describe integrations the same way the integrations route does; observed
   // adapter ids and demo ids resolve to the catalog id so fixture connections match.

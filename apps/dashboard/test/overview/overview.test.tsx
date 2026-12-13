@@ -244,4 +244,21 @@ describe('unified timeline rows', () => {
     expect(CATEGORY_TONE.alert).toBe('amber');
     expect(CATEGORY_TONE.failed).toBe('coral');
   });
+
+  it('masks raw git branches and alert titles in privacy mode', () => {
+    const at = new Date(Date.UTC(2026, 10, 28, 10, 0, 0));
+    const withPayload = (type: EventType, index: number, payload: object): NormalizedEvent => ({
+      ...feedEvent(type, index, at), payload,
+    } as unknown as NormalizedEvent);
+    const events = [
+      withPayload('git.changed', 1, {
+        branch: 'secret-project', dirty: true, changedFiles: 1, insertions: 0, deletions: 0,
+      }),
+      withPayload('alert.raised', 2, { alertId: 'a1', ruleId: 'r1', title: 'secret alert' }),
+    ];
+    const text = timelineRows(events, AGENTS, 'all', true, 6).map((row) => row.text).join('\n');
+    expect(text).toContain('Git change');
+    expect(text).not.toContain('secret-project');
+    expect(text).not.toContain('secret alert');
+  });
 });

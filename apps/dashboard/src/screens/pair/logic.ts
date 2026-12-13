@@ -246,21 +246,33 @@ export async function submitPairing(
     }
     throw new Error(message);
   });
+  if (!result.confirmationRequired) {
+    try {
+      saveDeviceToken(result);
+    } catch {
+      throw new PairingRestartError(TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE);
+    }
+    try {
+      rememberTabletHost(result.discovery);
+    } catch {
+      throw new Error(PAIR_NETWORK_MESSAGE);
+    }
+    return result;
+  }
+  // A USB credential is only promoted to the active slot after the host confirms it.
+  // Until then it stays in memory, so a failed or rejected confirmation leaves the
+  // previous credential intact instead of stranding an unusable token.
+  try {
+    await confirmUsbPairing(result.deviceId, result.deviceToken, result.discovery);
+  } catch {
+    if (hasPendingTabletHandoff()) window.location.replace('/');
+    throw new Error(PAIR_NETWORK_MESSAGE);
+  }
   try {
     saveDeviceToken(result);
   } catch {
-    if (result.confirmationRequired && hasPendingTabletHandoff()) window.location.replace('/');
+    if (hasPendingTabletHandoff()) window.location.replace('/');
     throw new PairingRestartError(TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE);
-  }
-  try {
-    if (result.confirmationRequired) {
-      await confirmUsbPairing(result.deviceId, result.deviceToken, result.discovery);
-    } else {
-      rememberTabletHost(result.discovery);
-    }
-  } catch {
-    if (result.confirmationRequired && hasPendingTabletHandoff()) window.location.replace('/');
-    throw new Error(PAIR_NETWORK_MESSAGE);
   }
   return result;
 }

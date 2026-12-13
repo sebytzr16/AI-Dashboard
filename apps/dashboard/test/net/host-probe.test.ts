@@ -101,7 +101,7 @@ describe('findHost', () => {
     await vi.waitFor(() => expect(mock.calls).toHaveLength(1));
     expect(mock.calls[0]?.url).toBe(healthUrl(LAST_ORIGIN));
     expect(mock.calls[0]?.init).toMatchObject({
-      method: 'GET', cache: 'no-store', credentials: 'omit', mode: 'cors',
+      method: 'GET', cache: 'no-store', credentials: 'omit', mode: 'cors', redirect: 'error',
     });
 
     mock.take(healthUrl(LAST_ORIGIN)).settle(answer(false));
@@ -158,6 +158,18 @@ describe('findHost', () => {
     await vi.waitFor(() => expect(mock.pending).toHaveLength(PROBE_CONCURRENCY));
     mock.failAll();
     await expect(search).resolves.toBeNull();
+  });
+
+  it('does not follow redirects, so a probe cannot leave the LAN', async () => {
+    // With redirect: 'error', fetch rejects a redirected response; the probe must
+    // report no host instead of following the candidate off the private network.
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      throw new TypeError('Failed to fetch');
+    });
+    await expect(findHost('http://127.0.0.1:4317', { fetchImpl: fetchImpl as typeof fetch }))
+      .resolves.toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({ redirect: 'error' });
   });
 
   it(`aborts each probe after ${PROBE_TIMEOUT_MS} ms`, async () => {

@@ -305,6 +305,8 @@ export class Projection {
   private readonly liveLogAgents = new Set<Id>();
   private readonly worktrees = new Map<Id, Worktree>();
   private readonly projects = new Map<Id, Project>();
+  /** Integrations that observed each project, so a disabled-only project can be hidden. */
+  private readonly projectIntegrations = new Map<Id, Set<Id>>();
   private readonly alerts = new Map<Id, { alert: Alert; integrationId?: Id }>();
   private readonly notes: Note[] = [];
   /** Integration label observed for each projected agent or runtime session id. */
@@ -372,6 +374,7 @@ export class Projection {
       } else if (projectName !== undefined && project.name !== projectName) {
         project.name = projectName;
       }
+      this.rememberProjectIntegration(projectId, normalized.source.integrationId);
     }
 
     switch (normalized.type) {
@@ -430,6 +433,7 @@ export class Projection {
     this.liveLogAgents.clear();
     this.worktrees.clear();
     this.projects.clear();
+    this.projectIntegrations.clear();
     this.alerts.clear();
     this.notes.length = 0;
     this.agentIntegrations.clear();
@@ -506,15 +510,15 @@ export class Projection {
         (alert.ruleId === 'adapter_health' && alert.state === 'resolved'));
   }
 
-  /** True when the runtime session is unknown or belongs to an enabled agent. */
+  /** True when the runtime session is unknown or belongs only to enabled agents. */
   acceptsRuntimeSession(runtimeSessionId: Id): boolean {
-    let shared = false;
+    // A runtime bucket shared by an enabled and a disabled agent is mixed-visibility:
+    // the content route reads the whole bucket, so it must not be exposed at all.
     for (const agent of this.agents.values()) {
       if (!agent.runtimeSessionIds.includes(runtimeSessionId)) continue;
-      if (this.isAgentVisible(agent.id)) return true;
-      shared = true;
+      if (!this.isAgentVisible(agent.id)) return false;
     }
-    return !shared;
+    return true;
   }
 
   private rememberIntegration(id: Id, integrationId: Id): void {
@@ -526,6 +530,22 @@ export class Projection {
       if (oldest === undefined) break;
       this.agentIntegrations.delete(oldest);
     }
+  }
+
+  private rememberProjectIntegration(projectId: Id, integrationId: Id): void {
+    const seen = this.projectIntegrations.get(projectId);
+    if (seen) seen.add(integrationId);
+    else this.projectIntegrations.set(projectId, new Set([integrationId]));
+  }
+
+  /** A project observed only through disabled integrations is as hidden as their agents. */
+  private isProjectVisible(projectId: Id): boolean {
+    const seen = this.projectIntegrations.get(projectId);
+    if (!seen || seen.size === 0) return true;
+    for (const integrationId of seen) {
+      if (this.isIntegrationEnabled(integrationId)) return true;
+    }
+    return false;
   }
 
   private integrationOf(agentId: Id): Id | null {
@@ -561,8 +581,9 @@ export class Projection {
     const tasks = closing ? [] : [...this.tasks.values()]
       .filter((task) => this.acceptsAgent(task.ownerAgentId ?? this.taskAgents.get(task.id)));
     const worktrees = closing ? [] : [...this.worktrees.values()].filter((worktree) => this.acceptsAgent(worktree.ownerAgentId));
-    const projects = closing ? [] : [...this.projects.values()].map((project) =>
-      this.hideProjectNames() ? { ...project, name: project.id } : project);
+    const projects = closing ? [] : [...this.projects.values()]
+      .filter((project) => this.isProjectVisible(project.id))
+      .map((project) => this.hideProjectNames() ? { ...project, name: project.id } : project);
     const alerts = closing ? [] : [...this.alerts.values()].map(({ alert }) => alert).filter((alert) => this.acceptsAlert(alert));
     const attention = closing ? [] : attentionFromAlerts(alerts);
     const integrationViews = closing ? { connections: [], integrations: [] } : this.buildIntegrationViews();
@@ -1302,7 +1323,9 @@ export class Projection {
     return {
       workSessionId: this.workSessionId ?? '',
       metric,
-      scope: { kind: 'workSession', id: label },
+      // The scope stays the WorkSession so session-scoped metric queries include this
+      // aggregate; the provider/model label is represented in the measurement note.
+      scope: { kind: 'workSession', id: this.workSessionId ?? '' },
       source: resolvedSource,
       measurement: measuredNumber(value, totals.quality, totals.asOf, `aggregate for ${label}`, nowMs, this.stalenessMs),
       unit: 'tokens',

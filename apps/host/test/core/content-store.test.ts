@@ -24,6 +24,20 @@ describe('ContentStore', () => {
     expect(result.text).toContain('[redacted');
   });
 
+  it('redacts a complete Authorization value within its own line', () => {
+    const result = redactText([
+      'Authorization: Basic dXNlcjpwYXNz d29yZA==',
+      'Status: ok',
+      'Authorization:',
+      'not a header value',
+    ].join('\n'));
+
+    expect(result.text).not.toContain('dXNlcjpwYXNz');
+    expect(result.text).not.toContain('d29yZA==');
+    expect(result.text).toContain('Status: ok');
+    expect(result.text).toContain('not a header value');
+  });
+
   it('keeps entries and bytes bounded by evicting the oldest messages', () => {
     const store = new ContentStore(400, 3, 120, () => true);
     for (let index = 1; index <= 5; index++) {

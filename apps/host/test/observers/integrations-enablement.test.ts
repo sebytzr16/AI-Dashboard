@@ -541,6 +541,11 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   throw new Error('condition was not met');
 }
 
+/** Let any macro-task adapter startup scheduled by startSession settle before asserting. */
+async function drainStartup(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
 async function withLiveHost(
   test: (fixture: {
     dataDir: string;
@@ -1045,6 +1050,8 @@ describe('integration supervision', () => {
       await connect(false);
       await waitFor(() => (created[1]?.disconnects ?? 0) >= 1);
       supervisor.startSession(second, secondSource.signal);
+      // A disabled adapter must not be reactivated by deferred startup work.
+      await drainStartup();
       expect(created).toHaveLength(2);
       expect(snapshot().recentEvents).toHaveLength(0);
 
@@ -1078,6 +1085,7 @@ describe('integration supervision', () => {
     const source = new AbortController();
     try {
       supervisor.startSession({ id: 'ws-1', startedAt: '2026-11-28T09:00:00.000Z', captureContent: false }, source.signal);
+      await drainStartup();
       expect(created).toEqual([]);
     } finally {
       source.abort();
@@ -1105,7 +1113,10 @@ describe('integration supervision', () => {
     const source = new AbortController();
     try {
       supervisor.startSession({ id: 'ws-1', startedAt: '2026-11-28T09:00:00.000Z', captureContent: false }, source.signal);
+      // Opting in below must not race a deferred start of an unapproved adapter.
+      await drainStartup();
       expect(adapters.has('copilot')).toBe(false);
+      expect(adapters.get('copilot')).toBeUndefined();
       expect(supervisor.currentAdapter('copilot')).toBeNull();
 
       enablement.record('copilot', true, null);
