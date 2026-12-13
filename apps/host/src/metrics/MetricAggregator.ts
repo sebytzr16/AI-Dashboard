@@ -48,9 +48,18 @@ interface AgentSeries {
   current: Bucket | null;
   /** Monotonic token total across every observed delta for this agent. */
   cumulative: number;
-  baselines: Map<string, number>;
-  /** True after a disable: the first cumulative value of any key is an opening baseline. */
-  rebaseline: boolean;
+  /** Last seen cumulative counter per usage key, plus the second it was observed. */
+  baselines: Map<string, { value: number; second: number }>;
+  /**
+   * Keys whose next cumulative value is only an opening baseline, recorded by
+   * `rebaseline()` so a key that has not reported since stays a baseline when it returns.
+   */
+  rebaselinedKeys: Set<string>;
+  /**
+   * Last cumulative total per usage key, kept beyond the baseline cap so a key whose
+   * baseline was evicted still advances from its own high-water mark.
+   */
+  highWater: Map<string, number>;
   /** Cumulative counters per usage key, used only for the estimated demo cost. */
   totals: Map<string, UsageTotals>;
   source: EventSource;
@@ -108,30 +117,50 @@ export class MetricAggregator {
     const usageKey = payload.usageKey ?? `${event.source.integrationId}:${event.source.connectionId}:${payload.model ?? ''}`;
     const baselineKey = `${usageKey}:${counterEpoch}`;
     const total = usageTotal(payload);
-    const previous = series.baselines.get(baselineKey);
+    const previous = series.baselines.get(baselineKey)?.value;
     let delta = 0;
     if (payload.usageMode === 'cumulative') {
-      // The first cumulative observation of a key is the session's opening value;
-      // count it from the implicit zero baseline so charts are not blank until a
-      // second update arrives. After a disable the first value is only the new
-      // opening baseline: it covers the disabled interval and must not become a delta.
-      delta = previous === undefined
-        ? (series.rebaseline ? 0 : total)
-        : Math.max(0, total - previous);
+      if (previous === undefined) {
+        // No baseline: a key rebaselined by a disable opens at its current value, a
+        // brand-new key counts from the implicit zero baseline so charts are not blank
+        // until a second update arrives, and a key whose baseline was evicted by the cap
+        // advances only from its own high-water mark instead of replaying the whole total.
+        delta = series.rebaselinedKeys.has(baselineKey)
+          ? 0
+          : Math.max(0, total - (series.highWater.get(baselineKey) ?? 0));
+      } else {
+        delta = Math.max(0, total - previous);
+      }
+      // The key has now been seen since the rebaseline, so later observations are deltas.
+      series.rebaselinedKeys.delete(baselineKey);
       // Delete then set so an actively reported key moves to the newest position and
       // the cap evicts the least recently used baseline instead of a live one.
       series.baselines.delete(baselineKey);
-      series.baselines.set(baselineKey, Math.max(previous ?? 0, total));
+      series.baselines.set(baselineKey, { value: Math.max(previous ?? 0, total), second });
+      this.trackHighWater(series, baselineKey, total, true);
     } else if (payload.usageMode === 'delta') {
       delta = Math.max(0, total);
     } else {
       delta = previous === undefined ? 0 : Math.max(0, total - previous);
       series.baselines.delete(baselineKey);
-      series.baselines.set(baselineKey, total);
+      series.baselines.set(baselineKey, { value: total, second });
+      series.rebaselinedKeys.delete(baselineKey);
+      this.trackHighWater(series, baselineKey, total, false);
     }
     if (series.baselines.size > 16) {
+      // Prefer a baseline whose key has gone idle beyond the bucket window; a key still
+      // reporting keeps its baseline, so its next total is diffed instead of spiking.
+      const idleBefore = second - this.bucketSeconds;
       const oldest = series.baselines.keys().next().value;
-      if (oldest !== undefined) series.baselines.delete(oldest);
+      let idle: string | undefined;
+      for (const [key, baseline] of series.baselines) {
+        if (baseline.second <= idleBefore) {
+          idle = key;
+          break;
+        }
+      }
+      const evicted = idle ?? oldest;
+      if (evicted !== undefined) series.baselines.delete(evicted);
     }
     this.trackTotals(series, baselineKey, payload);
     if (delta <= 0) {
@@ -382,6 +411,22 @@ export class MetricAggregator {
     }
   }
 
+  /**
+   * Last cumulative total per usage key. The cap is wider than the baseline cap (16) and a
+   * key only leaves it when it is the least recently reported, so an evicted baseline still
+   * has a high-water mark to advance from.
+   */
+  private trackHighWater(series: AgentSeries, key: string, total: number, monotonic: boolean): void {
+    const previous = series.highWater.get(key) ?? 0;
+    series.highWater.delete(key);
+    series.highWater.set(key, monotonic ? Math.max(previous, total) : total);
+    while (series.highWater.size > 64) {
+      const oldest = series.highWater.keys().next().value;
+      if (oldest === undefined) break;
+      series.highWater.delete(oldest);
+    }
+  }
+
   purge(workSessionId: string): void {
     for (const [key, series] of this.agents) {
       if (series.workSessionId === workSessionId) this.agents.delete(key);
@@ -396,8 +441,10 @@ export class MetricAggregator {
   rebaseline(matches: (integrationId: string) => boolean): void {
     for (const series of this.agents.values()) {
       if (!matches(series.source.integrationId)) continue;
+      // Snapshot the known keys first: each one's next cumulative value is only an opening
+      // baseline, while a key seen for the first time afterwards keeps its normal delta.
+      series.rebaselinedKeys = new Set(series.baselines.keys());
       series.baselines.clear();
-      series.rebaseline = true;
     }
   }
 
@@ -422,7 +469,7 @@ export class MetricAggregator {
     }
     const created: AgentSeries = {
       workSessionId, agentId, buckets: [], current: null, cumulative: 0, baselines: new Map(),
-      rebaseline: false, totals: new Map(), source,
+      rebaselinedKeys: new Set(), highWater: new Map(), totals: new Map(), source,
     };
     this.agents.set(key, created);
     return created;

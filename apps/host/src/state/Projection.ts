@@ -508,10 +508,13 @@ export class Projection {
 
   /** True when the runtime session is unknown or belongs to an enabled agent. */
   acceptsRuntimeSession(runtimeSessionId: Id): boolean {
+    let shared = false;
     for (const agent of this.agents.values()) {
-      if (agent.runtimeSessionIds.includes(runtimeSessionId)) return this.isAgentVisible(agent.id);
+      if (!agent.runtimeSessionIds.includes(runtimeSessionId)) continue;
+      if (this.isAgentVisible(agent.id)) return true;
+      shared = true;
     }
-    return true;
+    return !shared;
   }
 
   private rememberIntegration(id: Id, integrationId: Id): void {
@@ -555,8 +558,9 @@ export class Projection {
     const rollups = closing ? [] : this.buildRollups(nowMs, groups);
     const computedSamples = closing ? [] : this.buildSamples(nowMs);
     const mergedSamples = closing ? [] : this.boundSamples(computedSamples, samples);
-    const tasks = closing ? [] : [...this.tasks.values()];
-    const worktrees = closing ? [] : [...this.worktrees.values()];
+    const tasks = closing ? [] : [...this.tasks.values()]
+      .filter((task) => this.acceptsAgent(task.ownerAgentId ?? this.taskAgents.get(task.id)));
+    const worktrees = closing ? [] : [...this.worktrees.values()].filter((worktree) => this.acceptsAgent(worktree.ownerAgentId));
     const projects = closing ? [] : [...this.projects.values()].map((project) =>
       this.hideProjectNames() ? { ...project, name: project.id } : project);
     const alerts = closing ? [] : [...this.alerts.values()].map(({ alert }) => alert).filter((alert) => this.acceptsAlert(alert));
@@ -783,10 +787,14 @@ export class Projection {
     const isFresh = nowMs - this.stalenessMs;
     for (const [id, metrics] of this.metrics) {
       if (!this.agents.has(id) || !this.isAgentVisible(id)) continue;
-      const totalsAt = timestampMs(this.ownTotals(id).asOf ?? undefined);
-      const throughputAt = timestampMs(metrics.throughput?.asOf);
-      if ((totalsAt !== null && totalsAt >= wasFresh && totalsAt < isFresh) ||
-          (throughputAt !== null && throughputAt >= wasFresh && throughputAt < isFresh)) return true;
+      const times = [
+        timestampMs(this.ownTotals(id).asOf ?? undefined),
+        timestampMs(metrics.throughput?.asOf),
+        timestampMs(metrics.contextUsed?.asOf),
+        timestampMs(metrics.contextMax?.asOf),
+        timestampMs(metrics.responseDuration?.asOf),
+      ];
+      if (times.some((at) => at !== null && at >= wasFresh && at < isFresh)) return true;
     }
     return false;
   }
@@ -1294,7 +1302,7 @@ export class Projection {
     return {
       workSessionId: this.workSessionId ?? '',
       metric,
-      scope: { kind: 'workSession', id: this.workSessionId ?? '' },
+      scope: { kind: 'workSession', id: label },
       source: resolvedSource,
       measurement: measuredNumber(value, totals.quality, totals.asOf, `aggregate for ${label}`, nowMs, this.stalenessMs),
       unit: 'tokens',

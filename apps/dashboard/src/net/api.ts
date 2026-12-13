@@ -8,6 +8,8 @@ export const DEVICE_ID_STORAGE_KEY = 'aidash.deviceId';
 export const TOKEN_ISSUED_AT_STORAGE_KEY = 'aidash.tokenIssuedAt';
 /** Device credentials are rotated on this cadence. */
 export const TOKEN_ROTATION_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
+/** A rotation POST may not hang the dashboard's rotation check forever. */
+export const TOKEN_ROTATION_TIMEOUT_MS = 10_000;
 
 export function readDeviceToken(): string | null {
   try {
@@ -40,11 +42,19 @@ export function readTokenIssuedAt(): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** Persist the one-time credential together with the metadata a later rotation needs. */
+/**
+ * Persist the one-time credential together with the metadata a later rotation needs.
+ * The token is written last: a partial save leaves this dashboard unpaired (which
+ * rotation reports correctly) rather than holding a token it cannot identify.
+ */
 export function saveDeviceCredential(deviceId: string, token: string, issuedAt = Date.now()): void {
-  window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
-  window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
-  window.localStorage.setItem(TOKEN_ISSUED_AT_STORAGE_KEY, String(issuedAt));
+  try {
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
+    window.localStorage.setItem(TOKEN_ISSUED_AT_STORAGE_KEY, String(issuedAt));
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    throw new Error('This browser could not save the device credential. Allow site storage and try again.');
+  }
 }
 
 /** True when the stored credential has reached the rotation limit. */
@@ -139,8 +149,8 @@ export async function getJson<T>(path: string, options: ApiOptions = {}): Promis
   return (await response.json()) as T;
 }
 
-export async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await apiFetch(path, { method: 'POST', body });
+export async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await apiFetch(path, { method: 'POST', body, ...(signal ? { signal } : {}) });
   if (!response.ok) throw new ApiRequestError(response.status, await readError(response));
   return (await response.json()) as T;
 }
@@ -169,6 +179,7 @@ export function rotateOwnTokenIfDue(now = Date.now()): Promise<OwnRotationOutcom
     try {
       const rotated = await postJson<RotateDeviceResponse>(
         `/api/v1/pair/devices/${encodeURIComponent(deviceId)}/rotate`, {},
+        AbortSignal.timeout(TOKEN_ROTATION_TIMEOUT_MS),
       );
       saveDeviceCredential(rotated.deviceId, rotated.deviceToken);
       return 'rotated';
