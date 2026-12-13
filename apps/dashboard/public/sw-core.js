@@ -82,7 +82,14 @@
 
   function navigationResponse(caches, request, fetchImpl, timeoutMs) {
     return caches.open(SHELL_CACHE).then(function (cache) {
-      return withTimeout(fetchImpl(request), timeoutMs || NAVIGATION_TIMEOUT_MS).then(function (response) {
+      var network = fetchImpl(request);
+      // Cache a slow-but-successful response even if it loses the timeout
+      // race, so a consistently slow host still warms the shell cache.
+      network.then(function (response) {
+        if (!isShellResponse(response)) return undefined;
+        return remember(cache, SHELL_URL, response.clone());
+      }, function () { return undefined; });
+      return withTimeout(network, timeoutMs || NAVIGATION_TIMEOUT_MS).then(function (response) {
         if (!isShellResponse(response)) return response;
         return remember(cache, SHELL_URL, response.clone()).then(function () {
           return response;

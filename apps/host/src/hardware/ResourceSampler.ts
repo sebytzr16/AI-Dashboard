@@ -76,6 +76,7 @@ export class ResourceSampler {
 
   private gpuCapable = false;
   private gpuUnavailable = false;
+  private gpuNullReadings = 0;
   private lastGpuAt = 0;
   private lastGpu: GpuReading | null = null;
 
@@ -172,10 +173,20 @@ export class ResourceSampler {
     try {
       const reading = await this.gpuProbe();
       this.lastGpu = reading;
-      if (reading) this.gpuCapable = true;
+      if (reading) {
+        this.gpuCapable = true;
+        this.gpuNullReadings = 0;
+      } else {
+        // Repeated null/unparsable readings (e.g. nvidia-smi present, no GPU):
+        // stop respawning the probe every interval.
+        this.gpuNullReadings++;
+        if (this.gpuNullReadings >= 3) this.gpuUnavailable = true;
+      }
       return reading;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') this.gpuUnavailable = true;
+    } catch {
+      // Any probe failure (missing binary, non-zero exit with no GPU, timeout)
+      // marks GPU unavailable instead of forking again every interval.
+      this.gpuUnavailable = true;
       this.lastGpu = null;
       return null;
     }

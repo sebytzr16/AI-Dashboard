@@ -30,7 +30,11 @@ export function MinuteChart({ values, label, height = 92, tone = 'cyan', slots }
   // (newest) edge instead of one block stretched across the card.
   const slotCount = Math.max(values.length, slots ?? 0);
   const offset = slotCount - values.length;
-  const barWidth = Math.max(1, (width - padding * 2 - gap * (slotCount - 1)) / slotCount);
+  // Scale geometry by slotCount (no 1px floor): a fixed floor pushes bars
+  // thousands of units past the 240-unit viewBox on 4h/24h ranges.
+  const slotWidth = (width - padding * 2) / slotCount;
+  const barGap = Math.min(gap, slotWidth * 0.25);
+  const barWidth = Math.max(0, slotWidth - barGap);
   const chartHeight = height - padding * 2 - 12;
 
   return (
@@ -47,7 +51,7 @@ export function MinuteChart({ values, label, height = 92, tone = 'cyan', slots }
       {values.map((value, index) => {
         const count = Number.isFinite(value) ? value : 0;
         const barHeight = (count / peak) * chartHeight;
-        const x = padding + (offset + index) * (barWidth + gap);
+        const x = padding + (offset + index) * slotWidth;
         const y = height - padding - barHeight;
         return (
           <rect

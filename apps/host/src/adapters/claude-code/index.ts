@@ -288,8 +288,17 @@ export class ClaudeCodeAdapter implements Adapter {
     this.health = { status: 'connecting', lastEventAt: null };
     const startup = this.seedStartup();
     this.collection = startup;
-    await startup;
-    if (!this.isCurrent(generation)) return;
+    try {
+      await startup;
+    } catch (error) {
+      // A failed seed must not leave the adapter stuck as already connected.
+      if (this.generation === generation) this.resetConnection();
+      throw error;
+    }
+    if (!this.isCurrent(generation)) {
+      if (this.generation === generation) this.resetConnection();
+      return;
+    }
     this.lastFullScanAt = this.index.isEmpty() ? 0 : Date.now();
     const found = this.tailers.size;
     this.health = found > 0 || !this.index.isEmpty()
@@ -352,7 +361,13 @@ export class ClaudeCodeAdapter implements Adapter {
     const connection = this.connection;
     if (!connection) return [];
     const result: RuntimeSession[] = [];
-    for (const state of this.sessions.values()) {
+    // Newest first so the cap hides the oldest sessions, not the active ones.
+    const states = [...this.sessions.values()].sort((left, right) => {
+      const leftMs = left.lastObservedAt ? Date.parse(left.lastObservedAt) : Number.NaN;
+      const rightMs = right.lastObservedAt ? Date.parse(right.lastObservedAt) : Number.NaN;
+      return (Number.isFinite(rightMs) ? rightMs : 0) - (Number.isFinite(leftMs) ? leftMs : 0);
+    });
+    for (const state of states) {
       if (result.length >= MAX_LISTED_SESSIONS) break;
       result.push({
         id: state.runtimeSessionId,
@@ -598,6 +613,23 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   private forgetPath(path: string): void {
+    const meta = this.pathMeta.get(path);
+    const agentKeys = new Set<string>([
+      ...(meta?.agents ? meta.agents.keys() : []),
+      ...this.pendingStartup.filter((session) => session.filePath === path).map((session) => session.agentKey),
+    ]);
+    // Drops sessions created from this file (and its path metadata) first.
+    this.resetPathMetadata(path);
+    if (this.connection) {
+      for (const key of agentKeys) {
+        const runtimeSessionId = `${this.id}:${this.connection.connectionId}:${key}`;
+        this.sessions.delete(runtimeSessionId);
+        this.usageTotals.delete(runtimeSessionId);
+        const buffer = this.contentByAgent.get(runtimeSessionId);
+        buffer?.purge();
+        this.contentByAgent.delete(runtimeSessionId);
+      }
+    }
     this.index.forget(path);
     this.pathMeta.delete(path);
     this.startupFiles.delete(path);
@@ -758,6 +790,8 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   private storeSession(state: SessionState): void {
+    // Delete-then-set so re-storing refreshes recency, like storeAgent.
+    this.sessions.delete(state.runtimeSessionId);
     if (this.sessions.size >= 256) {
       const oldest = this.sessions.keys().next().value;
       if (oldest !== undefined) this.sessions.delete(oldest);
@@ -1160,6 +1194,11 @@ export class ClaudeCodeAdapter implements Adapter {
     const spawnToolUseId = child ? this.spawnToolUseIdFor(line, subagentMeta) : null;
 
     let state = this.sessions.get(runtimeSessionId);
+    if (state) {
+      // Refresh recency so the eviction cap drops idle sessions before active ones.
+      this.sessions.delete(runtimeSessionId);
+      this.sessions.set(runtimeSessionId, state);
+    }
     if (!state) {
       const projectId = projectIdFor(line.cwd ?? meta?.cwd ?? null);
       this.rememberProject(projectId, line.cwd ?? meta?.cwd ?? null);
