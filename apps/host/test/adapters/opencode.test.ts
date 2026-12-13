@@ -534,6 +534,38 @@ describe('OpenCode readonly adapter', () => {
     }
   });
 
+  it('selects timed parts in cursor order so reserved untimed rows cannot skip one', () => {
+    const { db, path } = createV2Database(fixtureDirectory());
+    const insert = db.prepare(`INSERT INTO session_part
+      (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    // Creation order is the reverse of the update (cursor) order.
+    insert.run('m1', 's', 0, 'tool', 'c1', 5_000, 1_000, '{}');
+    insert.run('m2', 's', 0, 'tool', 'c2', 4_000, 2_000, '{}');
+    insert.run('m3', 's', 0, 'tool', 'c3', 3_000, 3_000, '{}');
+    insert.run('u1', 's', 0, 'tool', 'c4', null, null, '{}');
+
+    const reader = OpenCodeReader.open(path);
+    try {
+      const first = reader.listParts(0, 3, '');
+      const firstIds = first.map((row) => row.id);
+      // The reserved untimed slot leaves room for only two timed rows: they must be the
+      // first two in cursor order, not whichever have the earliest creation time.
+      expect(firstIds).toContain('m1:0');
+      expect(firstIds).not.toContain('m3:0');
+
+      const lastTimed = first
+        .filter((row) => row.timeUpdated !== null)
+        .reduce((best, row) => (!best || (row.timeUpdated ?? 0) > (best.timeUpdated ?? 0)
+          || (row.timeUpdated === best.timeUpdated && row.id > best.id) ? row : best));
+      const second = reader.listParts(lastTimed.timeUpdated ?? 0, 3, lastTimed.id);
+      const allIds = [...firstIds, ...second.map((row) => row.id)];
+      expect(allIds).toEqual(expect.arrayContaining(['m1:0', 'm2:0', 'm3:0']));
+    } finally {
+      reader.close();
+    }
+  });
+
   it('reads legacy deltas and ends the task on a legacy idle message', async () => {
     const directory = fixtureDirectory();
     const { db, path } = createV2Database(directory);

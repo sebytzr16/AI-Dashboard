@@ -78,7 +78,7 @@ describe('Chat Inspector state', () => {
 
   it('drops content when capture turns off or the request fails', () => {
     const state = loaded();
-    const disabled = conversationReducer(state, { type: 'disabled', sessionId: 'ws1', token: 2 });
+    const disabled = conversationReducer(state, { type: 'disabled', sessionId: 'ws1', token: 1 });
     expect(disabled.entries).toHaveLength(0);
     expect(disabled.captureEnabled).toBe(false);
 

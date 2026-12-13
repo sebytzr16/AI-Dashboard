@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, rmdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -137,8 +137,9 @@ describe('pairing routes', () => {
     const complete = await app.inject({
       method: 'POST', url: '/api/v1/pair/complete', remoteAddress: FAKE_LAN,
       headers: { host: LAN_HOST, origin: `http://${LAN_HOST}` },
-      payload: { secret, confirmationCode: invite.code, deviceName: 'Tab' },
+      payload: { code: secret, confirmationCode: invite.code, deviceName: 'Tab' },
     });
+    expect(complete.statusCode).toBe(200);
     const paired = complete.json() as { deviceId: string; deviceToken: string };
     expect(auth.listDevices()).toHaveLength(1);
 
@@ -314,6 +315,52 @@ describe('pairing routes', () => {
     const results = await Promise.all([rotate(), rotate()]);
     expect(results.map((result) => result.statusCode).sort()).toEqual([200, 401]);
     expect(auth.listDevices()).toHaveLength(1);
+  });
+
+  it('survives a host restart: paired and revoked devices persist', async () => {
+    const { auth, dataDir } = await makeApp();
+    const invite = await auth.begin();
+    const paired = await auth.complete({
+      code: secretFrom(invite.pairingUrl), confirmationCode: invite.code, deviceName: 'Tab',
+    }, FAKE_LAN);
+    await auth.flush();
+
+    const reloaded = new AuthService([], { dataDir, port: 4317, lanAddress: () => FAKE_LAN });
+    cleanup.push(async () => { await reloaded.flush(); });
+    expect(reloaded.verifyToken(paired.deviceToken)?.deviceId).toBe(paired.deviceId);
+    expect(reloaded.listDevices()).toHaveLength(1);
+
+    await reloaded.revoke(paired.deviceId);
+    await reloaded.flush();
+
+    const restart = new AuthService([], { dataDir, port: 4317, lanAddress: () => FAKE_LAN });
+    cleanup.push(async () => { await restart.flush(); });
+    expect(restart.verifyToken(paired.deviceToken)).toBeNull();
+    expect(restart.listDevices()).toHaveLength(0);
+  });
+
+  it('starts empty instead of crashing on a corrupt devices file', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'aidash-pair-corrupt-'));
+    writeFileSync(join(dataDir, 'devices.json'), '{not valid json');
+    const auth = new AuthService([], { dataDir, port: 4317, lanAddress: () => FAKE_LAN });
+    cleanup.push(async () => {
+      await auth.flush();
+      rmSync(join(dataDir, 'devices.json'), { force: true });
+      rmdirSync(dataDir);
+    });
+    expect(auth.listDevices()).toEqual([]);
+    expect(auth.verifyToken('anything')).toBeNull();
+
+    const shapedDir = mkdtempSync(join(tmpdir(), 'aidash-pair-corrupt-'));
+    writeFileSync(join(shapedDir, 'devices.json'), JSON.stringify({ devices: 'nope' }));
+    const shaped = new AuthService([], { dataDir: shapedDir, port: 4317, lanAddress: () => FAKE_LAN });
+    cleanup.push(async () => {
+      await shaped.flush();
+      rmSync(join(shapedDir, 'devices.json'), { force: true });
+      rmdirSync(shapedDir);
+    });
+    expect(shaped.listDevices()).toEqual([]);
+    expect(shaped.verifyToken('anything')).toBeNull();
   });
 });
 

@@ -773,9 +773,28 @@ export function relationshipTree(
     return { agent, index: indexById.get(agent.id) ?? 0, children };
   }
 
-  return agents
+  const roots = agents
     .filter((agent) => !agent.parentAgentId || !byId.has(agent.parentAgentId))
     .map((agent) => build(agent, 0, new Set<string>()));
+
+  // Malformed parent data (a cycle or a self-parent) never reaches a root above,
+  // so append every agent unreachable from the roots as one flat extra root instead
+  // of letting it vanish from the graph. Agents merely cut off by maxDepth stay
+  // truncated, as before. Flat roots keep a cyclic agent from appearing under more
+  // than one fallback tree.
+  const reachable = new Set<string>();
+  const queue = agents.filter((agent) => !agent.parentAgentId || !byId.has(agent.parentAgentId));
+  for (let index = 0; index < queue.length; index += 1) {
+    const agent = queue[index]!;
+    if (reachable.has(agent.id)) continue;
+    reachable.add(agent.id);
+    for (const child of childrenByParent.get(agent.id) ?? []) queue.push(child);
+  }
+  for (const agent of agents) {
+    if (reachable.has(agent.id)) continue;
+    roots.push({ agent, index: indexById.get(agent.id) ?? 0, children: [] });
+  }
+  return roots;
 }
 
 export function reviewerIds(tasks: readonly Task[]): ReadonlySet<string> {
@@ -890,7 +909,7 @@ export function eventDetail(
     case 'review.passed':
     case 'review.rejected': {
       const parts: string[] = [];
-      if (event.payload.stage) parts.push(`Stage: ${event.payload.stage}`);
+      if (event.payload.stage) parts.push(`Stage: ${maskTaskText(event.payload.stage, privacyMode)}`);
       if (!privacyMode && event.payload.summary) parts.push(event.payload.summary);
       return parts.length ? parts.join(' · ') : null;
     }
@@ -908,6 +927,7 @@ export function eventDetail(
       return parts.length ? parts.join(' · ') : null;
     }
     case 'adapter.health': {
+      if (privacyMode) return `Adapter ${event.payload.status}`;
       return event.payload.reason ?? `Adapter ${event.payload.status}`;
     }
     case 'process.resource': {
@@ -920,6 +940,7 @@ export function eventDetail(
     case 'agent.started':
     case 'agent.idle':
     case 'agent.stopped': {
+      if (privacyMode) return null;
       return event.payload.activity ?? null;
     }
     default:
@@ -928,12 +949,11 @@ export function eventDetail(
 }
 
 /**
- * Privacy mode must hide free-text task titles and review summaries from the feed,
- * and mask git branches the same way the Git panel does.
+ * Privacy mode must hide free-text task titles and review summaries from the feed;
+ * the git branch is masked by `eventSummary`, which receives the worktree index.
  */
 function redactEvent(
   event: NormalizedEvent,
-  worktreeIndex?: ReadonlyMap<string, number>,
 ): NormalizedEvent {
   switch (event.type) {
     case 'task.assigned':
@@ -948,21 +968,19 @@ function redactEvent(
     case 'review.requested':
     case 'review.passed':
     case 'review.rejected': {
-      const { summary: _summary, ...payload } = event.payload;
+      const { summary: _summary, stage: _stage, ...payload } = event.payload;
       return { ...event, payload };
     }
-    case 'git.changed': {
-      return {
-        ...event,
-        payload: {
-          ...event.payload,
-          branch: maskWorktreeLabel(
-            event.payload.branch,
-            worktreePosition(event, worktreeIndex),
-            true,
-          ),
-        },
-      };
+    case 'adapter.health': {
+      const { reason: _reason, ...payload } = event.payload;
+      return { ...event, payload };
+    }
+    case 'agent.started':
+    case 'agent.status':
+    case 'agent.idle':
+    case 'agent.stopped': {
+      const { activity: _activity, ...payload } = event.payload;
+      return { ...event, payload };
     }
     case 'alert.raised': {
       return { ...event, payload: { ...event.payload, title: PRIVACY_PLACEHOLDER } };
@@ -997,11 +1015,11 @@ export function eventRows(
     .slice(-limit)
     .reverse()
     .map((event) => {
-      const display = privacyMode ? redactEvent(event, worktreeIndex) : event;
+      const display = privacyMode ? redactEvent(event) : event;
       return {
         id: event.eventId,
         time: eventTime(event),
-        text: eventSummary(display, index, privacyMode),
+        text: eventSummary(display, index, privacyMode, worktreeIndex),
         category: eventCategory(event.type),
         tag: eventTag(event),
         detail: eventDetail(event, privacyMode, worktreeIndex),

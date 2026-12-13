@@ -55,6 +55,18 @@ describe('WorkSession end race', () => {
       usageKey: 'turn-1', outputTokens: 10,
     }), { agentId: 'a1', workSessionId: session.id, eventId: 'e2' }))).toBe('queued');
     runtime.bus.flush();
+    expect(runtime.content.append(session.id, 'runtime-1', {
+      id: 'captured-prompt', kind: 'prompt', text: 'captured prompt text', state: 'complete',
+      observedAt: '2026-11-28T10:00:00.000Z',
+    })).toBe(true);
+    expect(runtime.alerts.evaluate(
+      adapterEvent('alert.raised', { alertId: 'alert:one', ruleId: 'test_rule', title: 'Test',
+        summary: 'test' },
+      { agentId: 'a1', workSessionId: session.id, eventId: 'e-alert', severity: 'warning' }) as never,
+      { suppressedAlertRules: [], thresholds: { contextWarnPct: 90, stallMinutes: 5 } } as never,
+    )).toHaveLength(1);
+    expect(runtime.content.count(session.id)).toBe(1);
+    expect(runtime.alerts.count()).toBeGreaterThan(0);
     expect(runtime.store.count()).toBe(2);
     expect(runtime.metrics.count()).toBeGreaterThan(0);
 
@@ -69,6 +81,9 @@ describe('WorkSession end race', () => {
     expect(runtime.metrics.count()).toBe(0);
     expect(runtime.alerts.count()).toBe(0);
     expect(runtime.content.count(session.id)).toBe(0);
+    expect(runtime.content.page(session.id, 'runtime-1', null, 10)).toEqual({
+      messages: [], nextCursor: null, availability: 'capture_disabled',
+    });
 
     const next = runtime.sessions.start();
     expect(next.id).not.toBe(session.id);

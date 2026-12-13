@@ -81,6 +81,30 @@ describe('ClineAdapter', () => {
     await expect(adapter.detect(new AbortController().signal)).resolves.toMatchObject({ detected: true, permissionRequired: false });
   });
 
+  it('reports distinct degraded reasons and repeats a condition only after recovery', async () => {
+    const home = await makeHome('cline-health-episodes');
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createClineAdapter(optionsFor(home));
+    await adapter.connect(options);
+    const internal = adapter as unknown as {
+      pushHealth(events: AdapterEvent[], status: 'degraded', reason: string): void;
+      setHealth(next: { status: 'healthy'; lastEventAt: null }): void;
+    };
+
+    const events: AdapterEvent[] = [];
+    internal.pushHealth(events, 'degraded', 'first read failure');
+    internal.pushHealth(events, 'degraded', 'first read failure');
+    internal.pushHealth(events, 'degraded', 'second read failure');
+    expect(events.map((event) => (event.payload as { reason?: string }).reason))
+      .toEqual(['first read failure', 'second read failure']);
+
+    // The same condition after a recovery is a new episode and must be reported again.
+    internal.setHealth({ status: 'healthy', lastEventAt: null });
+    const afterRecovery: AdapterEvent[] = [];
+    internal.pushHealth(afterRecovery, 'degraded', 'first read failure');
+    expect(afterRecovery).toHaveLength(1);
+  });
+
   it('backfills delta usage, the model id and the task session without prompt content', async () => {
     const home = await makeHome('cline-usage');
     await installTask(home);
@@ -361,8 +385,10 @@ describe('ClineAdapter', () => {
     const { options } = makeConnection({ startedAt: BOUNDARY });
     const adapter = createClineAdapter(optionsFor(home));
     await adapter.connect(options);
+    // The cap must hold on the first poll, not only after a second collection.
     await adapter.collect();
-
+    expect(adapter.getDiagnostics()).toMatchObject({ tasks: 200, readFailures: 0 });
+    await adapter.collect();
     expect(adapter.getDiagnostics()).toMatchObject({ tasks: 200, readFailures: 0 });
   }, 60_000);
 
@@ -459,6 +485,7 @@ describe('ClineAdapter', () => {
     for (const marker of [
       PROMPT_MARKER, REQUEST_MARKER, TOOL_MARKER, ERROR_MARKER, FAILURE_MARKER, GARBAGE_MARKER,
       FILE_MARKER, 'SYNTHETIC HISTORY alpha', 'SYNTHETIC SETTING SECRET',
+      'Synthetic answer part one', 'Synthetic answer part two',
     ]) {
       expect(serialized).not.toContain(marker);
     }
@@ -473,8 +500,17 @@ describe('ClineAdapter', () => {
   it('captureContent on serves only prompts and responses from the bounded buffer', async () => {
     const home = await makeHome('cline-content');
     await installTask(home);
+    const taskDir = join(home, CLINE_TASKS, TASK_ID);
+    await writeFile(join(taskDir, 'api_conversation_history.json'), 'SYNTHETIC HISTORY alpha', 'utf8');
+    await writeFile(join(taskDir, 'settings.json'), '{"apiKey":"SYNTHETIC SETTING SECRET"}', 'utf8');
+
+    const opened: string[] = [];
+    const openFn = async (filePath: string, flags: 'r'): Promise<FileHandle> => {
+      opened.push(filePath);
+      return open(filePath, flags);
+    };
     const { options } = makeConnection({ startedAt: BOUNDARY, captureContent: true });
-    const adapter = createClineAdapter(optionsFor(home));
+    const adapter = createClineAdapter({ ...optionsFor(home), openFn });
     await adapter.connect(options);
     const events = await adapter.collect();
 
@@ -486,9 +522,20 @@ describe('ClineAdapter', () => {
     expect(page.messages[2]?.text).toContain('Synthetic answer part two');
 
     const history = JSON.stringify(page);
-    expect(history).not.toContain(REQUEST_MARKER);
-    expect(history).not.toContain(TOOL_MARKER);
-    expect(JSON.stringify(events)).not.toContain(PROMPT_MARKER);
+    const serializedEvents = JSON.stringify(events);
+    for (const serialized of [history, serializedEvents]) {
+      for (const marker of [
+        REQUEST_MARKER, TOOL_MARKER, ERROR_MARKER, FAILURE_MARKER, GARBAGE_MARKER,
+        'SYNTHETIC HISTORY alpha', 'SYNTHETIC SETTING SECRET',
+      ]) {
+        expect(serialized).not.toContain(marker);
+      }
+    }
+    for (const marker of [PROMPT_MARKER, 'Synthetic answer part one', 'Synthetic answer part two']) {
+      expect(serializedEvents).not.toContain(marker);
+    }
+    expect(opened.every((path) => !path.endsWith('api_conversation_history.json') && !path.endsWith('settings.json'))).toBe(true);
+    expect(opened.some((path) => path.endsWith('ui_messages.json'))).toBe(true);
   });
 
   it('serves Roo Code and Kilo Code from the same task format', async () => {

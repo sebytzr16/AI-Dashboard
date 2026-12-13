@@ -30,6 +30,21 @@ describe('pairing QR display size', () => {
     }
   });
 
+  it('never collapses to zero when available width is below one module per cell', async () => {
+    const modules = moduleCount();
+    const svg = await renderPairingQr(PAIRING_URL);
+
+    for (const availableWidth of [20, 1]) {
+      const width = displayWidth(renderToStaticMarkup(
+        <PairingQr url={PAIRING_URL} svg={svg} availableWidth={availableWidth} />,
+      ));
+      // Scale floors at 1, so even a tiny width yields one full module grid.
+      expect(width).toBe(modules);
+      expect(width).toBeGreaterThan(0);
+      expect(width % modules).toBe(0);
+    }
+  });
+
   it('never grows beyond the 300px pairing target', async () => {
     const modules = moduleCount();
     const svg = await renderPairingQr(PAIRING_URL);

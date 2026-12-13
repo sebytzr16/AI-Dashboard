@@ -12,7 +12,8 @@ import { useDashboard } from '../../store';
 /** Only the browser-side setup flag is stored locally; nothing else is persisted by this screen. */
 export const SETUP_DONE_KEY = 'aidash.setupDone';
 
-export const CONNECTION_NOTICE = 'Local network only · No internet required · Traffic is not encrypted on plain HTTP (metadata only)';
+/** Plain-HTTP notice: it makes no promise about captured content, which never crosses the LAN. */
+export const CONNECTION_NOTICE = 'Local network only · No internet required · Traffic is not encrypted on plain HTTP';
 
 /** Keep the visible listener state aligned with the host's 10 s address watcher. */
 export const LAN_STATUS_REFRESH_MS = 10_000;
@@ -198,7 +199,11 @@ export function buildIntegrationRows(
       enabled,
       // A known host catalog tool may be enabled even when discovery is degraded,
       // because the switch submits an explicit request the host validates itself.
-      canToggle: enabled || detection?.found === true || data?.discovery === 'degraded',
+      // Detection-only tools (no live capability) never offer an enable control;
+      // an already-enabled tool stays toggleable so it can be disabled.
+      canToggle: enabled
+        || (hasLiveCapabilities(tool.capabilities)
+          && (detection?.found === true || data?.discovery === 'degraded')),
       state,
       label: chip.label,
       reason,

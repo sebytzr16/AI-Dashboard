@@ -251,6 +251,7 @@ describe('collectAlerts', () => {
 
 describe('device-local acknowledgement', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     window.localStorage.clear();
     resetAcknowledgedAlertsForTests();
   });

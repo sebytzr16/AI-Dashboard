@@ -266,7 +266,7 @@ export class LoadGenerator {
 
 function codexRecords(agent: AgentState, timestamp: string): string[] {
   const sequence = agent.step;
-  const ordinal = sequence + 2;
+  const ordinal = sequence + 1;
   const step = sequence % 7;
   switch (step) {
     case 0:

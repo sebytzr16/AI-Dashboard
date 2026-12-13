@@ -307,6 +307,8 @@ describe('LmStudioAdapter', () => {
 
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain('Synthetic');
+    expect(JSON.stringify(await adapter.listSessions())).not.toContain('Synthetic');
+    expect(JSON.stringify(adapter.getDiagnostics())).not.toContain('Synthetic');
     expect(eventsOfType(events, 'prompt.created')).toHaveLength(1);
 
     const [session] = await adapter.listSessions();
@@ -330,6 +332,8 @@ describe('LmStudioAdapter', () => {
     expect(noContentEvents.length).toBeGreaterThan(0);
 
     const offSessions = await capturedOff.listSessions();
+    expect(JSON.stringify(offSessions)).not.toContain('Synthetic');
+    expect(JSON.stringify(capturedOff.getDiagnostics())).not.toContain('Synthetic');
     const denied = await capturedOff.getMessageHistory(offSessions[0]?.id ?? '', null, 50);
     expect(denied).toMatchObject({ messages: [], availability: 'capture_disabled' });
   });
@@ -946,6 +950,11 @@ describe('LmStudioAdapter', () => {
     const second = await adapter.collect();
     expect(eventsOfType(second, 'metric.usage')).toHaveLength(3);
     expect(await adapter.listSessions()).toHaveLength(3);
+
+    const serialized = JSON.stringify(first) + JSON.stringify(second)
+      + JSON.stringify(await adapter.listSessions()) + JSON.stringify(adapter.getDiagnostics());
+    expect(serialized).not.toContain('x'.repeat(1024));
+    expect(serialized.length).toBeLessThan(1024 * 1024);
   });
 
   it('reports counters the source never reported as unavailable, not zero', async () => {
@@ -1193,5 +1202,10 @@ describe('LmStudioAdapter', () => {
     expect(eventsOfType(events, 'adapter.health').some((event) => event.payload.reason === 'root_denied')).toBe(true);
     expect(adapter.getDiagnostics()).toMatchObject({ files: 0, sessions: 0 });
     expect(JSON.stringify(events)).not.toContain('secrets');
+
+    const serializedMeta = JSON.stringify(adapter.getHealth()) + JSON.stringify(adapter.getDiagnostics());
+    expect(serializedMeta).not.toContain('secrets');
+    expect(serializedMeta).not.toContain(JSON.stringify(deniedRoot).slice(1, -1));
+    expect(serializedMeta).not.toContain(JSON.stringify(home).slice(1, -1));
   });
 });

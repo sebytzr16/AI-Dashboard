@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -87,9 +87,15 @@ describe('soak synthetic sessions', () => {
       signal: new AbortController().signal,
     });
     try {
+      const beforeContent = readFileSync(sessions.paths.codexFile, 'utf8');
       await sessions.appendOne(new Date().toISOString());
+      const beforeStat = statSync(sessions.paths.codexFile);
       const events = await adapter.collect();
       expect(events.some((event: AdapterEvent) => event.type === 'metric.usage')).toBe(true);
+      expect(readFileSync(sessions.paths.codexFile, 'utf8') + '\n').toContain(beforeContent);
+      const afterStat = statSync(sessions.paths.codexFile);
+      expect(afterStat.size).toBeGreaterThanOrEqual(beforeStat.size);
+      expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
     } finally {
       await adapter.disconnect();
     }
@@ -111,9 +117,15 @@ describe('soak synthetic sessions', () => {
       signal: new AbortController().signal,
     });
     try {
+      const beforeContent = readFileSync(sessions.paths.claudeFile, 'utf8');
       await sessions.appendOne(new Date().toISOString());
+      const beforeStat = statSync(sessions.paths.claudeFile);
       const events = await adapter.collect();
       expect(events.some((event: AdapterEvent) => event.type === 'metric.usage')).toBe(true);
+      expect(readFileSync(sessions.paths.claudeFile, 'utf8') + '\n').toContain(beforeContent);
+      const afterStat = statSync(sessions.paths.claudeFile);
+      expect(afterStat.size).toBeGreaterThanOrEqual(beforeStat.size);
+      expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
     } finally {
       await adapter.disconnect();
     }

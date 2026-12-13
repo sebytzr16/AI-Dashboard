@@ -34,6 +34,14 @@ export function probeAddresses(lastOrigin: string): string[] {
   if (!match || LOOPBACKHOSTS.has(url.hostname.toLowerCase())) return addresses;
   const octets = match.slice(1).map(Number);
   if (octets.some((octet) => octet > 255)) return addresses;
+  // Only a private LAN is worth sweeping; a routable address would fan the probes
+  // out onto the internet. Loopback already returned above.
+  const first = octets[0];
+  const second = octets[1];
+  const isPrivate = first === 10 ||
+    (first === 172 && second !== undefined && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+  if (!isPrivate) return addresses;
 
   const prefix = `${octets[0]}.${octets[1]}.${octets[2]}`;
   const self = octets[3];
@@ -63,6 +71,9 @@ async function probeOrigin(origin: string, fetchImpl: typeof fetch, outer: Abort
       // CORS, not no-cors: an opaque answer cannot prove which service answered,
       // so a router, captive portal or unrelated 404 on the port must not match.
       mode: 'cors',
+      // A redirect could carry the probe off the LAN; a redirected answer never
+      // proves the host is at this candidate, so fail the probe instead.
+      redirect: 'error',
       signal: controller.signal,
     });
     if (!response.ok) return false;

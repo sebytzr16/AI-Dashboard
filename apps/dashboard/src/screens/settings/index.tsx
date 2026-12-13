@@ -1,5 +1,5 @@
 import { Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IntegrationsResponse, SettingsResponse, ToolIntegration, WorkSession } from '@aidash/contracts';
 import { EmptyState, SkeletonPanel } from '../../components/ui';
 import { useDashboard } from '../../store';
@@ -65,16 +65,27 @@ export function DashboardSettingsScreen() {
     applySavedSettingsToStore(next);
   }, []);
 
+  // Sequence guard: only the newest refresh may write state, so an older
+  // response finishing late cannot overwrite newer data or clear its loading.
+  const integrationsRequest = useRef(0);
+
+  useEffect(() => () => {
+    integrationsRequest.current += 1;
+  }, []);
+
   const refreshIntegrations = useCallback(async (): Promise<void> => {
+    const requestId = ++integrationsRequest.current;
     setIntegrationsLoading(true);
     try {
       const next = await loadIntegrations();
+      if (requestId !== integrationsRequest.current) return;
       setIntegrations(next);
       setIntegrationsError(null);
     } catch (caught) {
+      if (requestId !== integrationsRequest.current) return;
       setIntegrationsError(errorText(caught, 'Integration discovery is unavailable.'));
     } finally {
-      setIntegrationsLoading(false);
+      if (requestId === integrationsRequest.current) setIntegrationsLoading(false);
     }
   }, []);
 

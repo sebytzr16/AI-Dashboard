@@ -645,6 +645,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
       // so the snapshot it pushes already reflects the new state.
       return integrationConnection(integrationId, label, enabled && sessions.current()?.status === 'active');
     },
+    sourceRoots: () => discovery.sourceRoots(),
   };
   // Snapshots describe integrations the same way the integrations route does; observed
   // adapter ids and demo ids resolve to the catalog id so fixture connections match.
@@ -731,7 +732,10 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     });
     registerIntegrationRoutes(app, snapshot, { ...integrationDeps, localOnly, enablement: integrationEnablement });
     registerConversationRoutes(app, content, sessions, (runtimeSessionId) => projection.acceptsRuntimeSession(runtimeSessionId));
-    registerAgentConversationRoutes(app, { content, sessions, snapshot, acceptsAgent });
+    registerAgentConversationRoutes(app, {
+      content, sessions, snapshot, acceptsAgent,
+      acceptsRuntimeSession: (runtimeSessionId) => projection.acceptsRuntimeSession(runtimeSessionId),
+    });
     registerSettingsRoutes(app, snapshot, {
       settings: settingsService,
       auth,
@@ -779,7 +783,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     stopSources();
     runtime.stop();
     hub?.close();
-    await app.close();
+    await app.close().catch(() => undefined);
     throw error;
   }
 }

@@ -113,7 +113,7 @@ export function parseClineUiMessages(value: unknown): ClineTaskMessage[] | null 
     const say = type === 'say' ? stringOrNull(item['say']) : null;
     const ask = type === 'ask' ? stringOrNull(item['ask']) : null;
     const rawText = typeof item['text'] === 'string' ? item['text'] : null;
-    const text = rawText === null ? null : rawText.slice(0, MAX_MESSAGE_TEXT);
+    const text = say === 'api_req_started' || rawText === null ? null : rawText.slice(0, MAX_MESSAGE_TEXT);
     const partial = item['partial'] === true;
     // Parse the counters from the untruncated row text; `request` is ignored there.
     const usage = say === 'api_req_started' && !partial ? parseRequestInfo(rawText) : null;

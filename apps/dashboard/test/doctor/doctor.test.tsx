@@ -193,6 +193,27 @@ describe('Doctor screen', () => {
     expect(text).toContain('[redacted');
   });
 
+  it('redacts common roots even when a component has Unicode or punctuation', () => {
+    const text = redactReportText([
+      '/home/alice/proj-café/session.jsonl',
+      '/tmp/build(1)/out.log',
+      '/Users/alice/Résumé.txt',
+      '/var/log/app[1].log',
+    ].join('\n'));
+
+    for (const fragment of ['café', 'ésumé', 'out.log', 'session.jsonl', 'app[1]']) {
+      expect(text).not.toContain(fragment);
+    }
+    expect(text).toContain('[redacted path]');
+  });
+
+  it('redacts a quoted Windows path whose filename contains an apostrophe', () => {
+    const text = redactReportText('Error opening "C:\\Users\\alice\\O\'Brien\\secret-project\\session.jsonl"');
+    expect(text).not.toContain("O'Brien");
+    expect(text).not.toContain('session.jsonl');
+    expect(text).toContain('[redacted path]');
+  });
+
   it('redacts secrets that reach an allowed report field instead of only omitting reasons', () => {
     const report = buildDoctorReport({
       health: { status: 'ok', version: 'sk-live-ABCDEFGH12345678', schemaVersion: 1 },

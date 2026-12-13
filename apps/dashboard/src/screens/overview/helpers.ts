@@ -1,6 +1,6 @@
 import { EVENT_FEED_CLASS } from '@aidash/contracts';
 import type { AgentInstance, EventType, NormalizedEvent } from '@aidash/contracts';
-import { maskAgentName, maskTaskText } from '../../store/privacy';
+import { maskAgentName, maskTaskText, maskWorktreeLabel } from '../../store/privacy';
 
 export type TimelineCategory =
   | 'agent' | 'task' | 'tool' | 'git' | 'review' | 'alert' | 'message' | 'failed' | 'health';
@@ -173,12 +173,13 @@ export function eventSummary(
   event: NormalizedEvent,
   agents: ReadonlyMap<string, { agent: AgentInstance; index: number }>,
   privacyMode: boolean,
+  worktreeIndex?: ReadonlyMap<string, number>,
 ): string {
   const agent = event.agentId ? agents.get(event.agentId) : undefined;
   const agentName = agent ? maskAgentName(agent.agent.name, agent.index, privacyMode) : 'Agent';
   switch (event.type) {
     case 'agent.started': return `${agentName} started${event.payload.role ? ` as ${event.payload.role}` : ''}`;
-    case 'agent.status': return `${agentName} is ${event.payload.status.replace(/_/g, ' ')}${event.payload.activity ? `: ${event.payload.activity}` : ''}`;
+    case 'agent.status': return `${agentName} is ${event.payload.status.replace(/_/g, ' ')}${event.payload.activity ? `: ${maskTaskText(event.payload.activity, privacyMode)}` : ''}`;
     case 'agent.idle': return `${agentName} is idle`;
     case 'agent.stopped': return `${agentName} stopped`;
     case 'task.assigned': return taskSummary('Task assigned', event.payload.title, privacyMode);
@@ -190,11 +191,18 @@ export function eventSummary(
     case 'tool.started': return `${agentName} started ${event.payload.tool}`;
     case 'tool.completed': return `${agentName} finished ${event.payload.tool}`;
     case 'tool.failed': return `${agentName}: ${event.payload.tool} failed`;
-    case 'git.changed': return `Git change${event.payload.branch ? ` on ${event.payload.branch}` : ''}`;
-    case 'review.requested': return `Review requested${event.payload.stage ? `: ${event.payload.stage}` : ''}`;
-    case 'review.passed': return `Review passed${event.payload.summary ? `: ${event.payload.summary}` : ''}`;
-    case 'review.rejected': return `Review rejected${event.payload.summary ? `: ${event.payload.summary}` : ''}`;
-    case 'alert.raised': return event.payload.title;
+    case 'git.changed': {
+      // Branch names can carry a project name, so privacy mode masks them like the
+      // workflow feed does rather than rendering the raw value.
+      const position = event.worktreeId && worktreeIndex ? worktreeIndex.get(event.worktreeId) ?? 0 : 0;
+      const branch = event.payload.branch
+        ? maskWorktreeLabel(event.payload.branch, position, privacyMode) : null;
+      return `Git change${branch ? ` on ${branch}` : ''}`;
+    }
+    case 'review.requested': return `Review requested${event.payload.stage ? `: ${maskTaskText(event.payload.stage, privacyMode)}` : ''}`;
+    case 'review.passed': return `Review passed${event.payload.summary ? `: ${maskTaskText(event.payload.summary, privacyMode)}` : ''}`;
+    case 'review.rejected': return `Review rejected${event.payload.summary ? `: ${maskTaskText(event.payload.summary, privacyMode)}` : ''}`;
+    case 'alert.raised': return maskTaskText(event.payload.title, privacyMode);
     case 'prompt.created': return `${agentName}: prompt metadata only`;
     case 'response.started': return `${agentName}: response started`;
     case 'response.delta': return `${agentName}: response streaming`;

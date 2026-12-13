@@ -219,6 +219,17 @@ describe('pairing invitations', () => {
 });
 
 describe('USB handoff confirmation', () => {
+  /** Begin a USB invitation and redeem it from the tablet, leaving it unconfirmed by the host. */
+  async function pendingUsb(auth: AuthService): Promise<{ deviceToken: string; usbOrigin: string }> {
+    const invitation = auth.beginUsb();
+    const usbOrigin = `http://${FAKE_LAN}:4317`;
+    const pending = await auth.complete({
+      code: invitation.secret, confirmationCode: invitation.code, deviceName: 'Tablet',
+    }, '198.51.100.40', undefined, undefined, usbOrigin);
+    expect(pending).toMatchObject({ confirmationRequired: true });
+    return { deviceToken: pending.deviceToken, usbOrigin };
+  }
+
   it('reserves the USB invitation while the confirmation write is pending', async () => {
     const auth = makeAuth({ maxInvitations: 1 });
     const invitation = auth.beginUsb();
@@ -244,6 +255,60 @@ describe('USB handoff confirmation', () => {
     resolveWrite();
     await confirming;
     expect(auth.listDevices()).toHaveLength(1);
+  });
+
+  it('does not authenticate the pending device token before the host confirms', async () => {
+    const auth = makeAuth();
+    const { deviceToken } = await pendingUsb(auth);
+    // The token only exists in the invitation's pending slot, never in the device store.
+    expect(auth.verifyToken(deviceToken)).toBeNull();
+    expect(auth.listDevices()).toEqual([]);
+  });
+
+  it('rejects a confirmation from a different origin and still honours the real one', async () => {
+    const auth = makeAuth();
+    const { deviceToken, usbOrigin } = await pendingUsb(auth);
+    await expect(auth.confirmHandoff(deviceToken, 'http://192.168.1.99:4317', '198.51.100.41'))
+      .rejects.toMatchObject({ code: 'unauthorized', statusCode: 401 });
+    expect(auth.verifyToken(deviceToken)).toBeNull();
+    expect(auth.listDevices()).toEqual([]);
+
+    await expect(auth.confirmHandoff(deviceToken, usbOrigin, '198.51.100.41')).resolves.toBeUndefined();
+    expect(auth.verifyToken(deviceToken)).toMatchObject({ role: 'device' });
+    expect(auth.listDevices()).toHaveLength(1);
+  });
+
+  it('rejects a confirmation without an origin', async () => {
+    const auth = makeAuth();
+    const { deviceToken } = await pendingUsb(auth);
+    await expect(auth.confirmHandoff(deviceToken, '', '198.51.100.41'))
+      .rejects.toMatchObject({ code: 'unauthorized', statusCode: 401 });
+    expect(auth.verifyToken(deviceToken)).toBeNull();
+    expect(auth.listDevices()).toEqual([]);
+  });
+
+  it('rejects a confirmation after the USB invitation has expired', async () => {
+    let now = 0;
+    const auth = makeAuth({ now: () => now });
+    const { deviceToken, usbOrigin } = await pendingUsb(auth);
+    now = 120_000;
+    await expect(auth.confirmHandoff(deviceToken, usbOrigin, '198.51.100.41'))
+      .rejects.toMatchObject({ code: 'unauthorized', statusCode: 401 });
+    expect(auth.verifyToken(deviceToken)).toBeNull();
+    expect(auth.listDevices()).toEqual([]);
+  });
+
+  it('treats a replayed confirmation as an idempotent success', async () => {
+    const auth = makeAuth();
+    const { deviceToken, usbOrigin } = await pendingUsb(auth);
+    await auth.confirmHandoff(deviceToken, usbOrigin, '198.51.100.41');
+    const [device] = auth.listDevices();
+    expect(auth.verifyToken(deviceToken)).toMatchObject({ deviceId: device?.deviceId });
+
+    // Once the token resolves to a stored device, a retried confirmation is a no-op:
+    // it commits before replying, so a lost response must not be reported as a failure.
+    await expect(auth.confirmHandoff(deviceToken, usbOrigin, '198.51.100.41')).resolves.toBeUndefined();
+    expect(auth.listDevices().map(({ deviceId }) => deviceId)).toEqual([device?.deviceId]);
   });
 });
 

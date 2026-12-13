@@ -25,6 +25,10 @@ describe('pairing QR', () => {
     const svg = await renderPairingQr(invite.pairingUrl);
     expect(svg).toContain('<svg');
     expect(svg).toContain('</svg>');
+    // The payload must actually be encoded: same URL repeats, a different URL differs.
+    expect(await renderPairingQr(invite.pairingUrl)).toBe(svg);
+    expect(await renderPairingQr(`${PAIRING_URL}&other=1`)).not.toBe(svg);
+    expect(svg.length).toBeGreaterThan(100);
 
     const call = fetchMock.mock.calls[0];
     expect(call?.[0]).toBe('/api/v1/pair/begin');

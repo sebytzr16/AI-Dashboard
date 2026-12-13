@@ -96,7 +96,9 @@ export class EventStore {
   }
 
   oldestHostSequence(): number | null {
-    return this.recent(1)[0]?.hostSequence ?? null;
+    // recent() returns oldest-first, so the full retained window's first
+    // visible event is the oldest; recent(1) would give the newest instead.
+    return this.recent(this.capacity)[0]?.hostSequence ?? null;
   }
 
   highWaterMark(): number {

@@ -197,6 +197,8 @@ export class LmStudioAdapter implements Adapter {
   private invalidFiles = 0;
   private oversizeFiles = 0;
   private readFailures = 0;
+  private readFailurePending = false;
+  private readFailureReason: string | null = null;
   private seededFiles = 0;
   private seededBytes = 0;
 
@@ -271,6 +273,8 @@ export class LmStudioAdapter implements Adapter {
     this.pollCursor = 0;
     this.boundaryMs = Number.NaN;
     this.rootDenialPending = false;
+    this.readFailurePending = false;
+    this.readFailureReason = null;
     this.listingTruncated = false;
     this.listingTruncatedPending = false;
     this.trackingCapped = false;
@@ -358,6 +362,7 @@ export class LmStudioAdapter implements Adapter {
     const connection = this.connection;
     if (!connection || connection.signal.aborted) return [];
     const events: AdapterEvent[] = [];
+    const failuresAtStart = this.readFailures;
 
     try {
       if (this.files.size === 0) {
@@ -391,6 +396,14 @@ export class LmStudioAdapter implements Adapter {
     if (this.trackingCappedPending) {
       this.trackingCappedPending = false;
       this.emitHealthReason(events, 'tracking_capped', 'tracking_capped');
+    }
+    if (this.readFailures > failuresAtStart) {
+      // One coalesced degraded event per poll, however many files failed.
+      this.flushReadFailureHealth(events);
+    } else {
+      // A failure-free pass (successful reads, or signatures already consumed)
+      // clears a stale read-failure degradation instead of leaving it forever.
+      this.clearReadFailureHealth();
     }
     this.preserveDegradedHealth();
     return events;
@@ -1209,13 +1222,37 @@ export class LmStudioAdapter implements Adapter {
     }, this.eventContext(null));
   }
 
-  private noteReadFailure(error: unknown, events?: AdapterEvent[]): void {
+  private noteReadFailure(error: unknown, _events?: AdapterEvent[]): void {
     this.readFailures++;
     const reason = error instanceof PathDeniedError
       ? 'A denied LM Studio source path was skipped'
       : 'An LM Studio conversation file could not be read';
+    this.readFailureReason = reason;
+    this.readFailurePending = true;
     this.health = { status: 'degraded', lastEventAt: this.health.lastEventAt, reason };
-    if (events) this.pushHealth(events, 'degraded', reason);
+    // No per-failure health event here: collect() coalesces a poll's failures
+    // into a single degraded event (see flushReadFailureHealth).
+  }
+
+  /** Emits the single coalesced read-failure health event for this poll. */
+  private flushReadFailureHealth(events: AdapterEvent[]): void {
+    if (!this.readFailurePending || !this.readFailureReason) return;
+    this.readFailurePending = false;
+    const reason = this.readFailureReason;
+    this.health = { status: 'degraded', lastEventAt: this.health.lastEventAt, reason };
+    this.pushHealth(events, 'degraded', reason);
+  }
+
+  /** Restores health after a failure-free pass clears a read-failure degradation. */
+  private clearReadFailureHealth(): void {
+    const reason = this.readFailureReason;
+    this.readFailureReason = null;
+    this.readFailurePending = false;
+    if (!reason || this.health.reason !== reason) return;
+    const { lastEventAt } = this.health;
+    this.health = this.files.size > 0
+      ? { status: 'healthy', lastEventAt }
+      : { status: 'degraded', lastEventAt, reason: 'No readable LM Studio conversations found' };
   }
 
   private pushHealth(events: AdapterEvent[], status: AdapterHealthPayload['status'], reason: string): void {

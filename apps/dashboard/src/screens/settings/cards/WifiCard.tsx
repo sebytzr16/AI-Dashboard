@@ -7,8 +7,9 @@ import {
   beginPairing, loadPairedDevices, loadSettings, renamePairedDevice, revokePairedDevice, rotatePairedDevice,
 } from '../api';
 import {
-  CONNECTION_NOTICE, DEVICE_LABEL_MAX_LENGTH, IDLE_REVOKE_FLOW, IDLE_ROTATE_FLOW, LAN_STATUS_REFRESH_MS,
-  PAIRING_QR_TARGET_PX, confirmRevoke, deviceCountLabel, errorText, formatCountdown, formatTimestamp, isHostDevice,
+  DEVICE_LABEL_MAX_LENGTH, IDLE_REVOKE_FLOW, IDLE_ROTATE_FLOW, LAN_STATUS_REFRESH_MS,
+  CONNECTION_NOTICE, PAIRING_QR_TARGET_PX, confirmRevoke, deviceCountLabel, errorText, formatCountdown,
+  formatTimestamp, isHostDevice,
   listenerAddress, listenerChip, mergeNetworkSnapshot, needsLanTroubleshooting, pairingQrWidth, reduceRevokeFlow,
   reduceRotateFlow, remainingSeconds, renderPairingQr, requestRevoke, requestRotate, rotationDueNotice,
   validateDeviceLabel,

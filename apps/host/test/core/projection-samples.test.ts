@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MetricSample } from '@aidash/contracts';
 import { Projection } from '../../src/state/Projection.js';
-import { normalizedEvent, resetIds, TEST_SOURCE, WS } from './helpers.js';
+import { normalizedEvent, resetIds, TEST_SOURCE, usagePayload, WS } from './helpers.js';
 
 const SAMPLE_CAP = 512;
 
@@ -45,5 +45,37 @@ describe('snapshot sample headroom', () => {
     // Trimming follows periodEnd, not the array front, so the newest samples survive.
     expect(kept[0]?.measurement.value).toBe(600 - kept.length);
     expect(kept[kept.length - 1]?.measurement.value).toBe(599);
+  });
+});
+
+describe('provider and model aggregates', () => {
+  it('keeps the WorkSession scope and gives each group a distinct metric key', () => {
+    resetIds();
+    const projection = new Projection();
+    projection.reset(WS);
+    // Pin both events to one observed timestamp so the groups genuinely share a
+    // periodEnd; distinct metric keys must still keep their points apart.
+    const observedTimestamp = '2026-11-28T10:00:00.000Z';
+    projection.apply(normalizedEvent('metric.usage', usagePayload('cumulative', {
+      inputTokens: 100, outputTokens: 40, provider: 'anthropic', model: 'claude-3',
+    }), { agentId: 'agent-1', hostSequence: 1, observedTimestamp }));
+    projection.apply(normalizedEvent('metric.usage', usagePayload('cumulative', {
+      inputTokens: 80, outputTokens: 20, provider: 'openai', model: 'gpt',
+    }), { agentId: 'agent-2', hostSequence: 2, observedTimestamp }));
+
+    const samples = projection.snapshot(null, []).samples;
+    const byProvider = samples.filter((sample) => sample.metric.startsWith('tokens.total.byProvider:'));
+    expect(byProvider.map((sample) => sample.metric).sort()).toEqual([
+      'tokens.total.byProvider:anthropic', 'tokens.total.byProvider:openai',
+    ]);
+    for (const sample of byProvider) expect(sample.scope).toEqual({ kind: 'workSession', id: WS });
+    // Two groups share a timestamp; distinct metric keys keep their points apart.
+    expect(new Set(byProvider.map((sample) => sample.periodEnd)).size).toBe(1);
+
+    const byModel = samples.filter((sample) => sample.metric.startsWith('tokens.total.byModel:'));
+    expect(byModel.map((sample) => sample.metric).sort()).toEqual([
+      'tokens.total.byModel:claude-3', 'tokens.total.byModel:gpt',
+    ]);
+    for (const sample of byModel) expect(sample.scope).toEqual({ kind: 'workSession', id: WS });
   });
 });

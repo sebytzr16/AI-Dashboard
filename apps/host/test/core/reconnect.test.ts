@@ -38,6 +38,23 @@ describe('reconnect cursors', () => {
     expect(changed.kind).toBe('gap');
     if (changed.kind === 'gap') expect(changed.reason).toBe('session_changed');
 
+    // A replay page smaller than the retained backlog truncates with hasMore and
+    // a page cursor, then continues from that page's last sequence.
+    const firstPage = store.since({ workSessionId: 's1', lastHostSequence: 2 }, 2);
+    expect(firstPage.kind).toBe('events');
+    if (firstPage.kind === 'events') {
+      expect(firstPage.events.map((event) => event.hostSequence)).toEqual([3, 4]);
+      expect(firstPage.hasMore).toBe(true);
+      expect(firstPage.throughHostSequence).toBe(4);
+    }
+    const secondPage = store.since({ workSessionId: 's1', lastHostSequence: 4 }, 2);
+    expect(secondPage.kind).toBe('events');
+    if (secondPage.kind === 'events') {
+      expect(secondPage.events.map((event) => event.hostSequence)).toEqual([5, 6]);
+      expect(secondPage.hasMore).toBe(false);
+      expect(secondPage.throughHostSequence).toBe(6);
+    }
+
     const current = store.since({ workSessionId: 's1', lastHostSequence: 6 });
     expect(current.kind).toBe('events');
     if (current.kind === 'events') expect(current.events).toHaveLength(0);

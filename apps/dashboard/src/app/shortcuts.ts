@@ -34,7 +34,9 @@ const TEXT_INPUT_TYPES = new Set([
 /** True when a key press belongs to a field the user is typing in. */
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
+  // `isContentEditable` is missing in some environments (e.g. jsdom); the attribute is authoritative.
+  const editable = target.getAttribute('contenteditable');
+  if (target.isContentEditable || (editable !== null && editable.toLowerCase() !== 'false')) return true;
   const tag = target.tagName;
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag !== 'INPUT') return false;

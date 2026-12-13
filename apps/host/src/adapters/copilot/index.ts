@@ -72,6 +72,8 @@ interface UsageObservation {
 }
 
 interface ToolState {
+  /** Owner session; completions only ever match starts of the same runtime session. */
+  runtimeSessionId: Id;
   name: string;
   invocationId: string;
   startedAt: number;
@@ -799,13 +801,20 @@ export class CopilotAdapter implements Adapter {
   ): void {
     const tool = line.tool;
     if (!tool) return;
-    const key = `${state.runtimeSessionId}:${tool.name}`;
     const invocationId = line.id ?? `${timestamp}:${tool.name}`;
+    const key = `${state.runtimeSessionId}:${invocationId}`;
     if (this.toolState.size >= MAX_TOOL_STATE) {
       const oldest = this.toolState.keys().next().value;
       if (oldest !== undefined) this.toolState.delete(oldest);
     }
-    this.toolState.set(key, { name: tool.name, invocationId, startedAt: Date.parse(timestamp) });
+    // Keyed by invocation id so overlapping runs of the same tool keep separate
+    // start records; re-observing one start is idempotent.
+    this.toolState.set(key, {
+      runtimeSessionId: state.runtimeSessionId,
+      name: tool.name,
+      invocationId,
+      startedAt: Date.parse(timestamp),
+    });
     this.push(events, 'tool.started', { tool: tool.name, invocationId }, {
       eventId: `tool:${state.runtimeSessionId}:${opaqueId(invocationId)}:started`,
       sourceTimestamp: timestamp,
@@ -821,9 +830,9 @@ export class CopilotAdapter implements Adapter {
   ): void {
     const tool = line.tool;
     if (!tool) return;
-    const key = `${state.runtimeSessionId}:${tool.name}`;
-    const known = this.toolState.get(key);
-    this.toolState.delete(key);
+    // A completion links back to its start through parentId; the completion's own
+    // id identifies the completion, not the invocation it closes.
+    const known = this.takeToolState(state.runtimeSessionId, tool.name, line.parentId ?? null);
     const invocationId = known?.invocationId ?? line.id ?? `${timestamp}:${tool.name}`;
     const durationMs = known !== undefined && Number.isFinite(known.startedAt)
       ? Math.max(0, Date.parse(timestamp) - known.startedAt)
@@ -842,6 +851,29 @@ export class CopilotAdapter implements Adapter {
       correlationId: `${this.id}:${state.sessionHash}:${opaqueId(invocationId)}`,
       severity: failed ? 'warning' : 'info',
     }, this.eventContext(sessionId));
+  }
+
+  /**
+   * Removes the start record a completion belongs to. An exact invocation-id
+   * match always wins: a completion whose id is unknown never consumes another
+   * run's record, so correlation is never misattributed. Without an id, the
+   * oldest still-open start of the same tool in the same session is used (Map
+   * iteration order is start order), which keeps overlapping runs FIFO-paired.
+   */
+  private takeToolState(runtimeSessionId: Id, toolName: string, invocationId: string | null): ToolState | undefined {
+    if (invocationId !== null) {
+      const key = `${runtimeSessionId}:${invocationId}`;
+      const exact = this.toolState.get(key);
+      if (exact === undefined) return undefined;
+      this.toolState.delete(key);
+      return exact;
+    }
+    for (const [key, entry] of this.toolState) {
+      if (entry.runtimeSessionId !== runtimeSessionId || entry.name !== toolName) continue;
+      this.toolState.delete(key);
+      return entry;
+    }
+    return undefined;
   }
 
   private recordSessionError(
@@ -1064,7 +1096,11 @@ export class CopilotAdapter implements Adapter {
     const connection = this.connection;
     if (!connection) return;
     this.push(events, 'adapter.health', { status, lastEventAt: this.health.lastEventAt, reason }, {
-      eventId: `health:${this.id}:${connection.connectionId}:${this.readFailures}:${status}`,
+      // The identity is the condition, not the occurrence count: a source file that
+      // fails on every poll must collapse into one event, so readFailures (which is
+      // only a diagnostic, see getDiagnostics) stays out of the id. The fixed reason
+      // keeps distinct conditions distinct while identical failures still dedupe.
+      eventId: `health:${this.id}:${connection.connectionId}:${status}:${reason}`,
       severity: status === 'failed' ? 'critical' : 'warning',
     }, this.eventContext(null));
   }

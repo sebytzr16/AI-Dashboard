@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -123,6 +123,14 @@ function reviewStreamType(type: ServerMessage['type']): void {
   }
 }
 
+/**
+ * Message text the demo source records only while captureContent is on
+ * (MockSource.rememberMessage). The stream fixture below boots capture-enabled, so the demo
+ * source is recording prompt/response text that starts with these prefixes; a frame that
+ * carried message text would serialize one of them.
+ */
+const CAPTURED_MESSAGE_MARKERS = ['Demo prompt:', 'Demo response:'] as const;
+
 describe('the live stream sends only reviewed frame kinds', () => {
   let dataDir = '';
   let app: Awaited<ReturnType<typeof buildApp>>;
@@ -130,6 +138,11 @@ describe('the live stream sends only reviewed frame kinds', () => {
 
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), 'aidash-docs-stream-'));
+    // Capture has to be on for the demo source to hold message text at all: MockSource only
+    // records prompt/response text while captureContent is enabled, and the host starts its
+    // real WorkSession from the persisted settings at boot (there is no ContentStore handle
+    // on the object buildApp returns, so this is the public way in).
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ captureContent: true }));
     app = await buildApp({ allowedOrigins: ['http://127.0.0.1:5173'], mode: 'demo', dataDir });
     base = await app.listen({ host: '127.0.0.1', port: 0 });
   });
@@ -140,15 +153,56 @@ describe('the live stream sends only reviewed frame kinds', () => {
   });
 
   it('opens a real socket and receives only known ServerMessage kinds', async () => {
+    // Non-vacuous baseline: the fixture's host really is capture-enabled (the only mode in
+    // which the demo source records message text) and the demo really produced agents, so
+    // "no message text on the wire" is not asserted against an idle host.
+    const current = await app.inject('/api/v1/work-sessions/current');
+    expect(current.statusCode).toBe(200);
+    expect(current.json()).toMatchObject({ workSession: { captureContent: true } });
+
+    const httpSnapshot = await app.inject('/api/v1/snapshot');
+    expect(httpSnapshot.statusCode).toBe(200);
+    const httpAgents = (httpSnapshot.json() as DashboardSnapshot).agents;
+    expect(httpAgents.length).toBeGreaterThan(0);
+    const demoAgentId = httpAgents[0]?.id ?? '';
+    expect(demoAgentId).not.toBe('');
+
+    // The loopback-only content route answers with the capture gate open for this session:
+    // captured conversation text is served there, and must never ride a stream frame.
+    const loopbackConversation = await app.inject(`/api/v1/agents/${demoAgentId}/conversation`);
+    expect(loopbackConversation.statusCode).toBe(200);
+    expect(loopbackConversation.json()).toMatchObject({ captureEnabled: true });
+
+    // Prove the live host itself ingested captured prompt/response content: with capture
+    // on, the demo marks those events sensitive and the bus rejects them, so the increasing
+    // rejection count is the synchronization event that the capture reached this host.
+    const captureDeadline = Date.now() + 8_000;
+    let sensitiveIngested = 0;
+    while (Date.now() < captureDeadline) {
+      const diagnostics = await app.inject('/api/v1/diagnostics');
+      expect(diagnostics.statusCode).toBe(200);
+      sensitiveIngested = (diagnostics.json() as { ingestion?: { sensitive?: number } }).ingestion?.sensitive ?? 0;
+      if (sensitiveIngested > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(sensitiveIngested, 'the live host ingested a captured prompt event').toBeGreaterThan(0);
+
     const socket = new WebSocket(
       `${base.replace('http:', 'ws:')}/api/v1/stream`, ['aidash.v1'], { origin: base },
     );
     const frames: ServerMessage[] = [];
+    const hasEventBatch = (): boolean => frames.some((frame) =>
+      frame.type === 'event.batch' && frame.events.length > 0);
     try {
       await once(socket, 'open');
       socket.on('message', (data) => frames.push(JSON.parse(data.toString()) as ServerMessage));
       socket.send(JSON.stringify({ type: 'hello', workSessionId: null, lastHostSequence: null }));
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      // Wait until a real event batch is on the wire, so the no-leak frame scan below
+      // covers live demo events rather than passing on an idle stream.
+      const streamDeadline = Date.now() + 4_000;
+      while (!hasEventBatch() && Date.now() < streamDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
     } finally {
       const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
       socket.once('error', () => {});
@@ -157,9 +211,33 @@ describe('the live stream sends only reviewed frame kinds', () => {
     }
 
     expect(frames.length).toBeGreaterThan(0);
+    expect(hasEventBatch(), 'the stream delivered live demo events').toBe(true);
     const types = frames.map((frame) => frame.type);
     expect(types).toContain('hello');
     expect(types).toContain('snapshot');
     for (const type of types) reviewStreamType(type);
-  });
+
+    // The snapshot frame is the prime leak surface, so it must describe the demo's agents
+    // rather than arrive as an empty shell.
+    const snapshotFrame = frames.find(
+      (frame): frame is Extract<ServerMessage, { type: 'snapshot' }> => frame.type === 'snapshot',
+    );
+    expect(snapshotFrame).toBeDefined();
+    expect(snapshotFrame?.snapshot.agents.length).toBeGreaterThan(0);
+
+    // F0162: the docs claim the stream carries no message text. Capture is on and a captured
+    // message + prompt event are proven above, so no frame — snapshot, event.batch,
+    // metric.batch or anything else — may serialize any captured marker. While capture is on
+    // the bus rejects the sensitive prompt/response events outright, so none may appear.
+    const contentEvents = frames
+      .flatMap((frame) => frame.type === 'event.batch' ? frame.events : [])
+      .filter((event) => event.type.startsWith('prompt.') || event.type.startsWith('response.'));
+    expect(contentEvents, 'sensitive prompt/response events are rejected by the bus').toEqual([]);
+    for (const frame of frames) {
+      const serialized = JSON.stringify(frame);
+      for (const captured of CAPTURED_MESSAGE_MARKERS) {
+        expect(serialized, `${frame.type} frame carried captured message text`).not.toContain(captured);
+      }
+    }
+  }, 20_000);
 });

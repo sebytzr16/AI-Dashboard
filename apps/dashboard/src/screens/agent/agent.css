@@ -14,7 +14,7 @@
 .dr-sidebar { display: none; min-width: 0; }
 .dr-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 
-@container page (min-width: 1000px) {
+@container drilldown (min-width: 1000px) {
   .dr-layout { grid-template-columns: minmax(15rem, .62fr) minmax(0, 1.9fr); align-items: start; }
   .dr-sidebar { display: block; position: sticky; top: var(--space-4); max-height: calc(100dvh - 2 * var(--space-4)); overflow-y: auto; }
   .dr-back { display: none; }
@@ -75,7 +75,7 @@
 
 .dr-tab-grid { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .dr-two-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); min-width: 0; }
-@container page (min-width: 900px) {
+@container drilldown (min-width: 900px) {
   .dr-two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -449,7 +449,7 @@
 .dr-mini-name { color: var(--text); text-decoration: none; }
 .dr-mini-name:hover { color: var(--iris); }
 .dr-mini-rate, .dr-mini-context { color: var(--text-muted); font-size: var(--text-xs); }
-@container page (max-width: 520px) {
+@container drilldown (max-width: 520px) {
   .dr-mini-row { grid-template-columns: auto minmax(0, 1fr) auto; }
   .dr-mini-rate, .dr-mini-context { display: none; }
 }

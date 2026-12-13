@@ -179,7 +179,8 @@ export class RealtimeHub {
           return events.length ? [{ ...queued, message: { ...batch, events } }] : [];
         }
         if (message.type === 'metric.batch') {
-          const samples = message.samples.filter(acceptsSample);
+          const samples = message.samples.filter((sample) =>
+            (sample.scope.kind !== 'agent' || acceptsAgent(sample.scope.id)) && acceptsSample(sample));
           return samples.length ? [{ ...queued, message: { ...message, samples } }] : [];
         }
         if (message.type === 'alert') {

@@ -389,6 +389,16 @@ describe('configurable overview card count', () => {
     expect(panels).toHaveLength(8);
     expect(panels[7]).toMatchObject({ slot: 8, target: { kind: 'agent', id: 'a8' }, pinned: true });
   });
+
+  it('drops a slot-8 pin when the card count shrinks back to 4', () => {
+    const agents = Array.from({ length: 8 }, (_, index) => agent(`a${index + 1}`, 'active'));
+    const snapshot = makeSnapshot(agents);
+    const panels = resolvePanels(snapshot, [{ id: 'p8', slot: 8, target: { kind: 'agent', id: 'a8' } }], ROLES, null, undefined, 4);
+    expect(panels).toHaveLength(4);
+    expect(panels.map((panel) => panel.slot)).toEqual([1, 2, 3, 4]);
+    expect(panels.some((panel) => panel.pinned)).toBe(false);
+    expect(panels.some((panel) => panel.target?.id === 'a8')).toBe(false);
+  });
 });
 
 describe('group live rule', () => {

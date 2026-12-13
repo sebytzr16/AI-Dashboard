@@ -49,6 +49,13 @@ const DEFAULT_TIMEOUT_MS = 3_000;
 const DEFAULT_MAX_CONCURRENT = 2;
 const DEFAULT_MAX_WORKTREES = 16;
 const MAX_BUFFER = 1_048_576;
+/** Global Git options that keep a repository from running hooks, helpers or an external diff. */
+const GIT_HARDENING = ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'credential.helper='] as const;
+/**
+ * Empty config source: a cloned `.gitattributes` must not invoke a filter or helper that the
+ * user configured globally. The repository's own local config is the only one still trusted.
+ */
+const ISOLATED_GIT_CONFIG = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 function runGit(args: readonly string[], timeoutMs: number): Promise<string> {
   return new Promise((resolveOutput, reject) => {
@@ -61,7 +68,12 @@ function runGit(args: readonly string[], timeoutMs: number): Promise<string> {
         maxBuffer: MAX_BUFFER,
         windowsHide: true,
         shell: false,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        env: {
+          ...process.env,
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: ISOLATED_GIT_CONFIG,
+        },
       },
       (error, stdout) => {
         if (error) reject(error);
@@ -131,6 +143,7 @@ export class GitWatcher {
     emit: (event: AdapterEvent<'git.changed'>) => void,
     signal: AbortSignal,
   ): Promise<() => void> {
+    this.targets.length = 0;
     const seen = new Set<string>();
     for (const project of projects) {
       const root = this.approvedDirectory(project.rootPath);
@@ -232,12 +245,20 @@ export class GitWatcher {
     }
     const directory = target.directory;
     this.counters.statusRuns += 1;
-    const status = parseStatus(await runGit(['-C', directory, 'status', '--porcelain=v2', '--branch'], this.options.timeoutMs));
+    const status = parseStatus(await runGit(
+      ['-C', directory, ...GIT_HARDENING, 'status', '--porcelain=v2', '--branch'], this.options.timeoutMs,
+    ));
 
     this.counters.diffRuns += 1;
-    addNumstat(status, await runGit(['-C', directory, 'diff', '--numstat'], this.options.timeoutMs));
+    addNumstat(status, await runGit(
+      ['-C', directory, ...GIT_HARDENING, 'diff', '--numstat', '--no-ext-diff', '--no-textconv'],
+      this.options.timeoutMs,
+    ));
     this.counters.diffRuns += 1;
-    addNumstat(status, await runGit(['-C', directory, 'diff', '--numstat', '--cached'], this.options.timeoutMs));
+    addNumstat(status, await runGit(
+      ['-C', directory, ...GIT_HARDENING, 'diff', '--numstat', '--cached', '--no-ext-diff', '--no-textconv'],
+      this.options.timeoutMs,
+    ));
 
     const digest = fingerprint(status);
     target.observations += 1;
@@ -283,7 +304,9 @@ export class GitWatcher {
 
   private async discoverWorktrees(target: RepoTarget): Promise<void> {
     this.counters.worktreeListRuns += 1;
-    const output = await runGit(['-C', target.directory, 'worktree', 'list', '--porcelain'], this.options.timeoutMs);
+    const output = await runGit(
+      ['-C', target.directory, ...GIT_HARDENING, 'worktree', 'list', '--porcelain'], this.options.timeoutMs,
+    );
     let added = 0;
     const known = new Set(this.targets.map((item) => item.directory));
     for (const line of output.split('\n')) {

@@ -166,6 +166,16 @@ describe('navigation and asset responses', () => {
     const response = await core.navigationResponse(caches, makeRequest(), (async () => { throw new Error('offline'); }) as typeof fetch);
     expect(await response.text()).toBe('<html>offline</html>');
   });
+
+  it('returns a defined error response when neither shell nor offline page is cached', async () => {
+    const caches = fakeCaches(fakeCache());
+    const response = await core.navigationResponse(
+      caches, makeRequest(), (async () => { throw new TypeError('Failed to fetch'); }) as typeof fetch,
+    );
+    expect(response).toBeInstanceOf(Response);
+    expect(response.type).toBe('error');
+    expect(response.status).toBe(0);
+  });
 });
 
 describe('install precache', () => {
@@ -205,14 +215,22 @@ interface FetchEventLike {
   respondWith(response: Promise<Response>): void;
 }
 
+interface LifecycleEventLike {
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
 interface WorkerHarness {
   dispatch(request: FakeRequest): Promise<Response> | null;
+  dispatchEvent(type: string, event: LifecycleEventLike): Promise<void>;
+  caches: ReturnType<typeof fakeCaches>;
+  skipWaiting: ReturnType<typeof vi.fn>;
 }
 
 /** Runs the real sw.js in a VM with a stub service-worker global. */
 function loadWorker(cache: FakeCache, fetchImpl: typeof fetch): WorkerHarness {
   const listeners = new Map<string, (event: FetchEventLike) => void>();
   const caches = fakeCaches(cache);
+  const skipWaiting = vi.fn(async () => undefined);
   let context: ReturnType<typeof createContext>;
   const sandbox = {
     URL, Headers, Response, console: silentConsole, setTimeout, clearTimeout, caches, fetch: fetchImpl,
@@ -220,19 +238,31 @@ function loadWorker(cache: FakeCache, fetchImpl: typeof fetch): WorkerHarness {
     self: {
       location: { origin: ORIGIN },
       addEventListener: (type: string, listener: (event: FetchEventLike) => void) => listeners.set(type, listener),
-      skipWaiting: async () => undefined,
+      skipWaiting,
       clients: { claim: async () => undefined },
     },
   };
   context = createContext(sandbox);
   runInContext(workerSource, context);
   return {
+    caches,
+    skipWaiting,
     dispatch(request) {
       const listener = listeners.get('fetch');
       if (!listener) throw new Error('fetch listener was not registered');
       let responded: Promise<Response> | null = null;
       listener({ request, respondWith: (response) => { responded = response; } });
       return responded;
+    },
+    async dispatchEvent(type, event) {
+      const listener = listeners.get(type);
+      if (!listener) throw new Error(`${type} listener was not registered`);
+      let waited: Promise<unknown> | undefined;
+      listener({
+        ...event,
+        waitUntil: (promise: Promise<unknown>) => { waited = promise; },
+      } as unknown as FetchEventLike);
+      await waited;
     },
   };
 }
@@ -256,6 +286,28 @@ describe('worker wiring', () => {
       makeRequest({ method: 'POST' }),
     ];
     for (const request of cases) expect(harness.dispatch(request)).toBeNull();
+  });
+
+  it('precaches the shell and skips waiting on install', async () => {
+    const cache = fakeCache();
+    const html = '<script src="/assets/app.js"></script>';
+    const harness = loadWorker(cache, (async () => shellResponse(html)) as unknown as typeof fetch);
+    await harness.dispatchEvent('install', {});
+    expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
+    expect(cache.add).toHaveBeenCalledWith(core.OFFLINE_URL);
+    expect(cache.add).toHaveBeenCalledWith('/assets/app.js');
+    expect(cache.store.has(core.SHELL_URL)).toBe(true);
+    expect(cache.store.has(core.OFFLINE_URL)).toBe(true);
+  });
+
+  it('deletes stale-era caches on activate and keeps the current shell cache', async () => {
+    const harness = loadWorker(fakeCache(), (async () => new Response('x')) as typeof fetch);
+    harness.caches.keys.mockResolvedValue([core.SHELL_CACHE, 'aidash-shell-v1', 'unrelated-cache']);
+    await harness.dispatchEvent('activate', {});
+    expect(harness.caches.delete).toHaveBeenCalledTimes(2);
+    expect(harness.caches.delete).toHaveBeenCalledWith('aidash-shell-v1');
+    expect(harness.caches.delete).toHaveBeenCalledWith('unrelated-cache');
+    expect(harness.caches.delete).not.toHaveBeenCalledWith(core.SHELL_CACHE);
   });
 });
 

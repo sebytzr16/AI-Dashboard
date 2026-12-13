@@ -34,13 +34,14 @@ export function registerWorkSessionRoutes(
   options: WorkSessionRouteOptions,
 ): void {
   if (!options?.localOnly) throw new Error('WorkSession routes require a local authorization hook');
+  let starting: Promise<void> | null = null;
   app.get('/api/v1/work-sessions/current', (): CurrentWorkSessionResponse => ({ workSession: sessions.current() }));
 
   app.post<{ Body: StartBody }>('/api/v1/work-sessions/start', { onRequest: options.localOnly }, async (request, reply) => {
     if (options.isReplacingSession?.()) {
       return reply.code(409).send({ code: 'session_closing', message: 'WorkSession capture setting is changing' });
     }
-    if (sessions.current()) return reply.code(409).send({ code: 'session_exists', message: 'A WorkSession already exists' });
+    if (sessions.current() || starting) return reply.code(409).send({ code: 'session_exists', message: 'A WorkSession already exists' });
     const body = request.body ?? {};
     if (!isOptionalBoolean(body.captureContent) || !isOptionalBoolean(body.retainAnonymousAggregates)) {
       return reply.code(400).send({ code: 'invalid_body', message: 'Start options must be booleans' });
@@ -54,9 +55,12 @@ export function registerWorkSessionRoutes(
       retainAnonymousAggregates,
     };
     try {
-      await startDemo(start);
+      starting = startDemo(start);
+      await starting;
     } catch {
       return reply.code(500).send({ code: 'start_failed', message: 'Could not start the WorkSession' });
+    } finally {
+      starting = null;
     }
     const started = sessions.current();
     if (!started) return reply.code(500).send({ code: 'start_failed', message: 'WorkSession was not created' });

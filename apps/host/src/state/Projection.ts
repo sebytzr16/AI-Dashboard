@@ -305,10 +305,17 @@ export class Projection {
   private readonly liveLogAgents = new Set<Id>();
   private readonly worktrees = new Map<Id, Worktree>();
   private readonly projects = new Map<Id, Project>();
+  /** Integrations that observed each project, so a disabled-only project can be hidden. */
+  private readonly projectIntegrations = new Map<Id, Set<Id>>();
   private readonly alerts = new Map<Id, { alert: Alert; integrationId?: Id }>();
   private readonly notes: Note[] = [];
   /** Integration label observed for each projected agent or runtime session id. */
   private readonly agentIntegrations = new Map<Id, Id>();
+  /**
+   * Integrations that reported each runtime session. Retained after the owning agent is
+   * evicted so captured content does not lose its disabled-integration provenance.
+   */
+  private readonly runtimeIntegrations = new Map<Id, Set<Id>>();
   /** Connection metadata observed on events, bounded to MAX_CONNECTIONS. */
   private readonly connections = new Map<Id, TrackedConnection>();
   private throughHostSequence = 0;
@@ -372,6 +379,7 @@ export class Projection {
       } else if (projectName !== undefined && project.name !== projectName) {
         project.name = projectName;
       }
+      this.rememberProjectIntegration(projectId, normalized.source.integrationId);
     }
 
     switch (normalized.type) {
@@ -430,9 +438,11 @@ export class Projection {
     this.liveLogAgents.clear();
     this.worktrees.clear();
     this.projects.clear();
+    this.projectIntegrations.clear();
     this.alerts.clear();
     this.notes.length = 0;
     this.agentIntegrations.clear();
+    this.runtimeIntegrations.clear();
     this.connections.clear();
     this.workSessionId = workSessionId;
     this.agentsDropped = 0;
@@ -506,12 +516,41 @@ export class Projection {
         (alert.ruleId === 'adapter_health' && alert.state === 'resolved'));
   }
 
-  /** True when the runtime session is unknown or belongs to an enabled agent. */
+  /** True when the runtime session is unknown or belongs only to enabled agents. */
   acceptsRuntimeSession(runtimeSessionId: Id): boolean {
+    // A runtime bucket shared by an enabled and a disabled agent is mixed-visibility:
+    // the content route reads the whole bucket, so it must not be exposed at all.
     for (const agent of this.agents.values()) {
-      if (agent.runtimeSessionIds.includes(runtimeSessionId)) return this.isAgentVisible(agent.id);
+      if (!agent.runtimeSessionIds.includes(runtimeSessionId)) continue;
+      if (!this.isAgentVisible(agent.id)) return false;
+    }
+    // Evicted agents no longer appear above, but their captured content stays in the
+    // RAM store; retained provenance keeps a disabled owner hidden.
+    const seen = this.runtimeIntegrations.get(runtimeSessionId);
+    if (seen) {
+      for (const integrationId of seen) {
+        if (!this.isIntegrationEnabled(integrationId)) return false;
+      }
     }
     return true;
+  }
+
+  private rememberRuntimeIntegration(runtimeSessionId: Id, integrationId: Id): void {
+    const seen = this.runtimeIntegrations.get(runtimeSessionId);
+    if (seen) {
+      seen.add(integrationId);
+      // Refresh recency so a still-active runtime bucket is evicted by last-seen,
+      // not by its first appearance, keeping retained provenance for hidden agents.
+      this.runtimeIntegrations.delete(runtimeSessionId);
+      this.runtimeIntegrations.set(runtimeSessionId, seen);
+    } else {
+      this.runtimeIntegrations.set(runtimeSessionId, new Set([integrationId]));
+    }
+    while (this.runtimeIntegrations.size > MAX_AGENTS * 2) {
+      const oldest = this.runtimeIntegrations.keys().next().value;
+      if (oldest === undefined) break;
+      this.runtimeIntegrations.delete(oldest);
+    }
   }
 
   private rememberIntegration(id: Id, integrationId: Id): void {
@@ -523,6 +562,22 @@ export class Projection {
       if (oldest === undefined) break;
       this.agentIntegrations.delete(oldest);
     }
+  }
+
+  private rememberProjectIntegration(projectId: Id, integrationId: Id): void {
+    const seen = this.projectIntegrations.get(projectId);
+    if (seen) seen.add(integrationId);
+    else this.projectIntegrations.set(projectId, new Set([integrationId]));
+  }
+
+  /** A project observed only through disabled integrations is as hidden as their agents. */
+  private isProjectVisible(projectId: Id): boolean {
+    const seen = this.projectIntegrations.get(projectId);
+    if (!seen || seen.size === 0) return true;
+    for (const integrationId of seen) {
+      if (this.isIntegrationEnabled(integrationId)) return true;
+    }
+    return false;
   }
 
   private integrationOf(agentId: Id): Id | null {
@@ -555,10 +610,12 @@ export class Projection {
     const rollups = closing ? [] : this.buildRollups(nowMs, groups);
     const computedSamples = closing ? [] : this.buildSamples(nowMs);
     const mergedSamples = closing ? [] : this.boundSamples(computedSamples, samples);
-    const tasks = closing ? [] : [...this.tasks.values()];
-    const worktrees = closing ? [] : [...this.worktrees.values()];
-    const projects = closing ? [] : [...this.projects.values()].map((project) =>
-      this.hideProjectNames() ? { ...project, name: project.id } : project);
+    const tasks = closing ? [] : [...this.tasks.values()]
+      .filter((task) => this.acceptsAgent(task.ownerAgentId ?? this.taskAgents.get(task.id)));
+    const worktrees = closing ? [] : [...this.worktrees.values()].filter((worktree) => this.acceptsAgent(worktree.ownerAgentId));
+    const projects = closing ? [] : [...this.projects.values()]
+      .filter((project) => this.isProjectVisible(project.id))
+      .map((project) => this.hideProjectNames() ? { ...project, name: project.id } : project);
     const alerts = closing ? [] : [...this.alerts.values()].map(({ alert }) => alert).filter((alert) => this.acceptsAlert(alert));
     const attention = closing ? [] : attentionFromAlerts(alerts);
     const integrationViews = closing ? { connections: [], integrations: [] } : this.buildIntegrationViews();
@@ -662,6 +719,9 @@ export class Projection {
     const id = event.agentId;
     if (!id) return false;
     this.rememberIntegration(id, event.source.integrationId);
+    if (event.runtimeSessionId) {
+      this.rememberRuntimeIntegration(event.runtimeSessionId, event.source.integrationId);
+    }
     const previous = this.agents.get(id);
     if (!previous && this.agents.size >= MAX_AGENTS && !this.evictTerminalAgent(event.parentAgentId)) {
       this.agentsDropped++;
@@ -783,10 +843,14 @@ export class Projection {
     const isFresh = nowMs - this.stalenessMs;
     for (const [id, metrics] of this.metrics) {
       if (!this.agents.has(id) || !this.isAgentVisible(id)) continue;
-      const totalsAt = timestampMs(this.ownTotals(id).asOf ?? undefined);
-      const throughputAt = timestampMs(metrics.throughput?.asOf);
-      if ((totalsAt !== null && totalsAt >= wasFresh && totalsAt < isFresh) ||
-          (throughputAt !== null && throughputAt >= wasFresh && throughputAt < isFresh)) return true;
+      const times = [
+        timestampMs(this.ownTotals(id).asOf ?? undefined),
+        timestampMs(metrics.throughput?.asOf),
+        timestampMs(metrics.contextUsed?.asOf),
+        timestampMs(metrics.contextMax?.asOf),
+        timestampMs(metrics.responseDuration?.asOf),
+      ];
+      if (times.some((at) => at !== null && at >= wasFresh && at < isFresh)) return true;
     }
     return false;
   }
@@ -1284,7 +1348,7 @@ export class Projection {
     return samples;
   }
 
-  private aggregateSample(metric: string, label: string, totals: Tokens, source: EventSource | null,
+  private aggregateSample(baseMetric: string, label: string, totals: Tokens, source: EventSource | null,
     nowMs: number): MetricSample {
     const value = totals.input === null && totals.output === null ? null : (totals.input ?? 0) + (totals.output ?? 0);
     const resolvedSource = source ?? {
@@ -1293,7 +1357,11 @@ export class Projection {
     const asOf = totals.asOf ?? new Date(nowMs).toISOString();
     return {
       workSessionId: this.workSessionId ?? '',
-      metric,
+      // The group label is a structured suffix so each provider/model keeps its own
+      // dashboard series key; equal timestamps then cannot overwrite another group.
+      metric: `${baseMetric}:${label}`,
+      // The scope stays the WorkSession so session-scoped metric queries include this
+      // aggregate; the provider/model label is carried by the metric key above.
       scope: { kind: 'workSession', id: this.workSessionId ?? '' },
       source: resolvedSource,
       measurement: measuredNumber(value, totals.quality, totals.asOf, `aggregate for ${label}`, nowMs, this.stalenessMs),
@@ -1301,7 +1369,7 @@ export class Projection {
       periodStart: asOf,
       periodEnd: asOf,
       mode: 'cumulative',
-      assumptions: `leaf-reported usage grouped by ${metric.endsWith('byProvider') ? 'provider' : 'model'}`,
+      assumptions: `leaf-reported usage grouped by ${baseMetric.endsWith('byProvider') ? 'provider' : 'model'}`,
     };
   }
 

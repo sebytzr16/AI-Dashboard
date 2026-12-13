@@ -238,7 +238,22 @@ async function clineVersion(root: string, signal?: AbortSignal): Promise<string 
   return null;
 }
 
-function opencodeVersion(path: string): string | null {
+/**
+ * The OpenCode version only exists inside its SQLite database, and the reader is a
+ * synchronous `node:sqlite` handle, so this one read cannot be awaited off the event
+ * loop. Staying synchronous here is bounded rather than a stall. A scan runs at most
+ * once per five seconds (DiscoveryService caches each version for five seconds and the
+ * integrations route caches detection for the same window), and only while a settings
+ * or doctor view is open. The read itself is one readOnly open of a WAL database plus
+ * metadata queries: a read-only connection takes no write lock and never waits on one,
+ * so a busy database fails fast into the `null` below instead of blocking. An async
+ * open belongs in the adapter reader; a worker spawned from here would need a second
+ * loadable copy of that module, and this module is run both from TypeScript sources
+ * (tsx in dev) and from compiled JavaScript (production), which no string-eval worker
+ * resolves reliably.
+ */
+function opencodeVersion(path: string, signal?: AbortSignal): string | null {
+  if (signal?.aborted) return null;
   let reader: OpenCodeReader | null = null;
   try {
     reader = OpenCodeReader.open(path);
@@ -254,7 +269,7 @@ export const defaultObservedVersionReader: ObservedVersionReader = async (source
   try {
     switch (source.integrationId) {
       case 'opencode':
-        return source.kind === 'database' ? opencodeVersion(source.path) : null;
+        return source.kind === 'database' ? opencodeVersion(source.path, signal) : null;
       case 'claude':
         return await claudeVersion(source.path, signal);
       case 'codex':

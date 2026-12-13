@@ -1,9 +1,10 @@
 import { appendFile, mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createCodexAdapter } from '../../src/adapters/codex/index.js';
 import { parseCodexLine } from '../../src/adapters/codex/parse.js';
+import { PathGuard } from '../../src/adapters/shared/pathGuard.js';
 import { cleanupTempDirs, ensureFile, eventsOfType, FIXTURES, jsonLine, makeConnection, makeHome } from './support.js';
 
 afterAll(cleanupTempDirs);
@@ -507,15 +508,24 @@ describe('CodexAdapter', () => {
       turnContextLine('m-1', '2026-11-28T09:00:01.000Z', 2),
       agentToolCallLine('call-spawn-f', 'spawn_agent', { agent_type: 'worker' }, 3, '2026-11-28T09:00:02.000Z'),
       agentToolOutputLine('call-spawn-f', { agent_id: 'child-failed' }, 4, '2026-11-28T09:00:03.000Z', true),
+    ].map(jsonLine).join(''), 'utf8');
+
+    // The failed output alone must end the optimistic child, before any close arrives.
+    const failed = await adapter.collect();
+    const started = eventsOfType(failed, 'agent.started').find((event) => event.agentId === childId);
+    expect(started).toBeDefined();
+    const stopped = eventsOfType(failed, 'agent.stopped');
+    expect(stopped.map((event) => event.agentId)).toEqual([childId]);
+    expect(stopped[0]?.payload).toMatchObject({ status: 'failed' });
+    expect(adapter.getDiagnostics().subagents).toBe(0);
+
+    await appendFile(file, [
       agentToolCallLine('call-close-f', 'close_agent', { agent_id: 'child-failed' }, 5, '2026-11-28T09:00:06.000Z'),
     ].map(jsonLine).join(''), 'utf8');
 
-    const events = await adapter.collect();
-    const started = eventsOfType(events, 'agent.started').find((event) => event.agentId === childId);
-    expect(started).toBeDefined();
-    const stopped = eventsOfType(events, 'agent.stopped');
-    expect(stopped.map((event) => event.agentId)).toEqual([childId]);
-    expect(stopped[0]?.payload).toMatchObject({ status: 'failed' });
+    // The late close names an already-dropped child, so it stops nothing new.
+    const closed = await adapter.collect();
+    expect(eventsOfType(closed, 'agent.stopped')).toHaveLength(0);
     expect(adapter.getDiagnostics().subagents).toBe(0);
   });
 
@@ -712,15 +722,72 @@ describe('CodexAdapter', () => {
       opened.push(filePath);
       return open(filePath, flags);
     };
+    // Record every path that reaches the guard too, so a credential read that
+    // skipped openFn (a stat, a list, a cursor) still shows up here.
+    const touched: string[] = [];
+    const originals = {
+      openReadOnly: PathGuard.prototype.openReadOnly,
+      statPath: PathGuard.prototype.statPath,
+      statFile: PathGuard.prototype.statFile,
+      listDirectory: PathGuard.prototype.listDirectory,
+      listDirectoryPage: PathGuard.prototype.listDirectoryPage,
+      openDirectoryCursor: PathGuard.prototype.openDirectoryCursor,
+    };
+    const spies = [
+      vi.spyOn(PathGuard.prototype, 'openReadOnly').mockImplementation(
+        function (this: PathGuard, filePath, checkAccess) {
+          touched.push(filePath);
+          return originals.openReadOnly.call(this, filePath, checkAccess);
+        },
+      ),
+      vi.spyOn(PathGuard.prototype, 'statPath').mockImplementation(
+        function (this: PathGuard, filePath, checkAccess) {
+          touched.push(filePath);
+          return originals.statPath.call(this, filePath, checkAccess);
+        },
+      ),
+      vi.spyOn(PathGuard.prototype, 'statFile').mockImplementation(
+        function (this: PathGuard, filePath, checkAccess) {
+          touched.push(filePath);
+          return originals.statFile.call(this, filePath, checkAccess);
+        },
+      ),
+      vi.spyOn(PathGuard.prototype, 'listDirectory').mockImplementation(
+        function (this: PathGuard, directoryPath, maxEntries, checkAccess) {
+          touched.push(directoryPath);
+          return originals.listDirectory.call(this, directoryPath, maxEntries, checkAccess);
+        },
+      ),
+      vi.spyOn(PathGuard.prototype, 'listDirectoryPage').mockImplementation(
+        function (this: PathGuard, directoryPath, maxEntries, checkAccess) {
+          touched.push(directoryPath);
+          return originals.listDirectoryPage.call(this, directoryPath, maxEntries, checkAccess);
+        },
+      ),
+      vi.spyOn(PathGuard.prototype, 'openDirectoryCursor').mockImplementation(
+        function (this: PathGuard, directoryPath, maxEntries, checkAccess) {
+          touched.push(directoryPath);
+          return originals.openDirectoryCursor.call(this, directoryPath, maxEntries, checkAccess);
+        },
+      ),
+    ];
+
     const { options } = makeConnection({ startedAt: BOUNDARY });
     const adapter = createCodexAdapter({ homeDir: home, discoveryIntervalMs: 0, openFn });
-    await adapter.connect(options);
-    await writeFile(file, await readFile(join(FIXTURES, FIXTURE), 'utf8'), 'utf8');
-    await adapter.collect();
+    try {
+      await adapter.connect(options);
+      await writeFile(file, await readFile(join(FIXTURES, FIXTURE), 'utf8'), 'utf8');
+      await adapter.collect();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
 
     expect(opened.some((filePath) => filePath.endsWith(ROLLOUT))).toBe(true);
     expect(opened.every((filePath) => !filePath.endsWith('auth.json'))).toBe(true);
     expect(opened.every((filePath) => !filePath.endsWith('.zst'))).toBe(true);
+    expect(touched.some((filePath) => filePath.endsWith(ROLLOUT))).toBe(true);
+    expect(touched.every((filePath) => !filePath.endsWith('auth.json'))).toBe(true);
+    expect(touched.every((filePath) => !filePath.endsWith('.zst'))).toBe(true);
     expect(adapter.getCapabilityNotes().join(' ')).toContain('.zst');
     expect(adapter.getDiagnostics().compressedSessions).toBeGreaterThan(0);
   });

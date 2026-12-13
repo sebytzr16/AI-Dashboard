@@ -110,6 +110,59 @@ describe('enablement-filtered snapshot reads', () => {
   });
 });
 
+describe('mixed-visibility runtime buckets', () => {
+  it('denies a runtime session shared by an enabled and a disabled agent', async () => {
+    const enablement = new IntegrationEnablement();
+    await enablement.record('claude', true, null);
+    await enablement.record('opencode', true, null);
+    const projection = new Projection(120_000, (integrationId) => enablement.acceptsIntegration(integrationId));
+    projection.reset(WORK_SESSION.id);
+    for (const [integrationId, agentId] of [
+      ['claude-code', 'agent-claude'],
+      ['opencode', 'agent-open'],
+    ] as const) {
+      projection.apply(normalizedEvent('agent.started', {
+        name: agentId, status: 'active', statusProvenance: statusProvenance(),
+      }, { integrationId, agentId, runtimeSessionId: 'runtime-shared', workSessionId: WORK_SESSION.id }));
+    }
+
+    expect(projection.acceptsRuntimeSession('runtime-shared')).toBe(true);
+    await enablement.record('claude', false, null);
+    // The content route reads the whole runtime bucket, so a mixed bucket is denied.
+    expect(projection.acceptsRuntimeSession('runtime-shared')).toBe(false);
+    expect(projection.acceptsRuntimeSession('runtime-unobserved')).toBe(true);
+  });
+});
+
+describe('project provenance visibility', () => {
+  it('hides a project observed only through a disabled integration', async () => {
+    const enablement = new IntegrationEnablement();
+    await enablement.record('claude', true, null);
+    await enablement.record('opencode', true, null);
+    const projection = new Projection(120_000, (integrationId) => enablement.acceptsIntegration(integrationId));
+    projection.reset(WORK_SESSION.id);
+    projection.apply(normalizedEvent('agent.started', {
+      name: 'Claude agent', status: 'active', statusProvenance: statusProvenance(),
+    }, {
+      integrationId: 'claude-code', agentId: 'agent-claude',
+      projectId: 'project:claudeonly', projectName: 'ClaudeOnly', workSessionId: WORK_SESSION.id,
+    }));
+    projection.apply(normalizedEvent('agent.started', {
+      name: 'Open agent', status: 'active', statusProvenance: statusProvenance(),
+    }, {
+      integrationId: 'opencode', agentId: 'agent-open',
+      projectId: 'project:openonly', projectName: 'OpenOnly', workSessionId: WORK_SESSION.id,
+    }));
+
+    expect(projection.snapshot(WORK_SESSION, []).projects.map((project) => project.name).sort())
+      .toEqual(['ClaudeOnly', 'OpenOnly']);
+
+    await enablement.record('claude', false, null);
+    expect(projection.snapshot(WORK_SESSION, []).projects.map((project) => project.name))
+      .toEqual(['OpenOnly']);
+  });
+});
+
 describe('enablement-filtered metric reads and re-baselining', () => {
   const at = (offsetSeconds: number): string => new Date(Date.now() + offsetSeconds * 1000).toISOString();
 

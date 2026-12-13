@@ -57,8 +57,16 @@ export interface OpenCodeProjectRow {
   name: string | null;
 }
 
-const MAX_JSON_CHARS = 4_000_000;
+const MAX_JSON_CHARS = 1_000_000;
+/** Total JSON characters parsed synchronously in one list call; rows past this budget keep null data. */
+const MAX_JSON_CHARS_PER_CALL = 8_000_000;
 const MAX_PROJECTS = 500;
+
+interface JsonBudget { remaining: number }
+
+function newJsonBudget(): JsonBudget {
+  return { remaining: MAX_JSON_CHARS_PER_CALL };
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -76,8 +84,12 @@ function integer(value: unknown): number | null {
   return null;
 }
 
-function parseData(value: unknown): Record<string, unknown> | null {
+function parseData(value: unknown, budget?: JsonBudget): Record<string, unknown> | null {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_JSON_CHARS) return null;
+  if (budget) {
+    if (value.length > budget.remaining) return null;
+    budget.remaining -= value.length;
+  }
   try {
     return record(JSON.parse(value));
   } catch {
@@ -110,18 +122,18 @@ function toSessionRow(row: Record<string, unknown>): OpenCodeSessionRow {
   };
 }
 
-function toMessageRow(row: Record<string, unknown>): OpenCodeMessageRow {
+function toMessageRow(row: Record<string, unknown>, budget?: JsonBudget): OpenCodeMessageRow {
   return {
     id: text(row.id) ?? '',
     sessionId: text(row.sessionId) ?? '',
     type: text(row.type),
     timeCreated: integer(row.timeCreated) ?? 0,
     timeUpdated: integer(row.timeUpdated) ?? 0,
-    data: parseData(row.data),
+    data: parseData(row.data, budget),
   };
 }
 
-function toPartRow(row: Record<string, unknown>): OpenCodePartRow {
+function toPartRow(row: Record<string, unknown>, budget?: JsonBudget): OpenCodePartRow {
   return {
     id: text(row.id) ?? '',
     messageId: text(row.messageId) ?? '',
@@ -130,8 +142,20 @@ function toPartRow(row: Record<string, unknown>): OpenCodePartRow {
     callId: text(row.callId),
     timeCreated: integer(row.timeCreated),
     timeUpdated: integer(row.timeUpdated),
-    data: parseData(row.data),
+    data: parseData(row.data, budget),
   };
+}
+
+/** Chronological key for merging timed and untimed part rows before slicing. */
+function partSortKey(row: Record<string, unknown>): number {
+  return integer(row.timeCreated) ?? integer(row.timeUpdated) ?? Number.POSITIVE_INFINITY;
+}
+
+function comparePartRows(left: Record<string, unknown>, right: Record<string, unknown>): number {
+  const leftKey = partSortKey(left);
+  const rightKey = partSortKey(right);
+  if (leftKey !== rightKey) return leftKey - rightKey;
+  return (text(left.id) ?? '').localeCompare(text(right.id) ?? '');
 }
 
 /** Splits the composite `message_id:ordinal` display id back into a numeric cursor tuple. */
@@ -300,7 +324,9 @@ export class OpenCodeReader {
          FROM session_message WHERE (time_updated, id) > (?, ?) ORDER BY time_updated ASC, id ASC LIMIT ?`
       : `SELECT id, session_id AS sessionId, time_created AS timeCreated, time_updated AS timeUpdated, data
          FROM message WHERE (time_updated, id) > (?, ?) ORDER BY time_updated ASC, id ASC LIMIT ?`;
-    return (this.db.prepare(sql).all(updatedSinceMs, afterId, bounded) as Record<string, unknown>[]).map(toMessageRow);
+    const budget = newJsonBudget();
+    return (this.db.prepare(sql).all(updatedSinceMs, afterId, bounded) as Record<string, unknown>[])
+      .map((row) => toMessageRow(row, budget));
   }
 
   /** Legacy schemas keep parts in `part`; schema v2 keeps them in `session_part`. */
@@ -315,21 +341,34 @@ export class OpenCodeReader {
     const untimed = `SELECT ${select} FROM ${table}
       WHERE time_updated IS NULL AND (time_created IS NULL OR time_created >= ?)
       ORDER BY ${this.schema === 'v2' ? 'message_id, ordinal' : 'id'} ASC LIMIT ?`;
+    let timed: Record<string, unknown>[];
     if (this.schema === 'v2') {
       const cursor = splitPartCursor(afterId);
-      const timed = this.db.prepare(`SELECT ${select} FROM ${table}
+      timed = this.db.prepare(`SELECT ${select} FROM ${table}
         WHERE (time_updated, message_id, ordinal) > (?, ?, ?)
         ORDER BY time_updated ASC, message_id ASC, ordinal ASC LIMIT ?`)
         .all(updatedSinceMs, cursor.messageId, cursor.ordinal, bounded) as Record<string, unknown>[];
-      const unknown = this.db.prepare(untimed).all(updatedSinceMs, bounded) as Record<string, unknown>[];
-      return [...timed, ...unknown].slice(0, bounded).map(toPartRow);
+    } else {
+      timed = this.db.prepare(`SELECT ${select} FROM ${table}
+        WHERE (time_updated, id) > (?, ?)
+        ORDER BY time_updated ASC, id ASC LIMIT ?`)
+        .all(updatedSinceMs, afterId, bounded) as Record<string, unknown>[];
     }
-    const timed = this.db.prepare(`SELECT ${select} FROM ${table}
-      WHERE (time_updated, id) > (?, ?)
-      ORDER BY time_updated ASC, id ASC LIMIT ?`)
-      .all(updatedSinceMs, afterId, bounded) as Record<string, unknown>[];
     const unknown = this.db.prepare(untimed).all(updatedSinceMs, bounded) as Record<string, unknown>[];
-    return [...timed, ...unknown].slice(0, bounded).map(toPartRow);
+    // Take the timed rows as a contiguous prefix of the cursor (time_updated) order so
+    // advancing past the returned rows never skips an unreturned one; the untimed rows
+    // keep a reserved share. Sort the chosen page by time only for display.
+    const unknownSorted = [...unknown].sort(comparePartRows);
+    const reserve = bounded > 1 && unknownSorted.length > 0
+      ? Math.min(unknownSorted.length, Math.max(1, Math.floor(bounded / 4)))
+      : 0;
+    const timedTaken = timed.slice(0, Math.max(0, bounded - reserve));
+    const untimedSlots = reserve + Math.max(0, bounded - reserve - timedTaken.length);
+    const selected = [...timedTaken, ...unknownSorted.slice(0, untimedSlots)]
+      .sort(comparePartRows)
+      .slice(0, bounded);
+    const budget = newJsonBudget();
+    return selected.map((row) => toPartRow(row, budget));
   }
 
   /** Bounded conversation read for one session; the caller enforces capture consent. */
@@ -340,7 +379,9 @@ export class OpenCodeReader {
          FROM session_message WHERE session_id = ? ORDER BY time_created ASC, id ASC LIMIT ?`
       : `SELECT id, session_id AS sessionId, time_created AS timeCreated, time_updated AS timeUpdated, data
          FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC LIMIT ?`;
-    return (this.db.prepare(sql).all(sessionId, boundLimit(limit)) as Record<string, unknown>[]).map(toMessageRow);
+    const budget = newJsonBudget();
+    return (this.db.prepare(sql).all(sessionId, boundLimit(limit)) as Record<string, unknown>[])
+      .map((row) => toMessageRow(row, budget));
   }
 
   partsForSession(sessionId: string, limit: number): OpenCodePartRow[] {
@@ -350,7 +391,9 @@ export class OpenCodeReader {
     const table = this.schema === 'v2' ? 'session_part' : 'part';
     const order = this.schema === 'v2' ? 'time_created ASC, message_id ASC, ordinal ASC' : 'time_created ASC, id ASC';
     const sql = `SELECT ${select} FROM ${table} WHERE session_id = ? ORDER BY ${order} LIMIT ?`;
-    return (this.db.prepare(sql).all(sessionId, boundLimit(limit)) as Record<string, unknown>[]).map(toPartRow);
+    const budget = newJsonBudget();
+    return (this.db.prepare(sql).all(sessionId, boundLimit(limit)) as Record<string, unknown>[])
+      .map((row) => toPartRow(row, budget));
   }
 
   listProjects(): OpenCodeProjectRow[] {

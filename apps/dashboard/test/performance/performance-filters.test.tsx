@@ -203,6 +203,13 @@ describe('compact KPI tiles', () => {
     const html = container.innerHTML;
     expect((html.match(/class="stat-tile"/g) ?? [])).toHaveLength(8);
     expect((html.match(/data-compact="true"/g) ?? [])).toHaveLength(8);
+    // Same facts asserted on the rendered tree, so the hooks the CSS rules target exist.
+    const grid = container.querySelector('.stat-grid.perf-kpis');
+    expect(grid).not.toBeNull();
+    expect(grid?.getAttribute('aria-label')).toBe('Performance summary');
+    const tiles = Array.from(grid?.querySelectorAll<HTMLElement>('.stat-tile') ?? []);
+    expect(tiles).toHaveLength(8);
+    expect(tiles.every((tile) => tile.dataset.compact === 'true')).toBe(true);
     // The honesty labels are still there, each rendered once, and null stays "—".
     expect((html.match(/>derived</g) ?? [])).toHaveLength(1);
     expect((html.match(/>est\.</g) ?? [])).toHaveLength(1);
@@ -216,7 +223,9 @@ describe('compact KPI tiles', () => {
     expect(html).not.toContain('estimated from catalog');
   });
 
-  it('lays the eight tiles out 4-up from 700px and 2-up on narrower pages', () => {
+  // jsdom has no layout engine, so this test can only assert the stylesheet rules that
+  // express the 4-up / 2-up grid; the rendered hooks they target are asserted above.
+  it('defines the 4-up / 2-up KPI grid in CSS', () => {
     expect(performanceCss).toMatch(/\.stat-grid\.perf-kpis\s*\{[^}]*grid-template-columns: repeat\(2,/);
     expect(performanceCss).toMatch(/@container page \(min-width: 700px\) \{[\s\S]*?\.stat-grid\.perf-kpis \{[^}]*grid-template-columns: repeat\(4,/);
     expect(performanceCss).toMatch(/\.perf-kpis \.stat-tile\[data-compact="true"\] \{[^}]*min-height: 86px/);
@@ -229,12 +238,24 @@ describe('compact KPI tiles', () => {
     expect(performanceCss).not.toMatch(/\.stat-meta > :nth-child/);
   });
 
-  it('keeps the filter summary and chip rows from wrapping', () => {
+  // CSS rules again: the no-wrap behaviour is a stylesheet fact, but the class hooks the
+  // rules target are also asserted on the rendered filter card.
+  it('defines the ellipsis summary row and the scrolling chip rows in CSS', () => {
     expect(performanceCss).toMatch(/\.perf-summary-text \{[^}]*text-overflow: ellipsis/);
     expect(performanceCss).toMatch(/\.perf-chip-scroll \{[^}]*overflow-x: auto/);
+
+    render(bar());
+    expect(container.querySelectorAll('.perf-summary-text')).toHaveLength(1);
+    expect(container.querySelectorAll('.perf-chip-scroll')).toHaveLength(4);
   });
 
-  it('keeps the collapsed filter detail mounted but hidden', () => {
+  it('defines the collapsed filter detail as display:none in CSS', () => {
     expect(performanceCss).toMatch(/\.perf-filter-detail\[hidden\] \{[^}]*display: none/);
+
+    // The rendered detail carries both the class the rule targets and the hidden attribute.
+    render(bar());
+    const detail = container.querySelector('.perf-filter-detail');
+    expect(detail).not.toBeNull();
+    expect(detail?.hasAttribute('hidden')).toBe(true);
   });
 });

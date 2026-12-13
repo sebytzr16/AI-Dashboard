@@ -602,10 +602,6 @@ export class DshAdapter implements Adapter {
         text = await this.readJobFile(file, check);
       } catch (error) {
         if (error instanceof StaleSourceError) return;
-        if (error instanceof PathDeniedError) {
-          this.noteReadFailure(error, events);
-          continue;
-        }
         this.noteReadFailure(error, events);
         continue;
       }
@@ -956,6 +952,18 @@ export class DshAdapter implements Adapter {
 
   private finishJob(state: JobState, exit: number | null, timestamp: Timestamp, events: AdapterEvent[]): void {
     if (state.terminal) return;
+    const pending = state.pendingTool;
+    state.pendingTool = null;
+    if (pending) {
+      this.push(events, 'tool.failed', { tool: pending.name, invocationId: pending.invocationId, outcome: 'error' as const }, {
+        eventId: `tool:${state.runtimeSessionId}:${opaqueId(pending.invocationId)}:failed`,
+        sourceTimestamp: timestamp,
+        runtimeSessionId: state.runtimeSessionId,
+        agentId: state.agentId,
+        correlationId: `${this.id}:${state.jobHash}:${opaqueId(pending.invocationId)}`,
+        severity: 'warning',
+      }, this.eventContext(state.jobHash));
+    }
     const status: AgentStatus = exit !== null && exit !== 0 ? 'failed' : 'completed';
     state.status = status;
     state.activity = status === 'failed' ? 'job failed' : 'job completed';

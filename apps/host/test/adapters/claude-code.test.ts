@@ -1140,6 +1140,11 @@ describe('ClaudeCodeAdapter', () => {
     const taskEvents = events.filter((event) => event.type.startsWith('task.'));
     expect(taskEvents.at(-1)?.payload).toMatchObject({ milestones: expect.any(Array) });
     expect((taskEvents.at(-1)?.payload as { milestones?: unknown[] }).milestones).toHaveLength(50);
+    const milestones = (taskEvents.at(-1)?.payload as { milestones?: Array<{ label: string }> }).milestones;
+    expect(milestones?.[0]?.label).toBe('Task 0');
+    expect(milestones?.at(-1)?.label).toBe('Task 49');
+    expect(milestones?.map((milestone) => milestone.label))
+      .toEqual(Array.from({ length: 50 }, (_, index) => `Task ${index}`));
     await adapter.disconnect();
   });
 });

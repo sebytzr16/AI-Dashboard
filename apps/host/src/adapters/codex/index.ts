@@ -255,7 +255,12 @@ export class CodexAdapter implements Adapter {
     this.health = { status: 'connecting', lastEventAt: null };
     const startup = this.seedStartup();
     this.collection = startup;
-    await startup;
+    try {
+      await startup;
+    } catch (error) {
+      if (this.isCurrent(generation)) this.resetConnection();
+      throw error;
+    }
     if (!this.isCurrent(generation)) return;
     this.lastFullScanAt = this.index.isEmpty() ? 0 : Date.now();
     const found = this.tailers.size;
@@ -1184,8 +1189,9 @@ export class CodexAdapter implements Adapter {
         this.push(events, 'task.updated', { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context);
         return;
       }
-      state.taskStatus = 'completed';
-      this.push(events, 'task.completed', { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context);
+      if (this.push(events, 'task.completed', { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context)) {
+        state.taskStatus = 'completed';
+      }
       return;
     }
     const completed = !state.planTruncated && visible.every((item) => item.status === 'completed');
@@ -1194,12 +1200,13 @@ export class CodexAdapter implements Adapter {
       this.push(events, 'task.assigned', title, { ...scope, eventId: `${taskId}:assigned` }, context);
     }
     const type = status === state.taskStatus ? 'task.updated' : completed ? 'task.completed' : 'task.started';
-    state.taskStatus = status;
     const details = captureContent ? {
       stage: visible.find((item) => item.status === 'in_progress')?.label ?? '',
       milestones: visible.map(({ label, completedAt }) => completedAt ? { label, completedAt } : { label }),
     } : {};
-    this.push(events, type, { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context);
+    if (this.push(events, type, { ...title, ...details }, { ...scope, eventId: `${taskId}:${key}` }, context)) {
+      state.taskStatus = status;
+    }
   }
 
   private taskEventScope(state: SessionState, timestamp: Timestamp) {

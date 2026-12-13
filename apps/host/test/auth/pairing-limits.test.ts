@@ -2,12 +2,16 @@ import { mkdtempSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import fastify from 'fastify';
 import { AuthService } from '../../src/auth/AuthService.js';
 import type { AuthServiceOptions } from '../../src/auth/AuthService.js';
 import { constantTimeEqual } from '../../src/auth/compare.js';
 import { FailureLockout } from '../../src/auth/rateLimit.js';
+import { registerPairingRoutes } from '../../src/app/routes/pairing.js';
 
 const FAKE_LAN = '192.168.1.10';
+const LOOPBACK = '127.0.0.1';
+const LOOPBACK_HOST = `${LOOPBACK}:4317`;
 const WRONG_CODE = { code: 'n'.repeat(22), confirmationCode: '123456', deviceName: 'Tab' };
 const dirs: string[] = [];
 const services: AuthService[] = [];
@@ -92,6 +96,34 @@ describe('pairing lockout', () => {
       expect(auth.consumePairingAttempt(address)).toBe(true);
     }
     expect(auth.consumePairingAttempt(address)).toBe(false);
+    now = 59_999;
+    // One millisecond before the window ends the ten hits are still live.
+    expect(auth.consumePairingAttempt(address)).toBe(false);
+    now = 60_000;
+    // At the boundary the sliding window drops every hit recorded at 0 (only
+    // hits with `at > now - windowMs` are retained) and the global fixed window
+    // rolls over too, so the address has its full budget back.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect(auth.consumePairingAttempt(address)).toBe(true);
+    }
+    expect(auth.consumePairingAttempt(address)).toBe(false);
+  });
+
+  it('resets the global pairing budget after the window expires', () => {
+    let now = 0;
+    const auth = makeAuth({ now: () => now });
+    for (const address of ['198.51.100.81', '198.51.100.82', '198.51.100.83']) {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        expect(auth.consumePairingAttempt(address)).toBe(true);
+      }
+    }
+    const fresh = '198.51.100.84';
+    // Thirty attempts exhaust the global budget for the fixed window, so an
+    // untouched address is refused until that window expires.
+    now = 59_999;
+    expect(auth.consumePairingAttempt(fresh)).toBe(false);
+    now = 60_000;
+    expect(auth.consumePairingAttempt(fresh)).toBe(true);
   });
 
   it('counts malformed pairing payloads toward the lockout', async () => {
@@ -151,6 +183,38 @@ describe('pairing lockout', () => {
       code: 'invalid_invitation', statusCode: 400, message: 'Pairing invitation is invalid',
     });
     expect(errorShape(wrongConfirmation)).toEqual(errorShape(unknown));
+  });
+});
+
+describe('pairing route budget wiring', () => {
+  it('does not spend the pairing attempt budget on /pair/begin', async () => {
+    const auth = makeAuth();
+    const app = fastify({ logger: false });
+    registerPairingRoutes(app, { auth });
+    await app.ready();
+    try {
+      // Begin is a loopback-only operator action whose address key would always
+      // be the loopback address, so only completion draws on the attempt budget.
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        expect(auth.consumePairingAttempt(LOOPBACK)).toBe(true);
+      }
+      expect(auth.consumePairingAttempt(LOOPBACK)).toBe(false);
+      const begin = await app.inject({
+        method: 'POST', url: '/api/v1/pair/begin', remoteAddress: LOOPBACK,
+        headers: { host: LOOPBACK_HOST }, payload: {},
+      });
+      expect(begin.statusCode).toBe(200);
+      expect(begin.headers['cache-control']).toBe('no-store');
+      // The same exhausted budget still refuses completion from that address.
+      const complete = await app.inject({
+        method: 'POST', url: '/api/v1/pair/complete', remoteAddress: LOOPBACK,
+        headers: { host: LOOPBACK_HOST }, payload: WRONG_CODE,
+      });
+      expect(complete.statusCode).toBe(429);
+      expect(complete.json()).toMatchObject({ code: 'rate_limited' });
+    } finally {
+      await app.close();
+    }
   });
 });
 

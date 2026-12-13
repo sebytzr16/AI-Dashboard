@@ -10,11 +10,11 @@ import { OverviewCard } from '../../src/screens/settings/cards/OverviewCard';
 import { PairedDeviceRow, WifiCard } from '../../src/screens/settings/cards/WifiCard';
 import type { AttentionPermission } from '../../src/lib/attention';
 import {
-  IDLE_REVOKE_FLOW, TOKEN_ROTATION_INTERVAL_MS, applyAttentionRequest, applySavedSettingsToStore,
-  applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary, confirmRevoke,
-  devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions, mergeNetworkSnapshot,
-  needsLanTroubleshooting, nextWizardStep, previousWizardStep, reduceRevokeFlow, requestRevoke,
-  requiresCaptureConfirmation, shouldAutoOpenSetup, thresholdPatch, tokenRotationDue, wizardProgress,
+  CONNECTION_NOTICE, IDLE_REVOKE_FLOW, TOKEN_ROTATION_INTERVAL_MS, applyAttentionRequest,
+  applySavedSettingsToStore, applySettingsChange, autoDeleteOptions, buildIntegrationRows, capabilitySummary,
+  confirmRevoke, devicesDueForRotation, listenerAddress, listenerChip, maxStorageOptions,
+  mergeNetworkSnapshot, needsLanTroubleshooting, nextWizardStep, previousWizardStep, reduceRevokeFlow,
+  requestRevoke, requiresCaptureConfirmation, shouldAutoOpenSetup, thresholdPatch, tokenRotationDue, wizardProgress,
   workSessionStatusLabel,
 } from '../../src/screens/settings/logic';
 import { rebaseSettingsPatch } from '../../src/screens/settings/useSettingsSave';
@@ -24,6 +24,21 @@ import {
 } from './fixtures';
 
 const noop = (): void => undefined;
+
+describe('connection notice', () => {
+  it('warns about plain HTTP without promising anything about captured content', () => {
+    expect(CONNECTION_NOTICE).not.toContain('metadata only');
+    expect(CONNECTION_NOTICE).not.toContain('captured content');
+  });
+
+  it('renders the generic plain-HTTP notice in WifiCard', () => {
+    const html = renderToStaticMarkup(
+      <WifiCard settings={{ ...settingsFixture, captureContent: true }} hostname="127.0.0.1" onSaved={noop} />,
+    );
+    expect(html).toContain(CONNECTION_NOTICE);
+    expect(html).not.toContain('captured content may be included');
+  });
+});
 
 describe('integration rows', () => {
   it('distinguishes detected, connected, degraded and missing tools with text labels', () => {
@@ -490,16 +505,23 @@ describe('revoke requires confirmation', () => {
     expect(onRotate).not.toHaveBeenCalled();
   });
 
-  it('row click handler only selects the target and never revokes', () => {
+  it('row click handler only selects the target and never revokes', async () => {
     const revoke = vi.fn(async (_deviceId: string): Promise<void> => undefined);
-    const actions: Parameters<typeof reduceRevokeFlow>[1][] = [];
-    requestRevoke((action) => { actions.push(action); }, device);
-    expect(actions).toEqual([{ type: 'request', device }]);
+    // Wire the spy through the only path that may call it, as WifiCard does on confirm.
+    let state = IDLE_REVOKE_FLOW;
+    const dispatch = (action: Parameters<typeof reduceRevokeFlow>[1]): void => {
+      state = reduceRevokeFlow(state, action);
+      if (action.type === 'confirm' && state.target) void confirmRevoke(state.target, revoke);
+    };
+    requestRevoke(dispatch, device);
+    expect(state.target).toBe(device);
+    expect(state.revoking).toBe(false);
     expect(revoke).not.toHaveBeenCalled();
-    const first = actions[0];
-    if (!first) throw new Error('requestRevoke did not dispatch');
-    const opened = reduceRevokeFlow(IDLE_REVOKE_FLOW, first);
-    expect(opened.target).toBe(device);
+
+    dispatch({ type: 'confirm' });
+    expect(state.revoking).toBe(true);
+    expect(revoke).toHaveBeenCalledWith('device-1');
+    await Promise.resolve();
   });
 
   it('calls the revoke API only after the dialog is confirmed', async () => {

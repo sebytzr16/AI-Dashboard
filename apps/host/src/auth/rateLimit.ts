@@ -16,6 +16,8 @@ export class SlidingWindowLimiter {
     if (bucket.length >= this.limit) return false;
     if (!this.hits.has(key)) this.ensureCapacity(now);
     bucket.push(now);
+    // Refresh recency so eviction tracks activity, not first insertion.
+    this.hits.delete(key);
     this.hits.set(key, bucket);
     return true;
   }

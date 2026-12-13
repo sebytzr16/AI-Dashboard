@@ -175,8 +175,16 @@ export class IntegrationEnablement {
   }
 }
 
+function sanitizedLabel(label?: string): string | undefined {
+  if (label === undefined) return undefined;
+  const trimmed = label.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_LABEL_LENGTH || /[\u0000-\u001f]/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 function persistedState(enabled: boolean, label?: string): PersistedEnablement {
-  return { enabled, ...(label === undefined ? {} : { label }) };
+  const clean = sanitizedLabel(label);
+  return { enabled, ...(clean === undefined ? {} : { label: clean }) };
 }
 
 function loadStates(filePath: string): Map<Id, IntegrationEnablementState> {
@@ -189,13 +197,16 @@ function loadStates(filePath: string): Map<Id, IntegrationEnablementState> {
     if (entries.length > MAX_PERSISTED_ENTRIES) return new Map();
     const states = new Map<Id, IntegrationEnablementState>();
     for (const [id, state] of entries) {
-      // Unlisted ids are ignored; malformed entries discard the whole file.
+      // Unlisted ids are ignored; structurally malformed entries discard the
+      // whole file, but a bad label only drops that entry's persisted choice.
       if (!KNOWN_INTEGRATION_IDS.has(id)) continue;
       if (!isRecord(state) || typeof state.enabled !== 'boolean' ||
-          Object.keys(state).some((key) => key !== 'enabled' && key !== 'label') ||
-          (state.label !== undefined && (typeof state.label !== 'string' ||
-            state.label.length === 0 || state.label.length > MAX_LABEL_LENGTH || /[\u0000-\u001f]/.test(state.label)))) {
+          Object.keys(state).some((key) => key !== 'enabled' && key !== 'label')) {
         return new Map();
+      }
+      if (state.label !== undefined && (typeof state.label !== 'string' ||
+          state.label.length === 0 || state.label.length > MAX_LABEL_LENGTH || /[\u0000-\u001f]/.test(state.label))) {
+        continue;
       }
       states.set(id, { ...persistedState(state.enabled, state.label), connection: null });
     }

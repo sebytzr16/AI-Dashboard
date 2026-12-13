@@ -20,7 +20,7 @@ function withNote(event: NormalizedEvent, note: string): NormalizedEvent {
 /** Trusted source time for display, or host receipt time when the source clock is unusable. */
 export function timelineSortTime(event: NormalizedEvent, skewMs = DEFAULT_CLOCK_SKEW_MS): number {
   const source = parseTime(event.sourceTimestamp);
-  const observed = parseTime(event.observedTimestamp) ?? 0;
+  const observed = parseTime(event.observedTimestamp) ?? source ?? 0;
   if (source !== null && source <= observed + skewMs) return source;
   return observed;
 }

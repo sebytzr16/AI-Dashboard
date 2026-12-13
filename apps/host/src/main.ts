@@ -26,7 +26,7 @@ try {
     console.info(formatStartupLine(env.mode, address, []));
     installShutdownHandlers(() => app.close());
   } catch (error) {
-    await app.close();
+    await app.close().catch(() => undefined);
     throw error;
   }
 } catch (error) {

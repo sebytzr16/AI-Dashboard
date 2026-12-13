@@ -62,6 +62,24 @@ describe('health liveness probe from another LAN origin', () => {
     expect(response.statusCode).toBe(403);
   });
 
+  it('returns only the public allowlist to a cross-origin probe even over loopback', async () => {
+    // app.inject arrives over loopback, so the old probe path stripped only warnings and
+    // still leaked the loopback uptime; the probe must always answer from the allowlist.
+    const response = await app.inject({
+      url: '/api/v1/health',
+      headers: { host: '127.0.0.1:4317', origin: FOREIGN_ORIGIN },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['access-control-allow-origin']).toBe(FOREIGN_ORIGIN);
+    const body = response.json() as Record<string, unknown>;
+    expect(body).not.toHaveProperty('uptimeSeconds');
+    expect(body).not.toHaveProperty('startedAt');
+    expect(body).not.toHaveProperty('configWarnings');
+
+    const plain = await app.inject({ url: '/api/v1/health', headers: { host: '127.0.0.1:4317' } });
+    expect(plain.json()).toHaveProperty('uptimeSeconds');
+  });
+
   it('keeps every other route on the exact-Origin rule', async () => {
     const response = await app.inject({
       url: '/api/v1/snapshot',

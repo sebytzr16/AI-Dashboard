@@ -35,7 +35,7 @@ const EARLIEST_EPOCH_MS = Date.UTC(2000, 0, 1);
 
 interface ModelIdentity { model?: string; provider?: string }
 
-interface CursorState { v: 1; t: number; id: string }
+interface CursorState { v: 1; t: number; id: string; pt?: number; pid?: string }
 type LifecycleFields = Pick<OpenCodeSessionRow, 'timeBusy' | 'timeIdle' | 'timeSuspended' | 'idleOutcome'>;
 type UsageSource = 'unavailable' | 'provisional' | 'messages' | 'session';
 interface SessionUsageState { source: UsageSource; payload: UsagePayload; epoch: number }
@@ -77,6 +77,8 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V, cap = MAX_TRACKED_IDS)
     const oldest = map.keys().next();
     if (!oldest.done) map.delete(oldest.value);
   }
+  // Re-insert existing keys so eviction follows access order (LRU), not insertion order.
+  map.delete(key);
   map.set(key, value);
 }
 
@@ -329,13 +331,18 @@ export class OpenCodeAdapter implements Adapter {
 
     const bounded = Math.max(1, Math.min(200, Math.trunc(limit) || 100));
     const cursor = this.parseCursor(sinceCursor);
-    const floor = Math.max(this.boundaryMs, cursor?.t ?? this.boundaryMs);
+    const messageFloor = Math.max(this.boundaryMs, cursor?.t ?? this.boundaryMs);
+    // Prefer part progress carried in the cursor so a stateless resume (new host
+    // or a different caller) continues where the previous page stopped instead
+    // of re-requesting the same part page from instance state.
+    const partStart: CursorState = cursor?.pid !== undefined
+      ? { v: 1, t: Math.max(this.boundaryMs, cursor.pt ?? messageFloor), id: cursor.pid }
+      : this.partCursor;
+    const partFloor = Math.max(this.boundaryMs, partStart.t);
     this.refreshProjects(reader);
 
-    const messages = reader.listMessages(floor, bounded, cursor?.t === floor ? cursor.id : '');
-    // Reuse the live part cursor so a timestamp bucket larger than the page size keeps paging
-    // instead of returning only its first `bounded` rows on every call.
-    const parts = reader.listParts(floor, bounded, this.partCursor.t === floor ? this.partCursor.id : '')
+    const messages = reader.listMessages(messageFloor, bounded, cursor?.t === messageFloor ? cursor.id : '');
+    const parts = reader.listParts(partFloor, bounded, partStart.t === partFloor ? partStart.id : '')
       .filter((row) => row.timeUpdated === null || row.timeUpdated >= this.boundaryMs);
     const events: AdapterEvent[] = [];
     const collect = (event: AdapterEvent): void => { events.push(event); };
@@ -343,16 +350,31 @@ export class OpenCodeAdapter implements Adapter {
     for (const row of messages) this.processMessage(row, reader, connection, collect);
     this.processPartRows(parts, reader.schema === 'v2', connection, collect);
     const timedParts = parts.filter((row) => row.timeUpdated !== null);
-    const lastPart = timedParts.at(-1);
-    if (lastPart && lastPart.timeUpdated !== null) {
-      this.partCursor = { v: 1, t: lastPart.timeUpdated, id: lastPart.id };
-    }
+    // Advance to the greatest (timeUpdated, id) tuple, not merely the last row
+    // returned, so the cursor never regresses when rows arrive merged/sorted.
+    const lastPart = timedParts.reduce<typeof timedParts[number] | undefined>((best, row) => (
+      row.timeUpdated !== null && (!best || row.timeUpdated > (best.timeUpdated ?? -1)
+        || (row.timeUpdated === best.timeUpdated && row.id > best.id)) ? row : best
+    ), undefined);
+    const nextPart: CursorState = lastPart && lastPart.timeUpdated !== null
+      && (lastPart.timeUpdated > partStart.t
+        || (lastPart.timeUpdated === partStart.t && lastPart.id > partStart.id))
+      ? { v: 1, t: lastPart.timeUpdated, id: lastPart.id }
+      : partStart;
+    this.partCursor = nextPart;
 
     const last = messages.at(-1);
-    const nextCursor = last
-      ? JSON.stringify({ v: 1, t: last.timeUpdated, id: last.id } satisfies CursorState)
-      : sinceCursor;
-    return { events, nextCursor, hasMore: messages.length >= bounded || timedParts.length >= bounded };
+    const nextMessage: CursorState = last
+      ? { v: 1, t: last.timeUpdated, id: last.id }
+      : { v: 1, t: messageFloor, id: cursor?.t === messageFloor ? cursor.id : '' };
+    const nextCursor = JSON.stringify({
+      v: 1, t: nextMessage.t, id: nextMessage.id, pt: nextPart.t, pid: nextPart.id,
+    } satisfies CursorState);
+    return {
+      events,
+      nextCursor,
+      hasMore: messages.length >= bounded || timedParts.length >= bounded || parts.length >= bounded,
+    };
   }
 
   async subscribe(onEvent: (event: AdapterEvent, admission?: EventAdmission) => void): Promise<() => void> {
@@ -496,7 +518,10 @@ export class OpenCodeAdapter implements Adapter {
     const overlappingMessages = reader.listMessages(floor, this.scanLimit);
     const partCursor = this.partCursor;
     const parts = reader.listParts(partCursor.t, this.scanLimit, partCursor.id);
-    const lastPart = parts.filter((row) => row.timeUpdated !== null).at(-1);
+    const lastPart = parts.filter((row) => row.timeUpdated !== null).reduce<typeof parts[number] | undefined>((best, row) => (
+      !best || (row.timeUpdated ?? -1) > (best.timeUpdated ?? -1)
+        || (row.timeUpdated === best.timeUpdated && row.id > best.id) ? row : best
+    ), undefined);
     const overlappingParts = reader.listParts(floor, this.scanLimit);
 
     let produced = 0;
@@ -519,7 +544,9 @@ export class OpenCodeAdapter implements Adapter {
       this.processPartRows([part], reader.schema === 'v2', connection, emit);
       await Promise.resolve();
     }
-    if (lastPart && lastPart.timeUpdated !== null) {
+    if (lastPart && lastPart.timeUpdated !== null
+      && (lastPart.timeUpdated > partCursor.t
+        || (lastPart.timeUpdated === partCursor.t && lastPart.id > partCursor.id))) {
       this.partCursor = { v: 1, t: lastPart.timeUpdated, id: lastPart.id };
     }
 
@@ -947,13 +974,20 @@ export class OpenCodeAdapter implements Adapter {
   }
 
   private parseCursor(cursor: string | null): CursorState | null {
-    if (!cursor || cursor.length > 512) return null;
+    if (!cursor || cursor.length > 2048) return null;
     try {
       const parsed = record(JSON.parse(cursor));
       const t = numberField(parsed, 't');
-      const id = stringField(parsed, 'id');
-      if (parsed?.v !== 1 || t === null || !id) return null;
-      return { v: 1, t: Math.trunc(t), id };
+      const rawId = parsed?.id;
+      const id = typeof rawId === 'string' ? rawId : null;
+      if (parsed?.v !== 1 || t === null || id === null) return null;
+      const pt = numberField(parsed, 'pt');
+      const pid = stringField(parsed, 'pid');
+      return {
+        v: 1, t: Math.trunc(t), id,
+        ...(pt !== null ? { pt: Math.trunc(pt) } : {}),
+        ...(pid !== null ? { pid } : {}),
+      };
     } catch {
       return null;
     }

@@ -197,6 +197,7 @@ export class PlanStore {
       const path = this.resolvedPath();
       await mkdir(dirname(path), { recursive: true });
       const created = new sqlite.DatabaseSync(path);
+      try {
       created.exec('PRAGMA busy_timeout = 5000');
       created.exec('PRAGMA journal_mode = WAL');
       created.exec(
@@ -206,6 +207,10 @@ export class PlanStore {
         'nodes TEXT NOT NULL, created_at TEXT NOT NULL, ' +
         'PRIMARY KEY (plan_id, revision)) STRICT',
       );
+      } catch (error) {
+        created.close();
+        throw error;
+      }
       this.db = created;
       return created;
     })();

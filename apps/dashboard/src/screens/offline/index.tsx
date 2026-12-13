@@ -23,6 +23,8 @@ export function OfflineStart() {
   useEffect(() => () => searchAbort.current?.abort(), []);
 
   function retry(): void {
+    searchAbort.current?.abort();
+    searchAbort.current = null;
     setSearch('idle');
     setMessage(null);
     requestReconnect();
@@ -35,21 +37,29 @@ export function OfflineStart() {
     searchAbort.current = controller;
     setSearch('searching');
     setMessage('Scanning the local network for the host…');
-    const found = await findHost(lastHost, { signal: controller.signal });
-    if (controller.signal.aborted) return;
-    if (!found) {
+    try {
+      const found = await findHost(lastHost, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!found) {
+        setSearch('missing');
+        setMessage('No AI Dashboard host answered. Start the host service and retry.');
+        return;
+      }
+      setSearch('idle');
+      if (found === origin) {
+        setMessage('The host answered. Reconnecting…');
+        requestReconnect();
+        return;
+      }
+      setMessage(`Found the host at ${hostAddressLabel(found)}. Opening it…`);
+      window.location.assign(found);
+    } catch {
+      if (controller.signal.aborted) return;
       setSearch('missing');
       setMessage('No AI Dashboard host answered. Start the host service and retry.');
-      return;
+    } finally {
+      if (searchAbort.current === controller) searchAbort.current = null;
     }
-    setSearch('idle');
-    if (found === origin) {
-      setMessage('The host answered. Reconnecting…');
-      requestReconnect();
-      return;
-    }
-    setMessage(`Found the host at ${hostAddressLabel(found)}. Opening it…`);
-    window.location.assign(found);
   }
 
   return (

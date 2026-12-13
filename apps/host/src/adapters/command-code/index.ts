@@ -250,7 +250,13 @@ export class CommandCodeAdapter implements Adapter {
     this.boundaryMs = Date.parse(options.boundary.startedAt);
     this.health = { status: 'connecting', lastEventAt: null };
     this.lastDiscoveryAt = Date.now();
-    const rootDenied = await this.refresh(options);
+    let rootDenied = false;
+    try {
+      rootDenied = await this.refresh(options);
+    } catch (error) {
+      if (this.connection === options) this.connection = null;
+      throw error;
+    }
     if (this.connection !== options || options.signal.aborted) return;
     if (rootDenied || this.rootDenied) {
       this.health = { status: 'degraded', lastEventAt: null, reason: ROOT_DENIED_REASON };
@@ -369,7 +375,7 @@ export class CommandCodeAdapter implements Adapter {
       let rootDenied = false;
       if (now - this.lastDiscoveryAt >= this.discoveryIntervalMs) {
         this.lastDiscoveryAt = now;
-        rootDenied = await this.refresh(connection);
+        rootDenied = await this.refresh(connection, events);
         if (!current()) return events;
       }
       await this.pollFiles(events, current);
@@ -396,7 +402,7 @@ export class CommandCodeAdapter implements Adapter {
     return events;
   }
 
-  private async refresh(connection: ConnectionOptions): Promise<boolean> {
+  private async refresh(connection: ConnectionOptions, events?: AdapterEvent[]): Promise<boolean> {
     this.rootDenied = false;
     const discovered = new Map<string, SourceFile>();
     await this.collectDirectory(this.runsDir, false, discovered, connection);
@@ -414,7 +420,7 @@ export class CommandCodeAdapter implements Adapter {
     for (const entry of selected) this.inventory.set(entry.path, entry);
 
     for (const path of [...this.sessions.keys()]) {
-      if (!this.inventory.has(path)) this.dropSession(path);
+      if (!this.inventory.has(path)) this.dropSession(path, events);
     }
     for (const path of [...this.tailers.keys()]) {
       if (!this.inventory.has(path)) {
@@ -477,7 +483,11 @@ export class CommandCodeAdapter implements Adapter {
     }
   }
 
-  private dropSession(path: string): void {
+  private dropSession(path: string, events?: AdapterEvent[]): void {
+    const dropping = this.sessions.get(path);
+    if (events && dropping && !dropping.terminal) {
+      this.finishSession(dropping, 'disconnected', new Date().toISOString(), events);
+    }
     const state = this.sessions.get(path);
     if (state) {
       this.usageTotals.delete(state.runtimeSessionId);
@@ -674,7 +684,12 @@ export class CommandCodeAdapter implements Adapter {
   private handleTool(state: FileSession, line: CommandCodeLine, timestamp: Timestamp, events: AdapterEvent[]): void {
     if (line.kind !== 'event') return;
     const name = line.toolName;
-    const invocationId = line.toolCallId ?? (name ? `${timestamp}:${name}` : null);
+    let invocationId = line.toolCallId ?? null;
+    if (invocationId === null && name) {
+      let suffix = 0;
+      while (state.pendingTools.has(`${timestamp}:${name}:${suffix}`)) suffix++;
+      invocationId = `${timestamp}:${name}:${suffix}`;
+    }
     if (invocationId === null) return;
     if (line.type === 'tool_queued' || line.type === 'tool_running') {
       if (!name) return;

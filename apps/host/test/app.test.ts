@@ -311,6 +311,22 @@ describe('loopback demo', () => {
     expect(snapshot.json<DashboardSnapshot>()).toMatchObject({ workSession: null, recentEvents: [] });
   });
 
+  it('reports integration source roots only to loopback callers', async () => {
+    const loopback = await app.inject('/api/v1/integrations');
+    expect(loopback.statusCode).toBe(200);
+    expect(loopback.json()).toHaveProperty('sourceRoots');
+
+    const invite = await beginPairing();
+    const { deviceToken } = await completePairing(invite);
+    const lan = await app.inject({
+      url: '/api/v1/integrations',
+      remoteAddress: LAN_CLIENT,
+      headers: { host: new URL(invite.pairingUrl).host, authorization: `Bearer ${deviceToken}` },
+    });
+    expect(lan.statusCode).toBe(200);
+    expect(lan.json()).not.toHaveProperty('sourceRoots');
+  });
+
   it('returns a stable generic error for malformed JSON', async () => {
     const response = await app.inject({
       method: 'PATCH', url: '/api/v1/settings', headers: { 'content-type': 'application/json' },
@@ -327,8 +343,10 @@ it('blocks framing of the dashboard, SPA fallback and static assets', async () =
   mkdirSync(staticRoot);
   const index = join(staticRoot, 'index.html');
   const script = join(staticRoot, 'app.js');
+  const outside = join(directory, 'outside-secret.txt');
   writeFileSync(index, '<!doctype html><title>Dashboard</title>');
   writeFileSync(script, 'void 0;');
+  writeFileSync(outside, 'outside-static-secret');
   let host: Awaited<ReturnType<typeof buildApp>> | undefined;
   try {
     host = await buildApp({ mode: 'demo', dataDir: directory, staticRoot });
@@ -344,10 +362,22 @@ it('blocks framing of the dashboard, SPA fallback and static assets', async () =
     const api = await host.inject('/api/v1/health');
     expect(api.statusCode).toBe(200);
     expect(api.headers['x-frame-options']).toBeUndefined();
+    for (const url of [
+      '/../outside-secret.txt',
+      '/..%2foutside-secret.txt',
+      '/%2e%2e%2foutside-secret.txt',
+      '/..%5coutside-secret.txt',
+    ]) {
+      const traversal = await host.inject(url);
+      expect(traversal.body).not.toContain('outside-static-secret');
+      expect(traversal.statusCode).not.toBe(500);
+      if (traversal.statusCode === 200) expect(traversal.body).toContain('<title>Dashboard</title>');
+    }
   } finally {
     await host?.close();
     rmSync(index, { force: true });
     rmSync(script, { force: true });
+    rmSync(outside, { force: true });
     rmdirSync(staticRoot);
     removeDataDir(directory);
   }

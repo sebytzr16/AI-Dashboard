@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, open, rename, rmdir, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rename, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -83,9 +83,20 @@ describe('PathGuard', () => {
       expect(openFn).not.toHaveBeenCalled();
       await expect(guard.listDirectory(root)).resolves.toEqual([allowed]);
     } finally {
-      if (linked) await unlink(link);
-      for (const file of [allowed, denied, targetFile]) await unlink(file);
-      for (const directory of [root, target, fixture]) await rmdir(directory);
+      const cleanup = async (step: () => Promise<unknown>): Promise<void> => {
+        try {
+          await step();
+        } catch {
+          // Best-effort teardown: one failed removal must not skip the rest.
+        }
+      };
+      if (linked) {
+        // unlink fails on a Windows junction; rmdir removes the link itself.
+        await cleanup(() => rmdir(link));
+        await cleanup(() => rm(link, { recursive: true, force: true }));
+      }
+      for (const file of [allowed, denied, targetFile]) await cleanup(() => unlink(file));
+      for (const directory of [root, target, fixture]) await cleanup(() => rmdir(directory));
     }
   });
 
