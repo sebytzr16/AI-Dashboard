@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Activity } from 'lucide-react';
 import type { ReducedMotionPreference, SettingsResponse, WorkSession } from '@aidash/contracts';
 import {
@@ -68,7 +68,22 @@ export function SessionCard({ settings, snapshotSession, onSaved }: SessionCardP
     return () => { cancelled = true; };
   }, []);
 
-  const activeSession = ended ? null : (session ?? snapshotSession);
+  // The live snapshot wins over the one-shot load: a session ended or started
+  // elsewhere (top bar, host) replaces the stale copy and clears `ended`.
+  const previousSnapshotSessionId = useRef<string | null>(null);
+  useEffect(() => {
+    const previousId = previousSnapshotSessionId.current;
+    previousSnapshotSessionId.current = snapshotSession?.id ?? null;
+    if (snapshotSession) {
+      setEnded(false);
+      setSession((current) => (current?.id === snapshotSession.id ? current : snapshotSession));
+    } else if (previousId !== null) {
+      setSession(null);
+      setEnded(true);
+    }
+  }, [snapshotSession]);
+
+  const activeSession = ended ? null : (snapshotSession ?? session);
   const now = useNow(activeSession ? 1000 : null);
   const elapsed = activeSession ? formatDuration(elapsedMs(activeSession.startedAt, now)) : null;
 

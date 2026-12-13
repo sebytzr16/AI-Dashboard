@@ -811,6 +811,23 @@ describe('live host integration opt-in', () => {
     expect((await snapshot()).alerts).toMatchObject([{ ruleId: 'adapter_health', state: 'resolved' }]);
   }));
 
+  it('rejects connect requests without approval and starts no adapter', () => withLiveHost(async ({ connected, start }) => {
+    const host = await start();
+    expect(connected).toEqual([]);
+    const unapproved = await host.inject({
+      method: 'POST', url: '/api/v1/integrations/connect',
+      payload: { integrationId: 'claude', enabled: true, approved: false },
+    });
+    expect(unapproved.statusCode).toBe(400);
+    const omitted = await host.inject({
+      method: 'POST', url: '/api/v1/integrations/connect',
+      payload: { integrationId: 'claude', enabled: true },
+    });
+    expect(omitted.statusCode).toBe(400);
+    expect(connected).toEqual([]);
+    expect((await host.inject('/api/v1/integrations')).json().connections).toEqual([]);
+  }));
+
   it('accepts only the catalog label of an adapter and drops a look-alike integration id', () => withLiveHost(async ({ connected, start }) => {
     const host = await start();
     expect((await toggle(host, 'claude', true)).statusCode).toBe(200);
@@ -979,69 +996,71 @@ describe('integration supervision', () => {
     store.reset(session.id);
     projection.reset(session.id);
     supervisor.startSession(session, source.signal);
-    await waitFor(() => created[0]?.listener !== null && created[0]?.listener !== undefined);
+    let secondSource: AbortController | undefined;
+    try {
+      await waitFor(() => created[0]?.listener !== null && created[0]?.listener !== undefined);
 
-    let events = 0;
-    const emit = (workSessionId: string): void => {
-      created.at(-1)?.listener?.(adapterEvent('agent.started', {
-        name: 'OpenCode agent', status: 'active', statusProvenance: statusProvenance(),
+      let events = 0;
+      const emit = (workSessionId: string): void => {
+        created.at(-1)?.listener?.(adapterEvent('agent.started', {
+          name: 'OpenCode agent', status: 'active', statusProvenance: statusProvenance(),
+        }, {
+          integrationId: 'opencode', connectionId: 'adapter:opencode', workSessionId,
+          agentId: 'agent:1', eventId: `evt:${++events}`,
+        }));
+        bus.flush();
+      };
+      const snapshot = () => projection.snapshot(currentSession, store.recent(64), []);
+
+      emit(session.id);
+      expect(snapshot().recentEvents).toHaveLength(1);
+      expect(created[0]?.connection?.workSessionId).toBe('ws-1');
+
+      const staleListener = created[0]?.listener;
+      await connect(false);
+      await waitFor(() => (created[0]?.disconnects ?? 0) >= 1);
+      staleListener?.(adapterEvent('agent.started', {
+        name: 'Late agent', status: 'active', statusProvenance: statusProvenance(),
       }, {
-        integrationId: 'opencode', connectionId: 'adapter:opencode', workSessionId,
-        agentId: 'agent:1', eventId: `evt:${++events}`,
+        integrationId: 'opencode', connectionId: 'adapter:opencode', workSessionId: 'ws-1',
+        agentId: 'agent:late', eventId: `evt:${++events}`,
       }));
       bus.flush();
-    };
-    const snapshot = () => projection.snapshot(currentSession, store.recent(64), []);
+      expect(snapshot().recentEvents).toHaveLength(1);
 
-    emit(session.id);
-    expect(snapshot().recentEvents).toHaveLength(1);
-    expect(created[0]?.connection?.workSessionId).toBe('ws-1');
+      await connect(true);
+      await waitFor(() => created.length === 2 && created[1]?.listener !== null && created[1]?.listener !== undefined);
+      emit('ws-1');
+      expect(snapshot().recentEvents).toHaveLength(2);
 
-    const staleListener = created[0]?.listener;
-    await connect(false);
-    await waitFor(() => (created[0]?.disconnects ?? 0) >= 1);
-    staleListener?.(adapterEvent('agent.started', {
-      name: 'Late agent', status: 'active', statusProvenance: statusProvenance(),
-    }, {
-      integrationId: 'opencode', connectionId: 'adapter:opencode', workSessionId: 'ws-1',
-      agentId: 'agent:late', eventId: `evt:${++events}`,
-    }));
-    bus.flush();
-    expect(snapshot().recentEvents).toHaveLength(1);
+      const second: WorkSession = {
+        id: 'ws-2', startedAt: '2026-11-28T10:00:00.000Z', status: 'active',
+        captureContent: false, retainAnonymousAggregates: false,
+      };
+      activeSession = second.id;
+      currentSession = second;
+      store.reset(second.id);
+      projection.reset(second.id);
+      secondSource = new AbortController();
+      await connect(false);
+      await waitFor(() => (created[1]?.disconnects ?? 0) >= 1);
+      supervisor.startSession(second, secondSource.signal);
+      expect(created).toHaveLength(2);
+      expect(snapshot().recentEvents).toHaveLength(0);
 
-    await connect(true);
-    await waitFor(() => created.length === 2 && created[1]?.listener !== null && created[1]?.listener !== undefined);
-    emit('ws-1');
-    expect(snapshot().recentEvents).toHaveLength(2);
-
-    const second: WorkSession = {
-      id: 'ws-2', startedAt: '2026-11-28T10:00:00.000Z', status: 'active',
-      captureContent: false, retainAnonymousAggregates: false,
-    };
-    activeSession = second.id;
-    currentSession = second;
-    store.reset(second.id);
-    projection.reset(second.id);
-    const secondSource = new AbortController();
-    await connect(false);
-    await waitFor(() => (created[1]?.disconnects ?? 0) >= 1);
-    supervisor.startSession(second, secondSource.signal);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(created).toHaveLength(2);
-    expect(snapshot().recentEvents).toHaveLength(0);
-
-    await connect(true);
-    await waitFor(() => created.length === 3 && created[2]?.listener !== null && created[2]?.listener !== undefined);
-    expect(created[2]?.connection?.workSessionId).toBe('ws-2');
-    emit('ws-2');
-    expect(snapshot().recentEvents).toHaveLength(1);
-
-    unsubscribe();
-    enablement.record('opencode', false, null);
-    secondSource.abort();
-    source.abort();
-    supervisor.stopAll();
-    await app.close();
+      await connect(true);
+      await waitFor(() => created.length === 3 && created[2]?.listener !== null && created[2]?.listener !== undefined);
+      expect(created[2]?.connection?.workSessionId).toBe('ws-2');
+      emit('ws-2');
+      expect(snapshot().recentEvents).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      enablement.record('opencode', false, null);
+      secondSource?.abort();
+      source.abort();
+      supervisor.stopAll();
+      await app.close();
+    }
   });
 
   it('starts no adapter on a fresh live WorkSession until a tool is enabled', async () => {
@@ -1059,7 +1078,6 @@ describe('integration supervision', () => {
     const source = new AbortController();
     try {
       supervisor.startSession({ id: 'ws-1', startedAt: '2026-11-28T09:00:00.000Z', captureContent: false }, source.signal);
-      await new Promise((resolve) => setTimeout(resolve, 20));
       expect(created).toEqual([]);
     } finally {
       source.abort();
@@ -1087,7 +1105,6 @@ describe('integration supervision', () => {
     const source = new AbortController();
     try {
       supervisor.startSession({ id: 'ws-1', startedAt: '2026-11-28T09:00:00.000Z', captureContent: false }, source.signal);
-      await new Promise((resolve) => setTimeout(resolve, 20));
       expect(adapters.has('copilot')).toBe(false);
       expect(supervisor.currentAdapter('copilot')).toBeNull();
 
