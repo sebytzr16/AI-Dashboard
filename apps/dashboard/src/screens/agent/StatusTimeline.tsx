@@ -95,6 +95,8 @@ export function StatusTimeline({ agent }: { agent: AgentInstance }) {
           >
             <Tooltip label={segmentTitle(segment)} content={<SegmentTip segment={segment} />}>
               <span
+                tabIndex={0}
+                aria-label={segmentTitle(segment)}
                 className="dr-status-seg"
                 data-status={segment.unknown ? 'unknown' : segment.status}
                 {...(segment.unknown ? { 'data-unknown': 'true' } : {})}

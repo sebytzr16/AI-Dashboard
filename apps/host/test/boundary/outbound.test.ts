@@ -101,13 +101,16 @@ const boundary = vi.hoisted(() => {
 
   /** Enumerated read-only Git forms only; an unlisted subcommand or argument fails. */
   function isReadOnlyGit(args: readonly string[]): boolean {
-    if (args[0] !== '-C' || args.length < 4) return false;
+    if (args[0] !== '-C' || args.length < 9) return false;
     if (typeof args[1] !== 'string' || args[1].length === 0) return false;
+    const safePrefix = '-c core.fsmonitor=false -c diff.external= -c credential.helper=';
     const form = args.slice(2).join(' ');
-    return form === 'status --porcelain=v2 --branch' ||
-      form === 'diff --numstat' ||
-      form === 'diff --numstat --cached' ||
-      form === 'worktree list --porcelain';
+    if (!form.startsWith(safePrefix)) return false;
+    const gitForm = form.slice(safePrefix.length + 1);
+    return gitForm === 'status --porcelain=v2 --branch' ||
+      gitForm === 'diff --numstat' ||
+      gitForm === 'diff --numstat --cached' ||
+      gitForm === 'worktree list --porcelain';
   }
 
   function isAllowedCommand(command: string, args: readonly string[]): boolean {
@@ -174,7 +177,30 @@ vi.mock('node:child_process', async (importOriginal) => {
     throw blocked(command);
   }) as unknown as typeof actual.fork;
 
-  return { ...actual, execFile, spawn, exec, fork };
+  const execSync = ((...args: unknown[]) => {
+    const command = String(args[0] ?? '');
+    const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
+    boundary.children.push({ command, args: argv });
+    if (!boundary.isAllowedCommand(command, argv)) throw blocked(command);
+    return (actual.execSync as (...callArgs: unknown[]) => unknown)(...args);
+  }) as unknown as typeof actual.execSync;
+
+  const execFileSync = ((...args: unknown[]) => {
+    const command = String(args[0] ?? '');
+    const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
+    boundary.children.push({ command, args: argv });
+    if (!boundary.isAllowedCommand(command, argv)) throw blocked(command);
+    return (actual.execFileSync as (...callArgs: unknown[]) => unknown)(...args);
+  }) as unknown as typeof actual.execFileSync;
+
+  const spawnSync = ((...args: unknown[]) => {
+    const command = String(args[0] ?? '');
+    const argv = Array.isArray(args[1]) ? (args[1] as unknown[]).map(String) : [];
+    boundary.children.push({ command, args: argv });
+    if (!boundary.isAllowedCommand(command, argv)) throw blocked(command);
+    return (actual.spawnSync as (...callArgs: unknown[]) => unknown)(...args);
+  }) as unknown as typeof actual.spawnSync;
+  return { ...actual, execFile, spawn, exec, fork, execSync, execFileSync, spawnSync };
 });
 
 vi.mock('node:net', async (importOriginal) => {
@@ -185,8 +211,15 @@ vi.mock('node:net', async (importOriginal) => {
     if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound ${api} to ${target.host}`);
     return original(...args);
   };
+  const socketConnect = (function socketConnect(this: unknown, ...args: unknown[]) {
+    const target = boundary.parseNetTarget(args);
+    boundary.recordNetwork('net.Socket.connect', target.host, target.port);
+    if (!boundary.isLoopbackHost(target.host)) throw new Error('Blocked outbound net.Socket.connect to ' + target.host);
+    return (actual.Socket.prototype.connect as (...callArgs: unknown[]) => unknown).apply(this, args);
+  }) as unknown as typeof actual.Socket.prototype.connect;
   return {
     ...actual,
+    Socket: class GuardedSocket extends actual.Socket { connect = socketConnect; },
     connect: guard('net.connect', actual.connect as unknown as (...args: unknown[]) => unknown) as unknown as typeof actual.connect,
     createConnection: guard(
       'net.createConnection', actual.createConnection as unknown as (...args: unknown[]) => unknown,
@@ -202,7 +235,13 @@ vi.mock('node:tls', async (importOriginal) => {
     if (!boundary.isLoopbackHost(target.host)) throw new Error(`Blocked outbound tls.connect to ${target.host}`);
     return (actual.connect as (...callArgs: unknown[]) => unknown)(...args);
   }) as unknown as typeof actual.connect;
-  return { ...actual, connect };
+  const socketConnect = (function socketConnect(this: unknown, ...args: unknown[]) {
+    const target = boundary.parseNetTarget(args);
+    boundary.recordNetwork('tls.TLSSocket.connect', target.host, target.port);
+    if (!boundary.isLoopbackHost(target.host)) throw new Error('Blocked outbound tls.TLSSocket.connect to ' + target.host);
+    return (actual.TLSSocket.prototype.connect as (...callArgs: unknown[]) => unknown).apply(this, args);
+  }) as unknown as typeof actual.TLSSocket.prototype.connect;
+  return { ...actual, TLSSocket: class GuardedTLSSocket extends actual.TLSSocket { connect = socketConnect; }, connect };
 });
 
 vi.mock('node:dgram', async (importOriginal) => {
@@ -338,15 +377,20 @@ async function exerciseStreamRoute(): Promise<void> {
 
 describe('observer-only outbound boundary', () => {
   it('runs the swarm20 demo with no network egress, inference calls or unknown child processes', async () => {
-    await new Promise((resolve) => setTimeout(resolve, DEMO_RUN_MS));
-
+    const deadline = Date.now() + DEMO_RUN_MS;
+    let snapshot: DashboardSnapshot | null = null;
+    let agent: DashboardSnapshot['agents'][number] | undefined;
+    while (Date.now() < deadline) {
+      snapshot = (await app.inject('/api/v1/snapshot')).json<DashboardSnapshot>();
+      agent = snapshot.agents[0];
+      if (agent) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!snapshot || !agent) throw new Error('demo scenario produced no agents to exercise the conversation routes');
     const health = await fetch(`${base}/api/v1/health`);
     expect(health.status).toBe(200);
     await health.json();
 
-    const snapshot = (await app.inject('/api/v1/snapshot')).json<DashboardSnapshot>();
-    const agent = snapshot.agents[0];
-    if (!agent) throw new Error('demo scenario produced no agents to exercise the conversation routes');
     const runtimeSessionId = agent.runtimeSessionIds[0];
     if (!runtimeSessionId) throw new Error('demo agent produced no runtime session to exercise the conversation route');
 

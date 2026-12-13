@@ -56,6 +56,7 @@ export function createHostListeners(app: FastifyInstance, lan: LanListener) {
       return [loopbackStatus(), lan.status()];
     },
     async listen(port: number): Promise<string> {
+      if (closing) throw new Error('The host is closing');
       requestedPort = port > 0 ? port : null;
       let address: string;
       try {
@@ -67,7 +68,6 @@ export function createHostListeners(app: FastifyInstance, lan: LanListener) {
       }
       loopbackState = 'listening';
       loopbackError = null;
-      if (closing) throw new Error('The host is closing');
       // The URL form drops a default port, so read the bound port from the socket.
       const listening = app.server.address();
       const boundPort = typeof listening === 'object' && listening !== null ? listening.port : null;

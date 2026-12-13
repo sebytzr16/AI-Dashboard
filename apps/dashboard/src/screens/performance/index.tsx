@@ -287,7 +287,7 @@ export function Performance() {
             />
 
             <TokenUsagePanel
-              agents={agentsAll}
+              agents={agents}
               rollups={rollups}
               workSession={workSession}
               nameOf={nameOf}
