@@ -267,7 +267,13 @@ export function performanceTotals(
   }
 
   const scoped = hasActiveFilters(filters) || globalProjectId !== null;
-  if (!scoped) return totals([]);
+  const workSessionId = snapshot.workSession?.id ?? null;
+  if (!scoped && workSessionId !== null) {
+    const sessionRollup = snapshot.rollups.find(
+      (rollup) => rollup.scope.kind === 'workSession' && rollup.scope.id === workSessionId,
+    );
+    if (sessionRollup) return totals([sessionRollup]);
+  }
   const agentRollups = completeAgentRollups(snapshot.rollups, agents);
   return totals(agentRollups ?? []);
 }

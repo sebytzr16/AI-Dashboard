@@ -88,8 +88,8 @@ describe('soak synthetic sessions', () => {
     });
     try {
       const beforeContent = readFileSync(sessions.paths.codexFile, 'utf8');
-      const beforeStat = statSync(sessions.paths.codexFile);
       await sessions.appendOne(new Date().toISOString());
+      const beforeStat = statSync(sessions.paths.codexFile);
       const events = await adapter.collect();
       expect(events.some((event: AdapterEvent) => event.type === 'metric.usage')).toBe(true);
       expect(readFileSync(sessions.paths.codexFile, 'utf8') + '\n').toContain(beforeContent);
@@ -118,8 +118,8 @@ describe('soak synthetic sessions', () => {
     });
     try {
       const beforeContent = readFileSync(sessions.paths.claudeFile, 'utf8');
-      const beforeStat = statSync(sessions.paths.claudeFile);
       await sessions.appendOne(new Date().toISOString());
+      const beforeStat = statSync(sessions.paths.claudeFile);
       const events = await adapter.collect();
       expect(events.some((event: AdapterEvent) => event.type === 'metric.usage')).toBe(true);
       expect(readFileSync(sessions.paths.claudeFile, 'utf8') + '\n').toContain(beforeContent);

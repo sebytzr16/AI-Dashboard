@@ -602,8 +602,6 @@ export class DshAdapter implements Adapter {
         text = await this.readJobFile(file, check);
       } catch (error) {
         if (error instanceof StaleSourceError) return;
-        // Mark this version handled so an unreadable sidecar reports once, not every poll.
-        fileState.startKey = key;
         this.noteReadFailure(error, events);
         continue;
       }
@@ -638,8 +636,6 @@ export class DshAdapter implements Adapter {
         text = await this.readJobFile(file, check);
       } catch (error) {
         if (error instanceof StaleSourceError) return;
-        // Mark this version handled so an unreadable sidecar reports once, not every poll.
-        fileState.exitKey = key;
         this.noteReadFailure(error, events);
         continue;
       }
@@ -675,8 +671,6 @@ export class DshAdapter implements Adapter {
         text = await this.readJobFile(file, check);
       } catch (error) {
         if (error instanceof StaleSourceError) return;
-        // Mark this version handled so an unreadable sidecar reports once, not every poll.
-        fileState.progressKey = key;
         this.noteReadFailure(error, events);
         continue;
       }

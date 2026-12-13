@@ -218,7 +218,7 @@ export class OpenCodeAdapter implements Adapter {
   private readonly projects = new Map<string, { worktree: string | null }>();
   private projectsLoadedAt = 0;
   private readonly seenSessions = new Map<string, { at: number; signature: string }>();
-  private readonly sessionLifecycle = new Map<string, { status: AgentStatus; title: string; reported: boolean; taskStarted: boolean; revision?: string }>();
+  private readonly sessionLifecycle = new Map<string, { status: AgentStatus; title: string; reported: boolean; taskStarted: boolean }>();
   private readonly lifecycleFields = new Map<string, LifecycleFields>();
   private readonly sessionUsages = new Map<string, SessionUsageState>();
   private readonly messageLifecycle = new Map<string, CursorState>();
@@ -653,13 +653,9 @@ export class OpenCodeAdapter implements Adapter {
     };
     const agentEvent = started ? 'agent.started' : 'agent.status';
     const revision = createHash('sha256').update(JSON.stringify([status, title, role, identity])).digest('hex').slice(0, 16);
-    // Token-only row updates change `at` but not the revision; re-emitting
-    // agent.status for them floods the bus, so only emit on a real change.
-    if (started || previous?.revision !== revision) {
-      emit(this.buildEvent(agentEvent, row.id, payload, connection, {
-        ...scope, eventId: `${ownerAgentId}:${agentEvent}:${revision}`,
-      }));
-    }
+    emit(this.buildEvent(agentEvent, row.id, payload, connection, {
+      ...scope, eventId: `${ownerAgentId}:${agentEvent}:${at}:${revision}`,
+    }));
     const taskPayload = { title, ownerAgentId };
     if (started) {
       emit(this.buildEvent('task.assigned', row.id, taskPayload, connection, {
@@ -675,7 +671,7 @@ export class OpenCodeAdapter implements Adapter {
       }));
     }
     const taskStarted = taskEvent === 'task.started' || (taskEvent === 'task.updated' && (previous?.taskStarted ?? false));
-    remember(this.sessionLifecycle, row.id, { status, title, reported, taskStarted, revision });
+    remember(this.sessionLifecycle, row.id, { status, title, reported, taskStarted });
   }
 
   private processMessage(row: OpenCodeMessageRow, reader: OpenCodeReader, connection: ConnectionOptions, emit: (event: AdapterEvent) => void): void {

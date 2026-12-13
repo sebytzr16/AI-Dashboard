@@ -830,7 +830,9 @@ export class CopilotAdapter implements Adapter {
   ): void {
     const tool = line.tool;
     if (!tool) return;
-    const known = this.takeToolState(state.runtimeSessionId, tool.name, line.id ?? null);
+    // A completion links back to its start through parentId; the completion's own
+    // id identifies the completion, not the invocation it closes.
+    const known = this.takeToolState(state.runtimeSessionId, tool.name, line.parentId ?? null);
     const invocationId = known?.invocationId ?? line.id ?? `${timestamp}:${tool.name}`;
     const durationMs = known !== undefined && Number.isFinite(known.startedAt)
       ? Math.max(0, Date.parse(timestamp) - known.startedAt)

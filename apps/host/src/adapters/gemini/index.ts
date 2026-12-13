@@ -705,7 +705,7 @@ class GeminiTranscriptAdapter implements Adapter {
       }
       if (!files.includes(filePath)) files.push(filePath);
     }
-    return chatEntries.length;
+    return cap;
   }
 
   /**

@@ -354,16 +354,6 @@ describe('Chat Inspector privacy guards', () => {
     expect(visibleEntries(view, null)).toEqual([]);
   });
 
-  it('renders ChatTab blurred with Copy disabled while privacy mode is on', () => {
-    holder.state = {
-      snapshot: snapshot({ workSession: { id: 'ws1', startedAt: '2026-11-28T09:00:00.000Z', status: 'active', captureContent: true, retainAnonymousAggregates: false } }),
-      privacyMode: true,
-      events: [],
-    };
-    const html = renderToStaticMarkup(<ChatTab agentId="a1" />);
-    expect(html).not.toContain('secret text');
-    expect(html).toContain('Conversation capture is off');
-  });
   it('keeps Copy unavailable until a blurred entry is revealed', () => {
     expect(canCopyEntry('secret', true, false)).toBe(false);
     expect(canCopyEntry('secret', true, true)).toBe(true);

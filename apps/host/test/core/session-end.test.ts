@@ -61,8 +61,8 @@ describe('WorkSession end race', () => {
     })).toBe(true);
     expect(runtime.alerts.evaluate(
       adapterEvent('alert.raised', { alertId: 'alert:one', ruleId: 'test_rule', title: 'Test',
-        severity: 'warning', summary: 'test' },
-      { agentId: 'a1', workSessionId: session.id, eventId: 'e-alert' }) as never,
+        summary: 'test' },
+      { agentId: 'a1', workSessionId: session.id, eventId: 'e-alert', severity: 'warning' }) as never,
       { suppressedAlertRules: [], thresholds: { contextWarnPct: 90, stallMinutes: 5 } } as never,
     )).toHaveLength(1);
     expect(runtime.content.count(session.id)).toBe(1);

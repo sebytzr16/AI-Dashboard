@@ -102,13 +102,13 @@ describe('GET /api/v1/agents/:id/conversation', () => {
         expect(lan.body).not.toContain(prompt);
 
         // A tokenless or foreign-device LAN caller must be rejected on both routes.
-        const noToken = await app.inject({ url, remoteAddress: tablet, headers: { host: ${lanAddress}:4317 } });
+        const noToken = await app.inject({ url, remoteAddress: tablet, headers: { host: `${lanAddress}:4317` } });
         expect(noToken.statusCode).toBe(401);
         expect(noToken.body).not.toContain(prompt);
 
         const garbage = await app.inject({
           url, remoteAddress: tablet,
-          headers: { host: ${lanAddress}:4317, authorization: 'Bearer not-a-real-token' },
+          headers: { host: `${lanAddress}:4317`, authorization: 'Bearer not-a-real-token' },
         });
         expect(garbage.statusCode).toBe(401);
         expect(garbage.body).not.toContain(prompt);

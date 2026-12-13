@@ -219,7 +219,11 @@ vi.mock('node:net', async (importOriginal) => {
   }) as unknown as typeof actual.Socket.prototype.connect;
   return {
     ...actual,
-    Socket: class GuardedSocket extends actual.Socket { connect = socketConnect; },
+    Socket: class GuardedSocket extends actual.Socket {
+      connect(...args: unknown[]): this {
+        return (socketConnect as (...callArgs: unknown[]) => unknown).apply(this, args) as this;
+      }
+    },
     connect: guard('net.connect', actual.connect as unknown as (...args: unknown[]) => unknown) as unknown as typeof actual.connect,
     createConnection: guard(
       'net.createConnection', actual.createConnection as unknown as (...args: unknown[]) => unknown,
@@ -241,7 +245,11 @@ vi.mock('node:tls', async (importOriginal) => {
     if (!boundary.isLoopbackHost(target.host)) throw new Error('Blocked outbound tls.TLSSocket.connect to ' + target.host);
     return (actual.TLSSocket.prototype.connect as (...callArgs: unknown[]) => unknown).apply(this, args);
   }) as unknown as typeof actual.TLSSocket.prototype.connect;
-  return { ...actual, TLSSocket: class GuardedTLSSocket extends actual.TLSSocket { connect = socketConnect; }, connect };
+  return { ...actual, TLSSocket: class GuardedTLSSocket extends actual.TLSSocket {
+    connect(...args: unknown[]): this {
+      return (socketConnect as (...callArgs: unknown[]) => unknown).apply(this, args) as this;
+    }
+  }, connect };
 });
 
 vi.mock('node:dgram', async (importOriginal) => {

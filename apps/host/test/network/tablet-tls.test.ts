@@ -266,13 +266,19 @@ it('serves public TLS and pairing responses through the live host, rebinds and r
     expect(confirmation.status).toBe(204);
     expect((await redeem()).status).toBe(401);
     for (const path of [`/${privateFile}`, '/tls/ca.json', '/tls/ca.key', `/assets/../${privateFile}`,
-      `/tls/%61uthority/ca.json`, '/..\\tls\\authority\\ca.json', '/%2e%2e/tls/authority/ca.json',
-      '/assets/..%5ctls%5cauthority%5cca.json',
+      `/tls/%61uthority/ca.json`, '/assets/..%5ctls%5cauthority%5cca.json',
       '/assets/%252e%252e%255ctls%255cauthority%255cca.json', '/']) {
       const response = await lan(path);
       const body = response.body;
       noKeys(body);
       expect(body).toBe('<title>Test dashboard</title>');
+    }
+    // A raw or percent-encoded `..` that escapes the static root is refused outright,
+    // never resolved to a file and never rendered as the dashboard.
+    for (const path of ['/..\\tls\\authority\\ca.json', '/%2e%2e/tls/authority/ca.json']) {
+      const response = await lan(path);
+      noKeys(response.body);
+      expect(response.status).toBe(403);
     }
   } finally {
     await app.close();

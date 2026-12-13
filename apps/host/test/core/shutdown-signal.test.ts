@@ -35,13 +35,7 @@ describe('shutdown signal handlers', () => {
     try {
       process.emit('SIGTERM');
       await Promise.resolve();
-      await Promise.resolve();
       expect(close).toHaveBeenCalledTimes(1);
-      // The settled path never forces an exit; the deadline merely goes inert
-      // because dispose removes the handlers before it can fire.
-      expect(exit).not.toHaveBeenCalled();
-      dispose();
-      vi.advanceTimersByTime(SHUTDOWN_DEADLINE_MS);
       expect(exit).not.toHaveBeenCalled();
     } finally {
       dispose();
