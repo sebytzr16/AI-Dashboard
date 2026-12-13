@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { AgentStatus, DashboardSnapshot, Severity, Timestamp } from '@aidash/contracts';
 import { maskAgentName, maskTaskText } from '../store/privacy';
 
@@ -60,6 +60,50 @@ export function readAcknowledgedAlertIds(): string[] {
   return [...ids];
 }
 
+/**
+ * Module-level store: every mounted acknowledgement consumer subscribes here, so the bell
+ * badge and the drawer (or any other hook instance) never disagree about what was acked.
+ */
+const acknowledgedListeners = new Set<() => void>();
+
+/**
+ * Snapshot handed to `useSyncExternalStore`. It is dropped on every change so repeated
+ * reads within one render return the same array reference, while a change produces a
+ * fresh array the hook can compare against the previous one.
+ */
+let acknowledgedSnapshot: readonly string[] | null = null;
+
+/** Empty list used for the server snapshot, where device storage cannot be read. */
+const NO_ACKNOWLEDGED_IDS: readonly string[] = [];
+
+export function subscribeAcknowledgedAlerts(listener: () => void): () => void {
+  acknowledgedListeners.add(listener);
+  return () => {
+    acknowledgedListeners.delete(listener);
+  };
+}
+
+export function getAcknowledgedAlertsSnapshot(): readonly string[] {
+  if (acknowledgedSnapshot === null) acknowledgedSnapshot = readAcknowledgedAlertIds();
+  return acknowledgedSnapshot;
+}
+
+export function getAcknowledgedAlertsServerSnapshot(): readonly string[] {
+  return NO_ACKNOWLEDGED_IDS;
+}
+
+/** Invalidate the snapshot and tell every subscriber to re-read the acknowledgement list. */
+function notifyAcknowledgedChange(): void {
+  acknowledgedSnapshot = null;
+  for (const listener of [...acknowledgedListeners]) {
+    try {
+      listener();
+    } catch {
+      // A failing subscriber must not stop the others from re-reading.
+    }
+  }
+}
+
 export function acknowledgeAlertId(alertId: string): void {
   if (!alertId) return;
   const ids = readAcknowledgedAlertIds().filter((id) => id !== alertId);
@@ -74,6 +118,7 @@ export function acknowledgeAlertId(alertId: string): void {
     acknowledgedOverrides.clear();
     for (const id of bounded) acknowledgedOverrides.add(id);
   }
+  notifyAcknowledgedChange();
 }
 
 export function clearAcknowledgedAlerts(): void {
@@ -83,6 +128,7 @@ export function clearAcknowledgedAlerts(): void {
     // Blocked storage still clears the in-memory fallback.
   }
   acknowledgedOverrides.clear();
+  notifyAcknowledgedChange();
 }
 
 /**
@@ -101,6 +147,7 @@ export function syncAcknowledgedSession(workSessionId: string | null | undefined
     }
   }
   if (acknowledgedSessionId === workSessionId) return;
+  // Clearing on a session change notifies subscribers, so open drawers/badges drop the ids.
   if (acknowledgedSessionId !== null) clearAcknowledgedAlerts();
   acknowledgedSessionId = workSessionId;
   try {
@@ -114,6 +161,7 @@ export function syncAcknowledgedSession(workSessionId: string | null | undefined
 export function resetAcknowledgedAlertsForTests(): void {
   acknowledgedOverrides.clear();
   acknowledgedSessionId = null;
+  notifyAcknowledgedChange();
 }
 
 export function unacknowledgedAlertCount(items: readonly AlertItem[], acknowledged: ReadonlySet<string>): number {
@@ -329,24 +377,28 @@ export interface AcknowledgedAlerts {
   clear: () => void;
 }
 
-/** Device-local acknowledgement state shared by the bell badge and the drawer. */
+/**
+ * Device-local acknowledgement state shared by the bell badge and the drawer.
+ *
+ * The ids live in one module-level store, so every instance of this hook renders from the
+ * same list: acknowledging in the drawer updates the badge immediately and vice versa.
+ */
 export function useAcknowledgedAlerts(workSessionId: string | null = null): AcknowledgedAlerts {
-  const [ids, setIds] = useState<readonly string[]>(() => {
-    syncAcknowledgedSession(workSessionId);
-    return readAcknowledgedAlertIds();
-  });
+  const ids = useSyncExternalStore(
+    subscribeAcknowledgedAlerts,
+    getAcknowledgedAlertsSnapshot,
+    getAcknowledgedAlertsServerSnapshot,
+  );
   useEffect(() => {
+    // A session change clears the stored ids, which notifies the store and re-renders.
     syncAcknowledgedSession(workSessionId);
-    setIds(readAcknowledgedAlertIds());
   }, [workSessionId]);
   const acknowledged = useMemo(() => new Set(ids), [ids]);
   const acknowledge = useCallback((alertId: string) => {
     acknowledgeAlertId(alertId);
-    setIds(readAcknowledgedAlertIds());
   }, []);
   const clear = useCallback(() => {
     clearAcknowledgedAlerts();
-    setIds([]);
   }, []);
   return { acknowledged, acknowledge, clear };
 }

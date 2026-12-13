@@ -50,11 +50,16 @@ beforeAll(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
-beforeEach(() => {
-  window.localStorage.clear();
+/** Fresh container + root, the way a page reload rebuilds the tree. Leaves localStorage alone. */
+function resetRoot(): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  resetRoot();
 });
 
 afterEach(() => {
@@ -221,16 +226,22 @@ describe('quota collapse', () => {
 });
 
 describe('live speed collapse', () => {
-  it('keeps the first four chart cells (one full 4-column row) and the folded-agents note', async () => {
+  const LIVE_SPEED_KEY = 'aidash.collapse.performance.live-speed';
+
+  function liveSpeed(): ReactElement {
     const series = speedSeries(5);
-    await mount(
+    return (
       <Panel
         title="Live speed"
         collapsible={{ storageKey: 'performance.live-speed', total: series.length, limit: 4 }}
       >
         <SpeedSeriesPanel series={series} foldedCount={2} />
-      </Panel>,
+      </Panel>
     );
+  }
+
+  it('keeps the first four chart cells (one full 4-column row) and the folded-agents note', async () => {
+    await mount(liveSpeed());
 
     expect(container.querySelectorAll('.perf-series')).toHaveLength(4);
     expect(collapseCount()).toBe('4 of 5');
@@ -238,5 +249,32 @@ describe('live speed collapse', () => {
 
     await click(chevron());
     expect(container.querySelectorAll('.perf-series')).toHaveLength(5);
+  });
+
+  it('persists the expanded card and keeps it expanded across a remount', async () => {
+    // Nothing is written until the user taps: the default (collapsed) is not persisted.
+    await mount(liveSpeed());
+    expect(window.localStorage.getItem(LIVE_SPEED_KEY)).toBeNull();
+
+    await click(chevron());
+
+    // '0' is the expanded flag, so a reload cannot silently re-collapse the card.
+    expect(window.localStorage.getItem(LIVE_SPEED_KEY)).toBe('0');
+    expect(container.querySelectorAll('.perf-series')).toHaveLength(5);
+    expect(collapseCount()).toBeNull();
+
+    // Remount from scratch (no localStorage clear): the stored flag must win over the default.
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    resetRoot();
+
+    await mount(liveSpeed());
+
+    expect(window.localStorage.getItem(LIVE_SPEED_KEY)).toBe('0');
+    expect(container.querySelectorAll('.perf-series')).toHaveLength(5);
+    expect(collapseCount()).toBeNull();
+    expect(chevron().getAttribute('aria-expanded')).toBe('true');
   });
 });

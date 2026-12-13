@@ -165,10 +165,20 @@ interface OccurrenceEntry {
 /** Takes the next occurrence index for one message and records it in the ledger. */
 function takeOccurrence(counts: Map<string, number>, message: GeminiMessage): number {
   const id = message.id ?? `${message.type}|${message.timestamp ?? ''}`;
-  const occurrence = counts.get(id) ?? 0;
-  // An existing id keeps counting; only a new id can be refused at the cap.
-  if (counts.has(id) || counts.size < MAX_MESSAGES_PER_FILE) counts.set(id, occurrence + 1);
-  return occurrence;
+  const current = counts.get(id);
+  // An existing id keeps counting from where its last occurrence left off.
+  if (current !== undefined) {
+    counts.set(id, current + 1);
+    return current;
+  }
+  // An unseen id is always a distinct occurrence, never a refused one: at the cap the
+  // oldest tracked key gives up its slot, so a later turn of a reused id still counts.
+  if (counts.size >= MAX_MESSAGES_PER_FILE) {
+    const oldest = counts.keys().next().value;
+    if (oldest !== undefined) counts.delete(oldest);
+  }
+  counts.set(id, 1);
+  return 0;
 }
 
 /** Assigns each message in one ordered snapshot its occurrence index. */
@@ -355,7 +365,14 @@ class GeminiTranscriptAdapter implements Adapter {
     const connection = this.connection;
     if (!connection) return [];
     const result: RuntimeSession[] = [];
-    for (const state of this.sessions.values()) {
+    const time = (value: Timestamp | null): number => {
+      const parsed = value ? Date.parse(value) : Number.NaN;
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const ordered = [...this.sessions.values()].sort(
+      (left, right) => time(right.lastObservedAt ?? right.startedAt) - time(left.lastObservedAt ?? left.startedAt),
+    );
+    for (const state of ordered) {
       if (result.length >= MAX_LISTED_SESSIONS) break;
       result.push({
         id: state.runtimeSessionId,
@@ -688,7 +705,7 @@ class GeminiTranscriptAdapter implements Adapter {
       }
       if (!files.includes(filePath)) files.push(filePath);
     }
-    return cap;
+    return chatEntries.length;
   }
 
   /**
@@ -1207,9 +1224,9 @@ class GeminiTranscriptAdapter implements Adapter {
   private markUsageCounted(
     filePath: string, session: SessionState, messages: readonly GeminiMessage[],
   ): void {
+    // Occurrence indices are derived over the same tail window the live path
+    // publishes, so a message maps to the identical key on both paths.
     const bounded = messages.length > MAX_MESSAGES_PER_FILE ? messages.slice(-MAX_MESSAGES_PER_FILE) : messages;
-    // The occurrence index is derived from the same ordered stream the live path
-    // reads, so both paths map a message to the identical key.
     const counts = this.messageCounts(session);
     counts.clear();
     for (const { message, occurrence } of withOccurrences(bounded, counts)) {

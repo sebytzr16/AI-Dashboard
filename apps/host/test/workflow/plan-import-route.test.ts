@@ -49,6 +49,26 @@ describe('POST /api/v1/plans/import', () => {
     expect(remote.statusCode).toBe(403);
   });
 
+  // The loopback exemption is intentional, not an oversight: settings default to
+  // allowLoopbackWithoutToken: true (settings/schema.ts), and AuthService.evaluate
+  // admits a credential-less loopback request as { role: 'local' }, which the
+  // requireAuth(auth, true) gate above accepts. So the host operator's own machine
+  // can import plans without a token, while a remote caller still gets 403 (asserted
+  // in the previous case). This documents the bypass the same-origin fetch helpers
+  // in this file rely on, so a future tightening of the default shows up as a
+  // deliberate, visible failure here rather than a silent behaviour change.
+  it('admits a credential-less loopback import through the documented local bypass', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/plans/import',
+      remoteAddress: '127.0.0.1',
+      headers: { origin, 'content-type': 'application/json' },
+      payload: { content: '# Loopback plan\n- [ ] A task', format: 'markdown', preview: true },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ stored: false, created: false, taskCount: 1 });
+  });
+
   it('previews without storing and saves re-imports as new revisions', async () => {
     const content = '# Release plan\n\n## Phase 1\n- [ ] Build it\n';
     const preview = await importPlan({ content, format: 'markdown', preview: true });

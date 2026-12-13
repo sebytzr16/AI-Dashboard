@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import type { NormalizedEvent, ServerMessage } from '@aidash/contracts';
 import { Projection } from '../../host/src/state/Projection';
 import { startStream } from '../src/net/stream';
@@ -41,6 +41,12 @@ class TestSocket extends EventTarget {
     this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(message) }));
   }
 }
+
+// Each test starts from an empty socket registry, so sockets[0] is the socket this
+// test's startStream() opened, not one leaked by an earlier test.
+beforeEach(() => {
+  TestSocket.sockets.length = 0;
+});
 
 it('reconnects with an empty cursor to request a snapshot after a revision mismatch', () => {
   vi.useFakeTimers();
@@ -84,19 +90,47 @@ it('applies a legacy batch without sentAt and clears latency on a revision misma
     const snapshot = new Projection().snapshot(null, []);
     socket.receive({ type: 'snapshot', snapshot });
 
-    // A host that predates latency measurement sends no sentAt; the batch still applies.
+    // The revision the host stamped on this snapshot is the base of the next batch.
+    const revision = snapshot.revision!;
+    // A batch built on the snapshot's own revision continues the host's revision chain,
+    // so it applies in place: no reconnect, no snapshot dropped.
     socket.receive({
       type: 'event.batch', workSessionId: null, throughHostSequence: 1, events: [statusEvent(1)],
+      state: {
+        baseRevision: revision,
+        revision: revision + 1,
+        asOf: snapshot.asOf,
+        groups: [],
+        rollups: [],
+      },
     });
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(useDashboard.getState().snapshot).not.toBeNull();
+    expect(useDashboard.getState().snapshot?.revision).toBe(revision + 1);
     expect(useDashboard.getState().events.map((event) => event.hostSequence)).toEqual([1]);
     expect(useDashboard.getState().cursor.lastHostSequence).toBe(1);
 
-    // A revision mismatch asks for a fresh snapshot and drops stale latency samples.
+    // A host that predates latency measurement sends no sentAt; the batch still applies.
+    socket.receive({
+      type: 'event.batch', workSessionId: null, throughHostSequence: 2, events: [statusEvent(2)],
+    });
+    expect(useDashboard.getState().events.map((event) => event.hostSequence)).toEqual([1, 2]);
+    expect(useDashboard.getState().cursor.lastHostSequence).toBe(2);
+
+    // A batch built on a revision the client has already left is stale: ask for a fresh
+    // snapshot and drop stale latency samples. The applied batch above moved the client to
+    // revision + 1, so the snapshot's original revision is now the stale base.
     notePaint(0, 25);
     expect(readLatencyStats().receiveToPaint.count).toBe(1);
     socket.receive({
-      type: 'event.batch', workSessionId: null, throughHostSequence: 0, events: [],
-      state: { baseRevision: 5, revision: 6, asOf: snapshot.asOf, groups: [], rollups: [] },
+      type: 'event.batch', workSessionId: null, throughHostSequence: 2, events: [],
+      state: {
+        baseRevision: revision,
+        revision: revision + 1,
+        asOf: snapshot.asOf,
+        groups: [],
+        rollups: [],
+      },
     });
     expect(socket.close).toHaveBeenCalled();
     expect(readLatencyStats().receiveToPaint.count).toBe(0);
