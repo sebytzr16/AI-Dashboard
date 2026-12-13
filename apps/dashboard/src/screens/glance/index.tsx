@@ -73,7 +73,7 @@ export function Glance() {
           </p>
         </div>
         <div className="glance-meta">
-          <span className="glance-updated" role="status" aria-live="polite">
+          <span className="glance-updated">
             <Clock3 size={16} aria-hidden="true" />
             {updatedText}
           </span>

@@ -335,8 +335,15 @@ export class BoundedContentBuffer {
   /** Appends text to an existing message with the same id/kind (streamed fragments). */
   appendOrExtend(message: ConversationMessage): void {
     const existing = this.messages.find((candidate) => candidate.id === message.id && candidate.kind === message.kind);
-    if (!existing || message.text === null) {
+    if (!existing) {
       this.append(message);
+      return;
+    }
+    if (message.text === null) {
+      // A metadata-only update for a known id merges state/model in place;
+      // appending would duplicate the id and break id-cursor paging.
+      existing.state = message.state;
+      if (message.model !== undefined) existing.model = message.model;
       return;
     }
     const combined = existing.text ? `${existing.text}\n${message.text}` : message.text;

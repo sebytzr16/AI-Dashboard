@@ -43,12 +43,21 @@ export function rebaseSettingsPatch(
   return rebased as UpdateSettingsRequest;
 }
 
+interface QueuedSave {
+  key: string;
+  patch: UpdateSettingsRequest;
+  /** Document the patch was built from; used to rebase onto the latest confirmed one. */
+  base: SettingsResponse;
+  resolve: (applied: boolean) => void;
+}
+
 /**
  * Saves one control at a time. The new document is adopted only after the host
  * confirms it; a failure keeps the previous value and surfaces the host message.
  * Nested patches are rebased onto the latest confirmed document so rapid edits
  * to sibling fields compose instead of overwriting each other. A null document
- * (settings not loaded yet) makes `save` a no-op.
+ * (settings not loaded yet) makes `save` a no-op. Edits started while a save is
+ * in flight are queued and applied in order once it settles, never dropped.
  */
 export function useSettingsSave(
   current: SettingsResponse | null,
@@ -57,33 +66,52 @@ export function useSettingsSave(
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef<SettingsResponse | null>(current);
-  const inFlight = useRef(false);
+  const queue = useRef<QueuedSave[]>([]);
+  const draining = useRef(false);
 
   useEffect(() => {
     latest.current = current;
   }, [current]);
 
-  const save = useCallback(async (key: string, patch: UpdateSettingsRequest): Promise<boolean> => {
-    const latestSettings = latest.current;
-    // A second save started before this one settles would race the PATCH responses.
-    if (inFlight.current || current === null || latestSettings === null) return false;
-    inFlight.current = true;
-    setSavingKey(key);
-    setError(null);
-    try {
-      const request = rebaseSettingsPatch(latestSettings, current, patch);
-      const result = await applySettingsChange(latestSettings, request, updateSettings);
-      if (result.error !== null) {
-        setError(result.error);
-        return false;
-      }
-      latest.current = result.settings;
-      onSaved(result.settings);
-      return true;
-    } finally {
-      inFlight.current = false;
-      setSavingKey(null);
-    }
+  const save = useCallback((key: string, patch: UpdateSettingsRequest): Promise<boolean> => {
+    if (current === null || latest.current === null) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      queue.current.push({ key, patch, base: current, resolve });
+      if (draining.current) return;
+      draining.current = true;
+      void (async () => {
+        try {
+          for (;;) {
+            const item = queue.current.shift();
+            if (item === undefined) break;
+            const latestSettings = latest.current;
+            if (latestSettings === null) {
+              item.resolve(false);
+              continue;
+            }
+            setSavingKey(item.key);
+            setError(null);
+            try {
+              const request = rebaseSettingsPatch(latestSettings, item.base, item.patch);
+              const result = await applySettingsChange(latestSettings, request, updateSettings);
+              if (result.error !== null) {
+                setError(result.error);
+                item.resolve(false);
+                continue;
+              }
+              latest.current = result.settings;
+              onSaved(result.settings);
+              item.resolve(true);
+            } catch {
+              item.resolve(false);
+            }
+          }
+        } finally {
+          draining.current = false;
+          setSavingKey(null);
+        }
+      })();
+    });
   }, [current, onSaved]);
 
   const clearError = useCallback(() => setError(null), []);
