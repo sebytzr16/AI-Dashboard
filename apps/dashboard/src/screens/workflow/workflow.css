@@ -84,6 +84,11 @@
   cursor: pointer;
 }
 
+.plan-import-file:focus-within {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
+}
+
 .plan-import-textarea {
   width: 100%;
   min-height: 9rem;

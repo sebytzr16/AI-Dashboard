@@ -5,7 +5,7 @@ import type {
   AgentInstance, Connection, Measured, MetricRollup, Plan, Project, Task, ToolIntegration, Worktree,
 } from '@aidash/contracts';
 import { useDashboard } from '../../store';
-import { METRIC_NAMES, seriesKey, windowRate, workSessionRate } from '../../store/metrics';
+import { CHART_WINDOW_MS, METRIC_NAMES, seriesKey, windowRate, workSessionRate } from '../../store/metrics';
 import {
   connectionPill, contextFromRollup, isBusyStatus, selectWorkSessionSeries,
 } from '../../store/selectors';
@@ -32,6 +32,7 @@ import {
   selectBlockedTaskTimes, seriesDelta, totalChange, workflowTotals,
 } from './helpers';
 import type { StageKey } from './helpers';
+import { useNow } from '../settings/useNow';
 import './workflow.css';
 
 const EMPTY_AGENTS: readonly AgentInstance[] = [];
@@ -147,7 +148,16 @@ export function Workflow() {
   );
   const recentRate = useMemo(() => lastTenMinutes(rateSeries), [rateSeries]);
   const rateDelta = useMemo(() => seriesDelta(recentRate), [recentRate]);
-  const minuteRate = useMemo(() => windowRate(rateSeries, rateSeries[rateSeries.length - 1]?.t ?? 0), [rateSeries]);
+  // Anchor the last-minute rate to the wall clock (ticking via useNow) so an
+  // agent that stops emitting ages out instead of freezing at its last sample.
+  const now = useNow(1000);
+  const minuteRate = useMemo(() => {
+    const lastT = rateSeries[rateSeries.length - 1]?.t ?? 0;
+    if (lastT <= 0 || now - lastT > CHART_WINDOW_MS) {
+      return { rate: null, deltaPercent: null, peak: null };
+    }
+    return windowRate(rateSeries, Math.max(now, lastT));
+  }, [rateSeries, now]);
   const tokenChange = useMemo(() => totalChange(lastTenMinutes(totalSeries)), [totalSeries]);
   const context = contextFromRollup(selectedRollup);
 

@@ -60,7 +60,7 @@ export const Donut = memo(function Donut({
         {known.map((segment, index) => {
           const fraction = segment.value / total;
           const start = angle;
-          angle += fraction;
+          angle += fraction * Math.PI * 2;
           const color = segment.color ?? CHART_COLORS[(['iris', 'cyan', 'mint', 'amber', 'coral'] as const)[index % 5] ?? 'iris'];
           return (
             <path

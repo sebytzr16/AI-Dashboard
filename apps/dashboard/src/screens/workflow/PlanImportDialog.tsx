@@ -23,6 +23,19 @@ function errorMessage(error: unknown): string {
     : 'The plan could not be imported.';
 }
 
+const IMPORT_TIMEOUT_MS = 30_000;
+
+/** Rejects a hung request so the dialog can never be trapped by a stalled host. */
+function withImportTimeout<T>(request: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('The host did not answer in time. Please try again.')), IMPORT_TIMEOUT_MS);
+  });
+  return Promise.race([request, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 /**
  * Local plan import: paste or pick a Markdown/JSON plan, preview the parsed
  * counts and warnings, then save a revision on the host. The document text is
@@ -40,9 +53,18 @@ export function PlanImportDialog({ open, onClose, onSaved }: PlanImportDialogPro
   const [saved, setSaved] = useState<PlanImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'preview' | 'save' | null>(null);
+  // Bumped on close/start so a late (or hung) response can never touch a closed dialog.
+  const requestGeneration = useRef(0);
+
+  function closeDialog(): void {
+    requestGeneration.current += 1;
+    setBusy(null);
+    onClose();
+  }
 
   useEffect(() => {
     if (!open) return;
+    requestGeneration.current += 1;
     setFormat('markdown');
     setContent('');
     setFileName(null);
@@ -70,11 +92,13 @@ export function PlanImportDialog({ open, onClose, onSaved }: PlanImportDialogPro
     if (!element) return;
     const handleCancel = (event: Event) => {
       event.preventDefault();
-      if (busy === null) onClose();
+      closeDialog();
     };
     element.addEventListener('cancel', handleCancel);
     return () => element.removeEventListener('cancel', handleCancel);
-  }, [busy, onClose]);
+    // closeDialog only uses refs and the latest onClose prop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onClose]);
 
   function trapFocus(event: KeyboardEvent<HTMLDialogElement>): void {
     if (event.key !== 'Tab' || !dialog.current) return;
@@ -118,45 +142,51 @@ export function PlanImportDialog({ open, onClose, onSaved }: PlanImportDialogPro
   }
 
   async function handlePreview(): Promise<void> {
+    const generation = ++requestGeneration.current;
     setBusy('preview');
     setError(null);
     setSaved(null);
     try {
-      const result = await requestPlanImport({
+      const result = await withImportTimeout(requestPlanImport({
         content,
         format,
         ...(fileName === null ? {} : { fileName }),
         ...(planId.trim() === '' ? {} : { planId: planId.trim() }),
         preview: true,
-      });
+      }));
+      if (generation !== requestGeneration.current) return;
       setPreview(result);
     } catch (caught) {
+      if (generation !== requestGeneration.current) return;
       setPreview(null);
       setError(errorMessage(caught));
     } finally {
-      setBusy(null);
+      if (generation === requestGeneration.current) setBusy(null);
     }
   }
 
   async function handleSave(): Promise<void> {
     if (preview === null) return;
+    const generation = ++requestGeneration.current;
     setBusy('save');
     setError(null);
     try {
-      const result = await requestPlanImport({
+      const result = await withImportTimeout(requestPlanImport({
         content,
         format,
         ...(fileName === null ? {} : { fileName }),
         planId: planId.trim() === '' ? preview.plan.id : planId.trim(),
         preview: false,
-      });
+      }));
+      if (generation !== requestGeneration.current) return;
       setPreview(result);
       setSaved(result);
       onSaved?.();
     } catch (caught) {
+      if (generation !== requestGeneration.current) return;
       setError(errorMessage(caught));
     } finally {
-      setBusy(null);
+      if (generation === requestGeneration.current) setBusy(null);
     }
   }
 
@@ -254,7 +284,7 @@ export function PlanImportDialog({ open, onClose, onSaved }: PlanImportDialogPro
         {error !== null ? <p className="dialog-status" data-tone="danger" role="alert">{error}</p> : null}
 
         <div className="dialog-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={busy !== null} data-autofocus>
+          <button type="button" className="btn" onClick={closeDialog} data-autofocus>
             Close
           </button>
           <button

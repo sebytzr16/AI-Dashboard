@@ -88,14 +88,15 @@ export class AlertEngine {
         const payload = event.payload as EventPayloads['tool.failed'];
         // A denied, interrupted or cancelled call is not a tool failure the agent caused.
         if (payload.outcome !== undefined && payload.outcome !== 'error') break;
-        const failure = this.failures.get(agentId) ?? { count: 0, firstMs: nowMs, lastMs: nowMs };
+        const failureKey = `${event.workSessionId}:${agentId}`;
+        const failure = this.failures.get(failureKey) ?? { count: 0, firstMs: nowMs, lastMs: nowMs };
         if (nowMs - failure.firstMs > FAILURE_WINDOW_MS) {
           failure.count = 0;
           failure.firstMs = nowMs;
         }
         failure.count++;
         failure.lastMs = nowMs;
-        this.failures.set(agentId, failure);
+        this.failures.set(failureKey, failure);
         if (failure.count >= FAILURE_THRESHOLD) {
           const alert = this.raise(`repeated_failures:${agentId}`, settings, {
             id: `alert:repeated_failures:${agentId}`,
@@ -222,17 +223,26 @@ export class AlertEngine {
   }
 
   purge(workSessionId: string): void {
+    const purgedAgents = new Set<string>();
     for (const [agentId, watch] of this.watches) {
-      if (watch.workSessionId === workSessionId) this.watches.delete(agentId);
+      if (watch.workSessionId === workSessionId) {
+        purgedAgents.add(agentId);
+        this.watches.delete(agentId);
+      }
+    }
+    for (const agentId of purgedAgents) this.failures.delete(agentId);
+    for (const failureKey of this.failures.keys()) {
+      if (failureKey.startsWith(`${workSessionId}:`)) this.failures.delete(failureKey);
     }
     for (const [key, alert] of this.raised) {
-      if (alert.workSessionId === workSessionId) this.raised.delete(key);
+      if (alert.workSessionId === workSessionId) {
+        this.raised.delete(key);
+        this.acknowledged.delete(alert.id);
+      }
     }
     for (const connectionId of this.adapterHealthSources.keys()) {
       if (!this.raised.has(`adapter_health:${connectionId}`)) this.adapterHealthSources.delete(connectionId);
     }
-    this.failures.clear();
-    this.acknowledged.clear();
   }
 
   count(): number {
@@ -243,8 +253,27 @@ export class AlertEngine {
     alert: Omit<Alert, 'state' | 'acknowledged' | 'suppressed'>): Alert | null {
     if (settings.suppressedAlertRules.includes(alert.ruleId)) return null;
     const existing = this.raised.get(key);
-    if (existing && existing.state === 'active') return null;
-    const next: Alert = { ...alert, state: 'active', suppressed: false, acknowledged: this.acknowledged.has(alert.id) };
+    const next: Alert = {
+      ...alert,
+      state: 'active',
+      suppressed: false,
+      acknowledged: this.acknowledged.has(alert.id) || existing?.acknowledged === true,
+    };
+    if (existing && existing.state === 'active') {
+      const unchanged = existing.severity === next.severity
+        && existing.title === next.title
+        && existing.summary === next.summary
+        && existing.ruleId === next.ruleId
+        && existing.agentId === next.agentId
+        && existing.workSessionId === next.workSessionId
+        && existing.id === next.id;
+      if (unchanged) {
+        // Same alert re-observed: refresh its timestamp in place, but do not
+        // re-notify subscribers with an identical alert.
+        if (existing.raisedAt !== next.raisedAt) this.raised.set(key, { ...next, raisedAt: next.raisedAt });
+        return null;
+      }
+    }
     this.raised.set(key, next);
     return next;
   }
