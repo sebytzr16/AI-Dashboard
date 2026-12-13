@@ -192,6 +192,11 @@ function isProjectedStatePatchValue(value: unknown): boolean {
     if (value[key] !== undefined && !isEntityPatchValue(value[key])) return false;
   }
   if (value.recentEvents !== undefined && !Array.isArray(value.recentEvents)) return false;
+  if (value.capacity !== undefined) {
+    if (!isRecord(value.capacity)
+      || !isHostSequence(value.capacity.agentsDropped)
+      || !isHostSequence(value.capacity.tasksDropped)) return false;
+  }
   return true;
 }
 

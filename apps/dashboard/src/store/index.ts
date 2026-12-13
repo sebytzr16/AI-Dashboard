@@ -132,6 +132,9 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
   applySnapshot: (snapshot) => set((state) => {
     const workSessionId = snapshot.workSession?.id ?? null;
     const sameSession = workSessionId === state.cursor.workSessionId;
+    // A slow snapshot resolving after live batches must never rewind the cursor.
+    if (sameSession && state.cursor.lastHostSequence !== null &&
+        snapshot.throughHostSequence < state.cursor.lastHostSequence) return state;
     const merged = mergeEvents(sameSession ? state.events : [], snapshot.recentEvents);
     return {
       snapshot,
@@ -163,7 +166,7 @@ export const useDashboard = create<DashboardStore>((set, get) => ({
       ? (state.cursor.lastHostSequence ?? -1)
       : -1;
     const fresh = events.filter((event) => event.hostSequence > floor);
-    const highest = fresh.reduce((max, event) => Math.max(max, event.hostSequence), cursor.lastHostSequence ?? floor);
+    const highest = Math.max(floor, fresh.reduce((max, event) => Math.max(max, event.hostSequence), cursor.lastHostSequence ?? floor));
     if (!patch && !fresh.length && highest === (state.cursor.lastHostSequence ?? -1)) return true;
     const nextSnapshot = !snapshot ? null : patch ? applyProjectedState(snapshot, patch, highest)
       : snapshot.revision === undefined ? applyEventsToSnapshot(snapshot, fresh) : snapshot;

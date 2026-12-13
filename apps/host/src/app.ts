@@ -779,7 +779,7 @@ export async function buildApp(config: AppConfig = {}): Promise<FastifyInstance 
     stopSources();
     runtime.stop();
     hub?.close();
-    await app.close();
+    await app.close().catch(() => undefined);
     throw error;
   }
 }

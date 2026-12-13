@@ -107,6 +107,9 @@ export function registerHealthRoutes(
       if (origin !== null && isProbeOriginAllowed(originHeader, request)) {
         reply.header('Access-Control-Allow-Origin', origin);
         reply.header('Access-Control-Expose-Headers', HEALTH_SERVICE_HEADER);
+        // The cross-origin probe answer carries no telemetry, configWarnings included.
+        const { configWarnings: _probeWarnings, ...probe } = base;
+        return reply.send(probe);
       }
     }
     return reply.send(base);
