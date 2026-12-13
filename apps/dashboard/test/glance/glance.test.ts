@@ -4,6 +4,8 @@ import type { AgentInstance, Alert, DashboardSnapshot } from '@aidash/contracts'
 import {
   DEFAULT_IDLE_GLANCE_MINUTES,
   GLANCE_PATH,
+  IDLE_GLANCE_ENABLED_KEY,
+  IDLE_GLANCE_MINUTES_KEY,
   MAX_IDLE_GLANCE_MINUTES,
   MIN_IDLE_GLANCE_MINUTES,
   agentGlanceBucket,
@@ -200,6 +202,28 @@ describe('idle glance settings', () => {
     expect(clampIdleMinutes(999)).toBe(MAX_IDLE_GLANCE_MINUTES);
     expect(clampIdleMinutes(Number.NaN)).toBe(DEFAULT_IDLE_GLANCE_MINUTES);
     expect(clampIdleMinutes(12.6)).toBe(13);
+  });
+
+  it('falls back to safe defaults when storage holds malformed values', () => {
+    // Seeded straight into storage, so this only passes when the read really consults localStorage.
+    window.localStorage.setItem(IDLE_GLANCE_MINUTES_KEY, 'not-a-number');
+    window.localStorage.setItem(IDLE_GLANCE_ENABLED_KEY, 'garbage');
+    expect(() => readIdleGlanceSettings()).not.toThrow();
+    expect(readIdleGlanceSettings()).toEqual({ enabled: false, minutes: DEFAULT_IDLE_GLANCE_MINUTES });
+  });
+
+  it('clamps out-of-range minutes stored by an older build', () => {
+    window.localStorage.setItem(IDLE_GLANCE_MINUTES_KEY, '9999');
+    expect(readIdleGlanceSettings().minutes).toBe(MAX_IDLE_GLANCE_MINUTES);
+    window.localStorage.setItem(IDLE_GLANCE_MINUTES_KEY, '0');
+    expect(readIdleGlanceSettings().minutes).toBe(MIN_IDLE_GLANCE_MINUTES);
+    window.localStorage.setItem(IDLE_GLANCE_MINUTES_KEY, '-5');
+    expect(readIdleGlanceSettings().minutes).toBe(MIN_IDLE_GLANCE_MINUTES);
+  });
+
+  it('reads a valid stored minute value back from storage', () => {
+    window.localStorage.setItem(IDLE_GLANCE_MINUTES_KEY, '25');
+    expect(readIdleGlanceSettings()).toEqual({ enabled: false, minutes: 25 });
   });
 
   it('only auto-selects the glance screen after the idle threshold', () => {

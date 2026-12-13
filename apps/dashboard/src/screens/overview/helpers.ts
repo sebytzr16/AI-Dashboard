@@ -178,7 +178,7 @@ export function eventSummary(
   const agentName = agent ? maskAgentName(agent.agent.name, agent.index, privacyMode) : 'Agent';
   switch (event.type) {
     case 'agent.started': return `${agentName} started${event.payload.role ? ` as ${event.payload.role}` : ''}`;
-    case 'agent.status': return `${agentName} is ${event.payload.status.replace(/_/g, ' ')}${event.payload.activity ? `: ${event.payload.activity}` : ''}`;
+    case 'agent.status': return `${agentName} is ${event.payload.status.replace(/_/g, ' ')}${event.payload.activity ? `: ${maskTaskText(event.payload.activity, privacyMode)}` : ''}`;
     case 'agent.idle': return `${agentName} is idle`;
     case 'agent.stopped': return `${agentName} stopped`;
     case 'task.assigned': return taskSummary('Task assigned', event.payload.title, privacyMode);
@@ -191,9 +191,9 @@ export function eventSummary(
     case 'tool.completed': return `${agentName} finished ${event.payload.tool}`;
     case 'tool.failed': return `${agentName}: ${event.payload.tool} failed`;
     case 'git.changed': return `Git change${event.payload.branch ? ` on ${event.payload.branch}` : ''}`;
-    case 'review.requested': return `Review requested${event.payload.stage ? `: ${event.payload.stage}` : ''}`;
-    case 'review.passed': return `Review passed${event.payload.summary ? `: ${event.payload.summary}` : ''}`;
-    case 'review.rejected': return `Review rejected${event.payload.summary ? `: ${event.payload.summary}` : ''}`;
+    case 'review.requested': return `Review requested${event.payload.stage ? `: ${maskTaskText(event.payload.stage, privacyMode)}` : ''}`;
+    case 'review.passed': return `Review passed${event.payload.summary ? `: ${maskTaskText(event.payload.summary, privacyMode)}` : ''}`;
+    case 'review.rejected': return `Review rejected${event.payload.summary ? `: ${maskTaskText(event.payload.summary, privacyMode)}` : ''}`;
     case 'alert.raised': return event.payload.title;
     case 'prompt.created': return `${agentName}: prompt metadata only`;
     case 'response.started': return `${agentName}: response started`;
