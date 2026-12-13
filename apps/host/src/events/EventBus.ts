@@ -4,7 +4,8 @@ import type { AdapterEvent, EventAdmission, EventType, NormalizedEvent, Quality 
 export type EnqueueResult =
   | 'queued' | 'deferred' | 'duplicate' | 'semantic_duplicate' | 'inactive' | 'sensitive' | 'too_large' | 'invalid' | 'overloaded';
 
-export type AdmissionOutcome = 'accepted' | 'duplicate' | 'overloaded';
+export type AdmissionOutcome =
+  | 'accepted' | 'duplicate' | 'overloaded' | 'invalid' | 'inactive' | 'sensitive' | 'too_large';
 
 const PRIORITY: Readonly<Record<EventType, 'critical' | 'normal' | 'coalescible'>> = {
   'agent.started': 'critical',
@@ -154,7 +155,11 @@ export class EventBus {
       const result = this.enqueue(event, admission);
       if (result === 'queued' || result === 'deferred') return 'accepted';
       if (result === 'duplicate' || result === 'semantic_duplicate') return 'duplicate';
-      // The detailed rejection reason is retained in diagnostics.
+      // Permanent rejections stay distinct from transient backpressure so
+      // callers do not retry events that can never be accepted.
+      if (result === 'invalid' || result === 'inactive' || result === 'sensitive' || result === 'too_large') {
+        return result;
+      }
       return 'overloaded';
     });
   }

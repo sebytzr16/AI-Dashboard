@@ -195,17 +195,21 @@ export function Timeline() {
   const [range, setRange] = useState<RangeKey>('live');
   const [filters, setFilters] = useState<TimelineFilters>(() => defaultFilters(readQueryParam('agent') ?? ALL));
   const [pausedSequence, setPausedSequence] = useState<number | null>(null);
+  const [pausedAtMs, setPausedAtMs] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
 
+  // Freeze the range window at the pause moment so finite-range rows do not
+  // age out of the paused list (or drift the pending count) each tick.
+  const effectiveNowMs = pausedSequence !== null && pausedAtMs !== null ? pausedAtMs : nowMs;
   const rows = useMemo(
-    () => buildTimelineRows(events, agents, filters, rangeMinutesFor(range), nowMs),
-    [events, agents, filters, range, nowMs],
+    () => buildTimelineRows(events, agents, filters, rangeMinutesFor(range), effectiveNowMs),
+    [events, agents, filters, range, effectiveNowMs],
   );
   const split = useMemo(() => splitByPause(rows, pausedSequence), [rows, pausedSequence]);
   const histogram = useMemo(
-    () => eventsPerMinute(split.visible, rangeMinutesFor(range), nowMs),
-    [split.visible, range, nowMs],
+    () => eventsPerMinute(split.visible, rangeMinutesFor(range), effectiveNowMs),
+    [split.visible, range, effectiveNowMs],
   );
   const selected = useMemo(
     () => events.find((event) => event.eventId === selectedId) ?? null,
@@ -226,8 +230,10 @@ export function Timeline() {
     if (pausedSequence === null) {
       const highest = events.reduce((max, event) => Math.max(max, event.hostSequence), 0);
       setPausedSequence(highest);
+      setPausedAtMs(Date.now());
     } else {
       setPausedSequence(null);
+      setPausedAtMs(null);
     }
   }
 
@@ -265,7 +271,7 @@ export function Timeline() {
                 <button
                   type="button"
                   className="tl-resume-pill"
-                  onClick={() => setPausedSequence(null)}
+                  onClick={() => { setPausedSequence(null); setPausedAtMs(null); }}
                   aria-label={`Resume the timeline. ${split.pending.length} new event${split.pending.length === 1 ? '' : 's'} waiting.`}
                 >
                   <Tag tone="amber">
