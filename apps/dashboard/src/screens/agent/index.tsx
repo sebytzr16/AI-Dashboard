@@ -1,5 +1,6 @@
 import { ArrowLeft, Bot, Users } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { AgentInstance } from '@aidash/contracts';
 import { useDashboard } from '../../store';
 import { maskAgentName } from '../../store/privacy';
@@ -48,6 +49,7 @@ export function Agent({ agentId }: { agentId: string }) {
   const privacyMode = useDashboard((state) => state.privacyMode);
   const agentRoles = useDashboard((state) => state.agentRoles);
   const [tab, setTab] = useState<AgentTab>(() => readTabFromLocation());
+  const tabRefs = useRef<ReadonlyMap<AgentTab, HTMLButtonElement | null>>(new Map());
 
   useEffect(() => {
     setTab(readTabFromLocation());
@@ -66,6 +68,21 @@ export function Agent({ agentId }: { agentId: string }) {
   const group = agent ? null : snapshot?.groups.find((candidate) => candidate.id === agentId) ?? null;
   const pseudonyms = useMemo(() => buildPseudonymIndex(snapshot), [snapshot]);
   const members = group ? groupMembers(snapshot, group) : agent ? childAgents(snapshot, agent.id) : [];
+
+  function onTabKeyDown(event: ReactKeyboardEvent, current: AgentTab): void {
+    const index = AGENT_TABS.findIndex((item) => item.id === current);
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % AGENT_TABS.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + AGENT_TABS.length) % AGENT_TABS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = AGENT_TABS.length - 1;
+    else return;
+    event.preventDefault();
+    const next = AGENT_TABS[nextIndex];
+    if (!next) return;
+    selectTab(next.id);
+    tabRefs.current.get(next.id)?.focus();
+  }
 
   function selectTab(next: AgentTab): void {
     setTab(next);
@@ -146,7 +163,14 @@ export function Agent({ agentId }: { agentId: string }) {
                 role="tab"
                 id={`dr-tab-${item.id}`}
                 aria-selected={tab === item.id}
-                aria-controls={`dr-panel-${item.id}`}
+                aria-controls={tab === item.id ? `dr-panel-` + item.id : undefined}
+                tabIndex={tab === item.id ? 0 : -1}
+                ref={(node) => {
+                  const refs = new Map(tabRefs.current);
+                  if (node) refs.set(item.id, node); else refs.delete(item.id);
+                  tabRefs.current = refs;
+                }}
+                onKeyDown={(event) => onTabKeyDown(event, item.id)}
                 className="dr-tab"
                 onClick={() => selectTab(item.id)}
               >

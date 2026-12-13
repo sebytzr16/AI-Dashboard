@@ -7,6 +7,8 @@ import { agentPseudonymIndex, buildPseudonymIndex } from '../../lib/pseudonyms';
 import { EmptyState, Panel, QualityBadge, Tag } from '../../components/ui';
 import { ageLabel, milestoneProgress } from './helpers';
 
+const EMPTY_TASKS: readonly Task[] = [];
+
 const TASK_TONE: Readonly<Record<Task['status'], 'iris' | 'cyan' | 'mint' | 'amber' | 'coral' | 'neutral'>> = {
   queued: 'neutral',
   active: 'iris',
@@ -51,7 +53,7 @@ function ProgressRing({ percent, label }: { percent: number; label: string }) {
 }
 
 export function CurrentTaskCard({ agent }: { agent: AgentInstance }) {
-  const tasks = useDashboard((state) => state.snapshot?.tasks ?? []);
+  const tasks = useDashboard((state) => state.snapshot?.tasks ?? EMPTY_TASKS);
   const privacyMode = useDashboard((state) => state.privacyMode);
   const task = agentTask(agent, tasks);
 
@@ -132,7 +134,7 @@ export function CurrentTaskCard({ agent }: { agent: AgentInstance }) {
 export function TaskTab({ agent }: { agent: AgentInstance }) {
   const snapshot = useDashboard((state) => state.snapshot);
   const privacyMode = useDashboard((state) => state.privacyMode);
-  const task = agentTask(agent, snapshot?.tasks ?? []);
+  const task = agentTask(agent, snapshot?.tasks ?? EMPTY_TASKS);
   const pseudonyms = useMemo(() => buildPseudonymIndex(snapshot), [snapshot]);
 
   if (!task) {

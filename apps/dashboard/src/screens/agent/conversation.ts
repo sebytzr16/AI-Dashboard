@@ -68,7 +68,8 @@ export function conversationReducer(state: ConversationView, action: Conversatio
         entries: [],
         error: null,
       };
-    case 'disabled':
+    case 'disabled': {
+      if (action.sessionId !== state.sessionId || action.token !== state.requestToken) return state;
       return {
         sessionId: action.sessionId,
         requestToken: action.token,
@@ -77,6 +78,7 @@ export function conversationReducer(state: ConversationView, action: Conversatio
         entries: [],
         error: null,
       };
+    }
     case 'loaded': {
       if (action.sessionId !== state.sessionId || action.token !== state.requestToken) return state;
       return {

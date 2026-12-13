@@ -77,7 +77,7 @@ function runDryRunWithScheduledTaskGuard(script: string): unknown {
   if (!powerShell) throw new Error('no PowerShell host is available for the dry run');
   const escapedScript = script.replace(/'/g, "''");
   const command = [
-    'function global:Get-ScheduledTask { throw "Task Scheduler was contacted during a dry run" }',
+    'function global:Get-ScheduledTask { throw "Task Scheduler was contacted during a dry run" }; function global:Get-ScheduledTaskInfo { throw "Task Scheduler was contacted during a dry run" }; function global:schtasks { throw "Task Scheduler was contacted during a dry run" }',
     `& '${escapedScript}' -WhatIf`,
   ].join('; ');
   const result = spawnSync(
@@ -234,6 +234,16 @@ describe.skipIf(!powerShell)('startup scripts (dry run)', () => {
     dryRunTimeout,
   );
 
+
+  it(
+    'install -WhatIf never probes Task Scheduler',
+    () => {
+      const output = runDryRunWithScheduledTaskGuard(installScript) as DryRunOutput;
+
+      expect(output.mode).toBe('npm');
+    },
+    dryRunTimeout,
+  );
   it(
     'uninstall -WhatIf never probes Task Scheduler',
     () => {

@@ -247,15 +247,20 @@ export async function submitPairing(
     throw new Error(message);
   });
   try {
+    saveDeviceToken(result);
+  } catch {
+    if (result.confirmationRequired && hasPendingTabletHandoff()) window.location.replace('/');
+    throw new PairingRestartError(TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE);
+  }
+  try {
     if (result.confirmationRequired) {
       await confirmUsbPairing(result.deviceId, result.deviceToken, result.discovery);
     } else {
       rememberTabletHost(result.discovery);
     }
-    saveDeviceToken(result);
   } catch {
     if (result.confirmationRequired && hasPendingTabletHandoff()) window.location.replace('/');
-    throw new PairingRestartError(TOKEN_STORAGE_FAILED_AFTER_REDEEM_MESSAGE);
+    throw new Error(PAIR_NETWORK_MESSAGE);
   }
   return result;
 }
