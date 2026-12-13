@@ -88,6 +88,8 @@ export function Panel({
       aria-label={ariaLabel}
       data-interactive={onActivate ? 'true' : undefined}
       data-collapsed={collapsible ? (collapsed ? 'true' : 'false') : undefined}
+      role={onActivate ? 'button' : undefined}
+      tabIndex={onActivate ? 0 : undefined}
       onClick={onActivate}
       onKeyDown={onActivate ? onKeyDown : undefined}
     >

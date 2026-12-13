@@ -4,7 +4,7 @@ import type {
   IntegrationsResponse, ToolIntegration,
 } from '@aidash/contracts';
 import type { FastifyInstance, onRequestHookHandler } from 'fastify';
-import { requireLoopback } from '../../auth/request.js';
+import { isLoopbackAddress, requireLoopback } from '../../auth/request.js';
 import { DISCOVERY_INTEGRATION_NAMES, DiscoveryService, isDetectOnly } from '../../discovery/DiscoveryService.js';
 import { IntegrationEnablement } from '../../observers/IntegrationEnablement.js';
 
@@ -171,7 +171,7 @@ export function registerIntegrationRoutes(
     return [...connections.values()];
   }
 
-  app.get('/api/v1/integrations', async (): Promise<IntegrationsResponse> => {
+  app.get('/api/v1/integrations', async (request): Promise<IntegrationsResponse> => {
     const detection = await detectEntries();
     const view = snapshot();
     const catalog = new Map(view.integrations.map((tool) => [tool.id, tool]));
@@ -199,7 +199,10 @@ export function registerIntegrationRoutes(
       detected: detection.entries,
       health,
       discovery: detection.discovery,
-      sourceRoots: discovery.sourceRoots(),
+      // Home-relative roots name host directories, so they stay loopback-only;
+      // with an injected detector this route owns no real roots to report.
+      ...(!deps.detect && isLoopbackAddress(request.socket.remoteAddress ?? '')
+        ? { sourceRoots: discovery.sourceRoots() } : {}),
     };
   });
 

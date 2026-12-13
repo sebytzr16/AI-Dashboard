@@ -80,14 +80,17 @@ export function applyEventsToSnapshot(
           candidate.id === (existing?.integrationId ?? integrationId));
         const health: AdapterHealthPayload = event.type === 'adapter.health'
           ? event.payload
-          : { status: 'healthy', lastEventAt: event.observedTimestamp };
-        const projectId = existing?.projectId;
+          : existing && existing.health.status !== 'healthy' &&
+            (existing.health.lastEventAt === null ||
+              Date.parse(event.observedTimestamp) < Date.parse(existing.health.lastEventAt))
+            ? existing.health
+            : { status: 'healthy', lastEventAt: event.observedTimestamp };
         const next: Connection = {
+          ...existing,
           id: connectionId,
           integrationId: existing?.integrationId ?? integration?.id ?? integrationId,
           label: existing?.label ?? integration?.name ?? integrationId,
           health,
-          ...(projectId === undefined ? {} : { projectId }),
         };
         if (index >= 0) list.splice(index, 1);
         list.push(next);
