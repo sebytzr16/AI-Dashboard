@@ -252,7 +252,12 @@ describe('CopilotAdapter', () => {
     const adapter = createCopilotAdapter({ homeDir: home, discoveryIntervalMs: 0 });
     await adapter.connect(options);
     await copyFixture(home, join('.copilot', 'session-state', SESSION_ID, 'events.jsonl'), MAIN_FIXTURE);
-    await adapter.collect();
+    const events: readonly AdapterEvent[] = await adapter.collect();
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('Synthetic prompt for copilot fixture.');
+    expect(serialized).not.toContain('Synthetic system context line.');
+    expect(serialized).not.toContain('Synthetic answer from copilot fixture.');
+    for (const event of events) expect(event.containsSensitiveContent).toBe(false);
 
     const page = await adapter.getMessageHistory(RUNTIME_ID, null, 50);
     expect(page.availability).toBe('available');
@@ -267,12 +272,14 @@ describe('CopilotAdapter', () => {
     const capturedOff = createCopilotAdapter({ homeDir: disabledHome, discoveryIntervalMs: 0 });
     await capturedOff.connect(disabled.options);
     await copyFixture(disabledHome, join('.copilot', 'session-state', SESSION_ID, 'events.jsonl'), MAIN_FIXTURE);
-    const events: readonly AdapterEvent[] = await capturedOff.collect();
+    // Distinct names from the capture-on case above: this `it` body already binds
+    // `events`/`serialized` to the capture-on collect.
+    const disabledEvents: readonly AdapterEvent[] = await capturedOff.collect();
 
-    const serialized = JSON.stringify(events);
-    expect(serialized).not.toContain('Synthetic prompt for copilot fixture.');
-    expect(serialized).not.toContain('Synthetic system context line.');
-    expect(serialized).not.toContain('Synthetic answer from copilot fixture.');
+    const disabledSerialized = JSON.stringify(disabledEvents);
+    expect(disabledSerialized).not.toContain('Synthetic prompt for copilot fixture.');
+    expect(disabledSerialized).not.toContain('Synthetic system context line.');
+    expect(disabledSerialized).not.toContain('Synthetic answer from copilot fixture.');
     expect(await capturedOff.getMessageHistory(RUNTIME_ID, null, 50))
       .toMatchObject({ messages: [], availability: 'capture_disabled' });
   });

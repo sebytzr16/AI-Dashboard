@@ -374,6 +374,19 @@ describe('Gemini/Qwen transcript adapter', () => {
     expect(page.messages[0]?.text).toContain('Synthetic Gemini prompt');
     expect(page.messages[1]?.text).toContain('Synthetic Gemini answer part one');
     expect(page.messages[1]?.text).toContain('Synthetic reasoning detail');
+
+    const firstPage = await on.getMessageHistory(LEGACY_RUNTIME, null, 2);
+    expect(firstPage.messages.map((message) => message.kind)).toEqual(['prompt', 'response']);
+    expect(firstPage.nextCursor).toBe(firstPage.messages[1]?.id);
+    const secondPage = await on.getMessageHistory(LEGACY_RUNTIME, firstPage.nextCursor, 2);
+    expect(secondPage.messages.map((message) => message.kind)).toEqual(['response']);
+    expect(secondPage.nextCursor).toBeNull();
+    const endPage = await on.getMessageHistory(LEGACY_RUNTIME, secondPage.messages[0]?.id ?? '', 2);
+    expect(endPage.messages).toEqual([]);
+    expect(endPage.nextCursor).toBeNull();
+    const paged = [...firstPage.messages, ...secondPage.messages];
+    expect(new Set(paged.map((message) => message.id)).size).toBe(paged.length);
+    expect(paged.map((message) => message.id)).toEqual(page.messages.map((message) => message.id));
   });
 
   it('maps a subagent session to a parent agent when the metadata links one', async () => {
@@ -526,6 +539,17 @@ describe('Gemini/Qwen transcript adapter', () => {
     expect(allIds).not.toContain('gemini-session-1');
     expect(allIds).not.toContain('session-legacy-0001');
     expect(allIds).not.toContain('project-alpha');
+
+    // The raw vendor id is sanctioned in `sourceSessionId`, so scrub exactly that key before scanning.
+    const scrubbed = (value: unknown): unknown => JSON.parse(
+      JSON.stringify(value, (key, entry) => (key === 'sourceSessionId' ? undefined : entry)),
+    ) as unknown;
+    const serialized = JSON.stringify(scrubbed(events)) + JSON.stringify(scrubbed(sessions));
+    expect(serialized).not.toContain('gemini-session-1');
+    expect(serialized).not.toContain('session-legacy-0001');
+    expect(serialized).not.toContain('hash-alpha');
+    expect(serialized).not.toContain('g-gemini-1');
+    expect(serialized).not.toContain(JSON.stringify(home).slice(1, -1));
   });
 
   it('does not descend into a linked project directory during discovery', async () => {
@@ -555,6 +579,42 @@ describe('Gemini/Qwen transcript adapter', () => {
       const sessions = await adapter.listSessions();
       expect(sessions.map((session) => session.sourceSessionId)).toEqual(['gemini-session-1']);
       expect(eventsOfType(events, 'metric.usage')).toHaveLength(2);
+    } finally {
+      await removeLink(link);
+    }
+  });
+
+  it('does not follow a symlinked transcript file inside chats', async ({ skip }) => {
+    const home = await makeHome('gemini-linked-file');
+    const chats = join(home, '.gemini', 'tmp', 'hash-linked-file', 'chats');
+    await mkdir(chats, { recursive: true });
+    const outside = await makeHome('gemini-linked-file-target');
+    const outsideFile = join(outside, 'outside-session.json');
+    await writeFile(outsideFile, JSON.stringify({
+      sessionId: 'gemini-outside-file',
+      startTime: '2026-11-28T09:10:00.000Z',
+      messages: [{
+        id: 'outside-1',
+        timestamp: '2026-11-28T09:10:05.000Z',
+        type: 'gemini',
+        content: 'Synthetic outside file answer.',
+        tokens: { input: 1, output: 1, cached: 0, thoughts: 0, tool: 0, total: 2 },
+      }],
+    }), 'utf8');
+    const link = join(chats, 'session-linked-file.json');
+    const { options } = makeConnection({ startedAt: BOUNDARY });
+    const adapter = createGeminiAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    try {
+      await symlink(outsideFile, link, process.platform === 'win32' ? 'file' : 'file');
+    } catch {
+      skip();
+      return;
+    }
+    try {
+      await adapter.connect(options);
+      const events = await adapter.collect();
+      expect(eventsOfType(events, 'metric.usage')).toHaveLength(0);
+      await expect(adapter.listSessions()).resolves.toHaveLength(0);
     } finally {
       await removeLink(link);
     }

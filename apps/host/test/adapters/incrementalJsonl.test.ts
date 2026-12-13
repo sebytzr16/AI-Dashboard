@@ -158,4 +158,19 @@ describe('IncrementalJsonlTailer', () => {
     expect(result.oversizeLines).toBe(1);
     expect(result.malformedLines).toBe(0);
   });
+
+  it('seeds at EOF with seed(true) so pre-existing lines are skipped', async () => {
+    const root = await makeHome('jsonl-seed-end');
+    const file = join(root, 'log.jsonl');
+    await writeFile(file, '{"n":1}\n{"n":2}\n', 'utf8');
+
+    const tailer = new IncrementalJsonlTailer(file, new PathGuard({ roots: [root] }));
+    await tailer.seed(true);
+    const first = await tailer.poll();
+    expect(first.records).toHaveLength(0);
+
+    await appendFile(file, '{"n":3}\n', 'utf8');
+    const second = await tailer.poll();
+    expect(second.records.map((record) => record.value)).toEqual([{ n: 3 }]);
+  });
 });

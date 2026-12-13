@@ -123,6 +123,39 @@ describe('CommandCodeAdapter', () => {
     for (const event of events) expect(event.containsSensitiveContent).toBe(false);
   });
 
+  it('sums usage across multiple turns instead of overwriting it', async () => {
+    const { home, root } = await makeRoot('cc-multi-turn');
+    const adapter = createCommandCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(makeConnection({ startedAt: BOUNDARY }).options);
+
+    const runFile = join(root, 'cc-runs', runName('multi-turn'));
+    await writeFile(runFile, [
+      eventRecord('run_start', { sessionId: 'session-multi' }),
+      eventRecord('turn_start', { turnNumber: 1 }),
+      eventRecord('model_request_start', { model: MODEL }),
+      eventRecord('turn_end', {
+        turnNumber: 1, usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 },
+      }),
+      eventRecord('turn_start', { turnNumber: 2 }),
+      eventRecord('model_request_start', { model: MODEL }),
+      eventRecord('turn_end', {
+        turnNumber: 2, usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 1, cacheWriteTokens: 4 },
+      }),
+    ].join(''), 'utf8');
+
+    const events = await adapter.collect();
+    const usage = eventsOfType(events, 'metric.usage');
+    expect(usage).toHaveLength(2);
+    expect(usage[0]?.payload).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+    expect(usage[1]?.payload).toMatchObject({ inputTokens: 7, outputTokens: 3 });
+    expect(adapter.getDiagnostics()).toMatchObject({ turnsReported: 2 });
+
+    const runtimeSessionId = eventsOfType(events, 'agent.started')[0]?.runtimeSessionId as string;
+    expect(await adapter.getUsage(runtimeSessionId)).toMatchObject({
+      usageMode: 'cumulative', inputTokens: 17, outputTokens: 8, cacheReadTokens: 3, cacheWriteTokens: 5,
+    });
+  });
+
   it('picks up appended lines incrementally without re-emitting history', async () => {
     const { home, root } = await makeRoot('cc-incremental');
     const adapter = createCommandCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
@@ -137,6 +170,17 @@ describe('CommandCodeAdapter', () => {
     const first = await adapter.collect();
     expect(eventsOfType(first, 'agent.started')).toHaveLength(1);
     expect(eventsOfType(first, 'metric.usage')).toHaveLength(0);
+
+    const toolLine = eventRecord('tool_queued', { toolCallId: 'call-half', toolName: 'read_file' });
+    const splitAt = Math.floor(toolLine.length / 2);
+    await appendFile(runFile, toolLine.slice(0, splitAt), 'utf8');
+    const incomplete = await adapter.collect();
+    expect(eventsOfType(incomplete, 'tool.started')).toHaveLength(0);
+
+    await appendFile(runFile, toolLine.slice(splitAt), 'utf8');
+    const completed = await adapter.collect();
+    expect(eventsOfType(completed, 'tool.started')).toHaveLength(1);
+    expect(eventsOfType(completed, 'tool.started')[0]?.payload).toMatchObject({ invocationId: 'call-half' });
 
     await appendFile(runFile, [
       eventRecord('model_request_start', { model: MODEL }),
@@ -279,6 +323,10 @@ describe('CommandCodeAdapter', () => {
     const diagnostics = adapter.getDiagnostics();
     expect(diagnostics.invalidLines).toBe(0);
     expect(diagnostics.ignoredLines).toBe(50);
+
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('SECRET-THINKING-');
+    for (const event of events) expect(event.containsSensitiveContent).toBe(false);
   }, 30_000);
 
   it('never starts a partial after it ended', async () => {
@@ -325,6 +373,37 @@ describe('CommandCodeAdapter', () => {
     expect(adapter.getDiagnostics().invalidLines).toBeGreaterThan(0);
   }, 30_000);
 
+  it('skips a valid JSON line over the line cap while processing the following record', async () => {
+    const { home, root } = await makeRoot('cc-oversize-line');
+    const adapter = createCommandCodeAdapter({
+      homeDir: home, discoveryIntervalMs: 0, chunkBytes: 2 * 1024 * 1024,
+    });
+    await adapter.connect(makeConnection({ startedAt: BOUNDARY }).options);
+
+    const runFile = join(root, 'cc-runs', runName('oversize-run'));
+    const oversized = jsonLine({
+      type: 'event',
+      event: {
+        type: 'turn_end', turnNumber: 1, padding: 'x'.repeat(1024 * 1024 + 1),
+        usage: { inputTokens: 999, outputTokens: 999, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+    });
+    await writeFile(runFile, [
+      oversized,
+      eventRecord('run_start', { sessionId: 'session-oversize' }),
+      eventRecord('turn_end', {
+        turnNumber: 2, usage: { inputTokens: 4, outputTokens: 2, cacheReadTokens: 1, cacheWriteTokens: 0 },
+      }),
+    ].join(''), 'utf8');
+
+    const events = await adapter.collect();
+    expect(eventsOfType(events, 'agent.started')).toHaveLength(1);
+    const usage = eventsOfType(events, 'metric.usage');
+    expect(usage).toHaveLength(1);
+    expect(usage[0]?.payload).toMatchObject({ inputTokens: 4, outputTokens: 2 });
+    expect(adapter.getDiagnostics().invalidLines).toBeGreaterThan(0);
+  }, 30_000);
+
   it('never copies prompt, thinking, delta, tool input or tool output text into events', async () => {
     const { home, root } = await makeRoot('cc-privacy');
     const adapter = createCommandCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
@@ -363,6 +442,20 @@ describe('CommandCodeAdapter', () => {
     for (const event of events) expect(event.containsSensitiveContent).toBe(false);
   });
 
+  it('resolves when a source directory is missing', async () => {
+    const home = await makeHome('cc-missing-dir');
+    const root = join(home, '.dsh');
+    // Only cc-runs exists; partials is absent.
+    await mkdir(join(root, 'cc-runs'), { recursive: true });
+    const adapter = createCommandCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
+    await adapter.connect(makeConnection({ startedAt: BOUNDARY }).options);
+
+    const events = await adapter.collect();
+    expect(eventsOfType(events, 'agent.started')).toHaveLength(0);
+    expect(eventsOfType(events, 'metric.usage')).toHaveLength(0);
+    await expect(adapter.listSessions()).resolves.toHaveLength(0);
+  });
+
   it('never writes to or renames anything in the source directories', async () => {
     const { home, root } = await makeRoot('cc-readonly');
     const runFile = join(root, 'cc-runs', runName('readonly-run'));
@@ -380,7 +473,11 @@ describe('CommandCodeAdapter', () => {
 
     const adapter = createCommandCodeAdapter({ homeDir: home, discoveryIntervalMs: 0 });
     await adapter.connect(makeConnection({ startedAt: BOUNDARY }).options);
-    await adapter.collect();
+    const events = await adapter.collect();
+    // Both the pre-existing run file and the pre-existing partial are ingested at startup.
+    expect(eventsOfType(events, 'agent.started').map((event) => event.payload.name))
+      .toEqual(expect.arrayContaining(['readonly-run', 'ccrun']));
+    expect(eventsOfType(events, 'agent.stopped').some((event) => event.payload.status === 'failed')).toBe(true);
     await adapter.collect();
     await adapter.disconnect();
 
