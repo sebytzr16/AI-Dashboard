@@ -1067,7 +1067,7 @@ export class ClineAdapter implements Adapter {
     const connection = this.connection;
     if (!connection) return;
     this.push(events, 'adapter.health', { status, lastEventAt: this.health.lastEventAt, reason }, {
-      eventId: `health:${this.id}:${connection.connectionId}:${this.readFailures}:${status}`,
+      eventId: `health:${this.id}:${connection.connectionId}:${status}`,
       severity: status === 'failed' ? 'critical' : 'warning',
     }, this.eventContext(null));
   }

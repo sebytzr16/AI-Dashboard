@@ -6,9 +6,8 @@ import {
 } from '../../src/mock/MockSource.js';
 import { collectNumbers, isStarted, startScenario } from './helpers.js';
 
-const FORBIDDEN_WHEN_UNSUPPORTED = new Set<string>([
-  'metric.usage', 'metric.context', 'prompt.created', 'response.started', 'response.delta',
-  'response.completed', 'review.requested', 'review.passed', 'review.rejected', 'git.changed',
+const ALLOWED_WHEN_UNSUPPORTED = new Set<string>([
+  'agent.started', 'agent.status', 'tool.started', 'tool.completed',
 ]);
 
 /**
@@ -357,7 +356,7 @@ describe('unsupported telemetry', () => {
     expect(harness.events.length).toBeGreaterThan(40);
 
     for (const event of harness.events) {
-      expect(FORBIDDEN_WHEN_UNSUPPORTED.has(event.type)).toBe(false);
+      expect(ALLOWED_WHEN_UNSUPPORTED.has(event.type)).toBe(true);
       if (event.type === 'tool.started' || event.type === 'tool.completed') {
         expect(event.payload.durationMs).toBeUndefined();
       }
@@ -573,6 +572,18 @@ describe('content capture', () => {
     for (const prompt of prompts) {
       if (prompt.type !== 'prompt.created') continue;
       expect(prompt.payload.redacted).toBe(true);
+    }
+
+    const contentTypes = new Set(['prompt.created', 'response.started', 'response.delta', 'response.completed']);
+    for (const event of harness.events) {
+      if (!contentTypes.has(event.type)) continue;
+      const payload = event.payload as unknown as Record<string, unknown>;
+      expect(Object.hasOwn(payload, 'text')).toBe(false);
+      expect(Object.hasOwn(payload, 'delta')).toBe(false);
+      expect(Object.hasOwn(payload, 'body')).toBe(false);
+      if (event.type === 'response.completed') {
+        expect(event.payload.redacted).toBe(true);
+      }
     }
 
     const sessionId = harness.events.find(isStarted)?.runtimeSessionId;

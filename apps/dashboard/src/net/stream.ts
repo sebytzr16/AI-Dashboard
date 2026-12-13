@@ -263,7 +263,10 @@ export function startStream(recoverTablet?: TabletRecovery): () => void {
       const controller = new AbortController();
       probeController = controller;
       const recovery = recoverTablet ? await recoverTablet(controller.signal) : 'reachable';
-      if (recovery === 'navigating') return;
+      if (recovery === 'navigating') {
+        if (probeController === controller) probeController = null;
+        return;
+      }
       const rejected = recovery === 'reachable' && !controller.signal.aborted &&
         await tokenWasRejected(token, controller);
       if (probeController === controller) probeController = null;

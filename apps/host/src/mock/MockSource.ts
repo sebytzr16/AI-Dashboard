@@ -540,17 +540,20 @@ export class MockSource implements Adapter {
   private tick(): void {
     if (!this.options || !this.listener) return;
     this.tickCount += 1;
-    this.maybeHealthBlip();
-    switch (this.scenario) {
-      case 'founder': this.founderTick(); break;
-      case 'solo': this.soloTick(); break;
-      case 'swarm20': this.swarmTick(); break;
-      case 'incident': this.incidentTick(); break;
-      case 'swarm50': this.swarmTick(); break;
-      case 'unsupported': this.unsupportedTick(); break;
+    try {
+      this.maybeHealthBlip();
+      switch (this.scenario) {
+        case 'founder': this.founderTick(); break;
+        case 'solo': this.soloTick(); break;
+        case 'swarm20': this.swarmTick(); break;
+        case 'incident': this.incidentTick(); break;
+        case 'swarm50': this.swarmTick(); break;
+        case 'unsupported': this.unsupportedTick(); break;
+      }
+      this.accrueUsage();
+    } finally {
+      this.schedule();
     }
-    this.accrueUsage();
-    this.schedule();
   }
 
   private emitInitial(): void {

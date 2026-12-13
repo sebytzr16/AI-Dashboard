@@ -323,8 +323,9 @@ export function yesNo(value: boolean | null): string {
   return value ? 'Yes' : 'No';
 }
 
-const WINDOWS_PATH = /[A-Za-z]:\\(?:[^\\\s]+\\)*[^\\\s]*/g;
-const UNIX_PATH = /\/(?:home|Users|var|tmp)\/[^\s'"]+/g;
+const UNC_PATH = /\\\\[^\s'"]+/g;
+const WINDOWS_PATH = /[A-Za-z]:[\\/][^\s'"]*/g;
+const UNIX_PATH = /(^|[\s'"=:(\[])\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]*/g;
 const BEARER = /\bBearer\s+\S+/gi;
 const API_KEY = /\bsk-[A-Za-z0-9_-]{8,}/g;
 const TOKEN_ASSIGNMENT = /\b(token|secret|password|authorization)\b\s*[=:]\s*\S+/gi;
@@ -335,8 +336,9 @@ export function redactReportText(text: string): string {
   return text
     .replace(BEARER, 'Bearer [redacted]')
     .replace(API_KEY, '[redacted]')
+    .replace(UNC_PATH, '[redacted path]')
     .replace(WINDOWS_PATH, '[redacted path]')
-    .replace(UNIX_PATH, '[redacted path]')
+    .replace(UNIX_PATH, '$1[redacted path]')
     .replace(TOKEN_ASSIGNMENT, (_match, name: string) => `${name}: [redacted]`)
     .replace(LONG_TOKEN, '[redacted]');
 }
