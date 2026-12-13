@@ -6,9 +6,14 @@ const STATIC = new Set(SHELL);
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll(SHELL.map((path) => new Request(path, {
-      cache: 'reload', credentials: 'omit', redirect: 'error',
-    })));
+    // Cache each asset independently: one missing shell entry must not abort the install.
+    await Promise.all(SHELL.map(async (path) => {
+      try {
+        await cache.add(new Request(path, { cache: 'reload', credentials: 'omit', redirect: 'error' }));
+      } catch {
+        // Soft-fail this asset; the rest of the shell still precaches.
+      }
+    }));
   })());
 });
 

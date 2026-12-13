@@ -193,4 +193,43 @@ describe('rename binding', () => {
       }),
     }));
   });
+
+  it('surfaces the host status, code and message on a 409 rename conflict', async () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'test-device-token');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ code: 'device_label_conflict', message: 'That label is already in use' }),
+      { status: 409, headers: { 'Content-Type': 'application/json' } },
+    )));
+
+    await expect(renamePairedDevice(DEVICE.deviceId, 'Kitchen')).rejects.toMatchObject({
+      status: 409,
+      code: 'device_label_conflict',
+      message: 'That label is already in use',
+    });
+  });
+
+  it('surfaces a 403 rename refusal the row can display', async () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'test-device-token');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ code: 'loopback_only', message: 'Pairing may only be started from the host' }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } },
+    )));
+
+    await expect(renamePairedDevice(DEVICE.deviceId, 'Kitchen')).rejects.toMatchObject({
+      status: 403,
+      code: 'loopback_only',
+      message: 'Pairing may only be started from the host',
+    });
+  });
+
+  it('falls back to the HTTP status when the error body is not JSON', async () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'test-device-token');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })));
+
+    await expect(renamePairedDevice(DEVICE.deviceId, 'Kitchen')).rejects.toMatchObject({
+      status: 500,
+      code: 'request_failed',
+      message: 'Request failed with status 500',
+    });
+  });
 });

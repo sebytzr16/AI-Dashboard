@@ -131,6 +131,7 @@ export class GitWatcher {
     emit: (event: AdapterEvent<'git.changed'>) => void,
     signal: AbortSignal,
   ): Promise<() => void> {
+    this.targets.length = 0;
     const seen = new Set<string>();
     for (const project of projects) {
       const root = this.approvedDirectory(project.rootPath);

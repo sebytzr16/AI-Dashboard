@@ -20,7 +20,7 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: '[redacted access key]' },
   { pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replacement: '[redacted token]' },
   { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, replacement: 'Bearer [redacted]' },
-  { pattern: /\bAuthorization\s*:\s*(?!Bearer\b)[^\s,;]+/gi, replacement: 'Authorization: [redacted]' },
+  { pattern: /\bAuthorization\s*:\s*\S+(?:[ \t]+\S+)?/gi, replacement: 'Authorization: [redacted]' },
 ];
 
 /** Removes likely credentials before content enters the bounded RAM buffer. */
@@ -48,6 +48,8 @@ interface StoredMessage {
   runtimeSessionId: string;
   message: ConversationMessage;
   bytes: number;
+  /** Monotonic per-session sequence; eviction never renumbers surviving messages. */
+  seq: number;
 }
 
 interface SessionContent {
@@ -55,6 +57,7 @@ interface SessionContent {
   byRuntime: Map<string, StoredMessage[]>;
   bytes: number;
   generation: number;
+  nextSeq: number;
 }
 
 export const LOOPBACK_CONTENT_REASON = 'Captured conversation content is only available on the host PC over loopback.';
@@ -103,25 +106,29 @@ export class ContentStore {
       return { messages: [], nextCursor: null, availability: 'available' };
     }
 
-    let offset = 0;
+    // The cursor carries the sequence of the last delivered message, not an
+    // array offset: front eviction shifts offsets but never renumbers messages.
+    let afterSeq = 0;
     if (cursor !== null) {
       const match = CURSOR_PATTERN.exec(cursor);
       if (!match) return { messages: [], nextCursor: null, availability: 'unsupported' };
       const generation = Number(match[1]);
       if (generation !== session.generation) return { messages: [], nextCursor: null, availability: 'unsupported' };
-      offset = Number(match[2]);
-      if (!Number.isSafeInteger(offset) || offset < 0) {
+      afterSeq = Number(match[2]);
+      if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) {
         return { messages: [], nextCursor: null, availability: 'unsupported' };
       }
     }
 
     const pageSize = Math.min(100, Math.max(1, Number.isFinite(limit) ? Math.trunc(limit) : 50));
     const all = session.byRuntime.get(runtimeSessionId) ?? [];
+    const found = afterSeq === 0 ? 0 : all.findIndex((item) => item.seq > afterSeq);
+    const offset = found < 0 ? all.length : found;
     const slice = all.slice(offset, offset + pageSize);
     const nextOffset = offset + slice.length;
     return {
       messages: slice.map((item) => item.message),
-      nextCursor: nextOffset < all.length ? `${session.generation}:${nextOffset}` : null,
+      nextCursor: nextOffset < all.length ? `${session.generation}:${slice[slice.length - 1]?.seq ?? afterSeq}` : null,
       availability: 'available',
     };
   }
@@ -142,10 +149,10 @@ export class ContentStore {
   private store(workSessionId: string, runtimeSessionId: string, message: ConversationMessage, bytes: number): boolean {
     let session = this.sessions.get(workSessionId);
     if (!session) {
-      session = { order: [], byRuntime: new Map(), bytes: 0, generation: ++ContentStore.generationSeq };
+      session = { order: [], byRuntime: new Map(), bytes: 0, generation: ++ContentStore.generationSeq, nextSeq: 1 };
       this.sessions.set(workSessionId, session);
     }
-    const stored: StoredMessage = { runtimeSessionId, message, bytes };
+    const stored: StoredMessage = { runtimeSessionId, message, bytes, seq: session.nextSeq++ };
     session.order.push(stored);
     const list = session.byRuntime.get(runtimeSessionId) ?? [];
     list.push(stored);
